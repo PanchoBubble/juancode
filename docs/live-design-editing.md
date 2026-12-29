@@ -256,6 +256,7 @@ chat names each edit's session.
 ## Not doing now
 
 - The WKWebView canvas (b): revisit if whole-frame swaps feel too coarse in use.
+  Revisited 2026-12-29: a prototype works, see `designs-live-canvas-evaluation.md`.
 - Debounced saves: only if an agent's call rate makes saves the bottleneck.
 - Multi-agent locking: two agents on one doc are already serialized; the indicator shows
   both.

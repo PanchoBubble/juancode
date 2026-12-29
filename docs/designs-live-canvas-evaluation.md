@@ -1,6 +1,130 @@
-# Live React canvas for Designs: evaluation (juancode-wq6i, 2026-12-29)
+# Live canvas for Designs: evaluation (juancode-wq6i, 2026-12-29)
 
-## Recommendation
+## Result of the OpenPencil spike (juancode-wq6i.9, embed the OpenPencil SDK)
+
+**It works, and it is now the recommended route.** The OpenPencil editor runs in a `WKWebView` on a
+`.fig` the sidecar owns. The owner selects, drags, resizes and edits text while an agent's design
+tools change the same doc, and each side sees the other's edits at once. No hard blocker was found.
+
+This replaces options B and D below, which were sized without knowing about `@open-pencil/vue` and
+`@open-pencil/collab`. Option A (web designs) stays valid only for screens you can click through; the
+OpenPencil canvas does not give that.
+
+| Scope                                                                               | Size (estimate)       |
+| ----------------------------------------------------------------------------------- | --------------------- |
+| First slice: live canvas behind a switch, agent edits appearing, native chat beside | **4 to 5 sessions**   |
+| Full: plus pins, layers and properties, big docs, undo fix, made the default        | **10 to 14 sessions** |
+
+The prototype is on branch `spike/open-pencil-canvas`, in `spikes/open-pencil-canvas` (see its README).
+It is throwaway code and is not on main.
+
+### How it fits together
+
+- The sidecar stays the only owner and writer of the file. Agents keep calling `design_call`.
+- `@open-pencil/collab` keeps a shared (Yjs) copy of the doc in step with the sidecar's in-memory
+  graph. The canvas joins over a WebSocket. We wrote the socket and a small adapter, not a sync
+  protocol: about 150 lines in the sidecar and 110 in the page.
+- An owner's edit reaches the sidecar's graph, then goes through the same save queue as an agent's.
+
+### What the SDK gives and what we write
+
+| From the SDK, working in the prototype                                         | Ours to write                                             |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| Canvas, selection, drag, resize, snapping, text edit, pan and zoom, undo       | Outline and name on layers the agent touches (prototyped) |
+| Editor keyboard shortcuts                                                      | Pins and regions on the canvas                            |
+| Layer tree logic, including drag (only listing and selecting was tried)        | The look of the layers list                               |
+| Property logic: position, fill, stroke, text, layout (only position was tried) | The look of the properties panel                          |
+
+"Headless" is accurate: the canvas is complete, the panels are not. OpenPencil's own properties panels
+are about 12,000 lines on top of the SDK, so ours should stay small.
+
+### Measured
+
+On this Mac while other work was running, in an off-screen `WKWebView`, on copies. Mouse, keyboard and
+scroll went in as native events. "On screen" is the renderer reporting the frame as presented.
+
+| What                                  | 633 layers (`chains.fig`) | 13,320 layers (`pebbles-v2-fable.fig`, our biggest) |
+| ------------------------------------- | ------------------------- | --------------------------------------------------- |
+| Agent edit to on screen, median (max) | 9 to 12 ms (40 ms)        | 60 to 67 ms (137 ms)                                |
+| Page load to design shown             | 1.0 to 1.7 s              | 6 to 14 s                                           |
+| Web process memory                    | about 0.4 GB              | 1.5 to 1.7 GB                                       |
+| Graphics process memory               | 35 to 220 MB              | 49 to 248 MB                                        |
+| Sidecar memory, no canvas to canvas   | no clear change (~0.5 GB) | 0.7 to 1.2 GB, 1.9 GB after some edits              |
+| Pan and zoom, median time per frame   | 17 ms (60 fps)            | 17 ms, a few slow frames (worst 293 ms)             |
+
+- An edit shows before the agent's own call returns (27 to 40 ms, because that waits for the save).
+- The built page is 34 MB on disk, 16 MB of it WebAssembly.
+
+### Both editing at once
+
+| Case                                                         | Result                                                                       |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| Agent edits the same layer and another while the owner drags | Both kept, on the canvas and in the sidecar's doc                            |
+| Owner undoes                                                 | Only the owner's change goes back; the agent's other fields and layers stay  |
+| Owner and agent change the **same field**, then owner undoes | **The agent's value is lost.** Needs a fix: juancode-wq6i.16 (undo conflict) |
+| Agent deletes the layer being dragged                        | It is gone on both sides, no error                                           |
+| Sidecar killed and restarted                                 | Canvas rejoins by itself, same zoom, same layer ids, editing continues       |
+| Edit made just before that crash                             | **Lost** if inside the 250 ms save delay; earlier edits are safe             |
+| Sidecar away                                                 | Canvas is read-only, so old edits cannot overwrite newer work                |
+| File replaced on disk (as git does)                          | Canvas switches to the new content once the sidecar next reads the doc       |
+| Two canvases on one doc                                      | Both stay in step                                                            |
+
+### What survives
+
+- **Design chat, doc-to-session links:** stay native and unchanged. They depend on the sidecar's doc and
+  events, which keep working. We reasoned this from the code; the prototype has no chat.
+- **Agent presence:** works from the existing design events.
+- **Comment threads:** they are part of the doc, and one added in the sidecar reached the canvas.
+- **Pins and regions:** the data survives, but the markers are drawn in SwiftUI today and must be redrawn
+  on the canvas.
+- **With no canvas open:** agents work as today; the room exists only once a canvas asks for it.
+
+### Moving from core 0.18 to 0.19
+
+Safe, on the evidence so far. On copies of all 33 designs:
+
+- The layers are the same, and 158 rendered frames show no visible difference (pixelmatch, threshold 0.1).
+- Saving without a change writes identical bytes. An edit plus a save changes only the edited fields.
+- The sidecar type-checks on 0.19 unchanged, and its 25 design tests pass.
+- Files resaved by 0.19 open in 0.18, but those were unedited. Rolling back after a 0.19 _edit_ is untested.
+
+### `WKWebView`
+
+WebAssembly, WebGL, mouse, keyboard and two-finger scrolling work, under a strict content policy (no
+inline or remote scripts, connections only to the sidecar). A `.fig` is data, so no agent JavaScript runs
+in the app, which avoids option A's main risk. OpenPencil's own Mac app also runs in a system web view.
+
+### Not tested
+
+- **Pinch zoom and overall trackpad feel by hand.** The SDK handles WebKit's pinch events, but only a
+  person can judge it. The owner can, with the prototype.
+- ⌘Z inside juancode, where the app's Edit menu may take it first.
+- Component instances and embedded images: no design we have uses components.
+- Leaving a canvas open for hours.
+
+### Risks
+
+- OpenPencil is at 0.x and moves fast. Pin exact versions and move all its packages together.
+- A `render` call still appears in one go. Agents need to draw in smaller steps for it to build up.
+- Big docs are heavy. juancode-wq6i.15 (memory on big designs) must land before this is the default.
+
+### Tickets for this route
+
+None is dispatched until the owner approves.
+
+- First slice: juancode-wq6i.10 (move the sidecar to core 0.19), juancode-wq6i.11 (live room in the
+  sidecar), juancode-wq6i.12 (live canvas in the Designs panel, behind a switch).
+- Then: juancode-wq6i.13 (pins and regions), juancode-wq6i.14 (layers and properties), juancode-wq6i.15
+  (memory on big designs), juancode-wq6i.16 (undo conflict), juancode-wq6i.17 (make it the default).
+- Useful with either route: juancode-wq6i.7 (watch a new design being made in a worktree).
+
+---
+
+**Everything below is the first evaluation, written before the spike.** Its recommendation and its sizes
+for options B and D are superseded; its measurements and security findings still hold. The foreign-origin
+hole it describes was ticketed as juancode-wq6i.1 (refuse foreign web origins), now closed.
+
+## First recommendation (superseded)
 
 **Build option A, changed in one way: add web designs as a second kind of doc beside `.fig`,
 inside the native canvas we already have.** Do not replace the canvas with a web one.
