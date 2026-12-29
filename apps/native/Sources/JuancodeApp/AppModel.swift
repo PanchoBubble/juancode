@@ -2315,9 +2315,10 @@ final class AppModel {
         NSApp.activate(ignoringOtherApps: true)
         if isOracleSession(id) {
             openAssistantChat?(id)
-        } else if focusAgentMap(id) {
-            // On the map: travel to its pebble rather than swap the map for the pane.
+        } else if showingAgentMap {
+            // On the map: open it in the session panel rather than swap the map for the pane.
             agentNotifier.clear(sessionId: id)
+            openOnAgentMap(id)
         } else {
             selection = id
             flashFocusRim() // land the eye on the pane the notification pointed at
@@ -3046,12 +3047,7 @@ final class AppModel {
     /// (fresh internal id, same CLI conversation) and resume its CLI conversation.
     func importExternalSession(_ id: String) {
         guard let ext = externalSessions.first(where: { $0.id == id }) else { return }
-        var meta = ext
-        meta.id = UUID().uuidString // our own key; `cliSessionId` still points at the conversation
-        core.insertSession(meta)
-        externalSessions.removeAll { $0.id == id }
-        externalIds.remove(id)
-        refresh()
+        let meta = insertExternal(ext)
         selection = meta.id
         Task {
             do {
@@ -3064,6 +3060,17 @@ final class AppModel {
                 errorMessage = "Couldn't resume terminal session: \(error)"
             }
         }
+    }
+
+    /// Register a discovered conversation as one of our rows. Spawns nothing.
+    private func insertExternal(_ ext: SessionMeta) -> SessionMeta {
+        var meta = ext
+        meta.id = UUID().uuidString // our own key; `cliSessionId` still points at the conversation
+        core.insertSession(meta)
+        externalSessions.removeAll { $0.id == ext.id }
+        externalIds.remove(ext.id)
+        refresh()
+        return meta
     }
 
     /// Adopt an external CLI conversation identified directly by
@@ -6940,6 +6947,52 @@ final class AppModel {
         agentMapFocusRequest = sessionId
     }
 
+    /// The one way to show a session on Agents at work (juancode-givn.3): any session id, or a
+    /// discovered CLI conversation's. Says why in `errorMessage` when it cannot; never a silent no-op.
+    func openOnAgentMap(_ sessionId: String) {
+        var id = sessionId
+        // An external conversation we already own opens as that row, so it is never started twice.
+        let external = externalSessions.first { $0.id == sessionId }
+        let cliId = external?.cliSessionId ?? sessionId
+        if external != nil || storedSession(id) == nil,
+           let owner = sessions.first(where: { $0.cliSessionId == cliId }) {
+            id = owner.id
+        } else if let external {
+            guard !core.usedCliSessionIds().contains(cliId) else {
+                errorMessage = "Can't open this conversation: another juancode session already owns it."
+                return
+            }
+            // Only the row: the panel's own open resumes it, through `reactivate`'s single-flight.
+            id = insertExternal(external).id
+        }
+        guard let pebble = panelSession(id) else {
+            errorMessage = "Can't open this session: it is no longer in the session store."
+            return
+        }
+        guard isLive(pebble.id) || storedSession(pebble.id)?.kind != .editor else {
+            errorMessage = "This is a closed editor tab from an older version, not an agent session, so there is nothing to show."
+            return
+        }
+        workspaceEntry.surface = nil
+        savedOutputId = nil
+        openAgentMap()
+        if agentMapHiddenProject(pebble.id) != nil {
+            revealOnAgentMap(pebble.id)
+        } else {
+            agentMapFocusRequest = pebble.id
+        }
+    }
+
+    /// What the session panel draws for `id`: its card, else the stored row's. Nil for an unknown id.
+    func panelSession(_ id: String) -> MapSession? {
+        sessionOnAgentMap(id) ?? storedSession(id).map { .offMap($0, activity: activities[$0.id]) }
+    }
+
+    private func storedSession(_ id: String) -> SessionMeta? {
+        sessions.first { $0.id == id } ?? core.session(id) ?? metaCache[id]
+            ?? savedResults.first { $0.sessionId == id }?.result?.session
+    }
+
     /// A session the open map should travel to and select (juancode-l4im.6); the map
     /// consumes it. Set by `focusAgentMap`.
     var agentMapFocusRequest: String?
@@ -6976,8 +7029,8 @@ final class AppModel {
 
     /// Reopen a closed session from its saved result viewer, on the map or in Sessions view.
     func reopenSavedResultSession(_ id: String) {
-        if showingAgentMap, sessionOnAgentMap(id) != nil {
-            agentMap(.terminal(id))
+        if showingAgentMap {
+            openOnAgentMap(id)
             return
         }
         let target = sessionOnAgentMap(id)?.id ?? id

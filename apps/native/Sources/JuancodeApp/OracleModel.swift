@@ -185,10 +185,10 @@ final class OracleModel {
     /// Oracle and revive it if it has exited. The one entry point for the sidebar's
     /// Assistant group and every other caller.
     func openAssistantChat(_ id: String) {
-        // On Agents at work its pebble's terminal panel opens, which revives it as any session's does.
-        if app.showingAgentMap, app.sessionOnAgentMap(id) != nil {
+        // On Agents at work its terminal panel opens, which revives it as any session's does.
+        if app.showingAgentMap {
             oracleSessionId = id
-            app.agentMap(.terminal(id))
+            app.openOnAgentMap(id)
             return
         }
         app.selection = id
