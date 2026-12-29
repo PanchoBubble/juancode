@@ -47,6 +47,7 @@ const event = z.object({
   status: z.enum(["confirmed", "tentative"]).default("confirmed"),
 });
 const calendarPage = z.object({
+  timeZone: z.string().max(64).default("UTC"),
   items: z.array(event).max(50).default([]),
   nextPageToken: z.string().min(1).max(2048).optional(),
 });
@@ -97,6 +98,21 @@ const eventLink = (link: string | undefined) => {
     : calendarUrl;
 };
 const dateLabel = (date: z.infer<typeof eventDate>) => date.dateTime ?? date.date!;
+
+/** Overlap with [from, to). An all-day date starts at midnight in the calendar's timezone, not UTC,
+ * so dates are compared with the window edges' local dates. */
+function inWindow(start: string, end: string, from: string, to: string, timeZone: string) {
+  if (start.includes("T"))
+    return Date.parse(start) < Date.parse(to) && Date.parse(end) > Date.parse(from);
+  // en-CA formats as YYYY-MM-DD, so the strings compare as dates.
+  const day = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  return start <= day.format(Date.parse(to) - 1) && end > day.format(Date.parse(from));
+}
 
 /** The owner's calendar is slim (a handful of meetings a day), so a long look-ahead is cheap. */
 const CALENDAR_DAYS_AHEAD = 90;
@@ -180,7 +196,8 @@ export function createCalendarSource(
           showDeleted: "false",
           maxResults: String(limit),
           ...(request.cursor ? { pageToken: request.cursor } : {}),
-          fields: "nextPageToken,items(id,summary,description,htmlLink,start,end,updated,status)",
+          fields:
+            "timeZone,nextPageToken,items(id,summary,description,htmlLink,start,end,updated,status)",
         }).toString();
         const response = await (access.fetch ?? fetch)(url, {
           method: "GET",
@@ -207,12 +224,12 @@ export function createCalendarSource(
         const result = calendarPage.parse(
           await boundedSourceJson(response, request.maxBytes ?? 262_144),
         );
-        const records: SourceRecord[] = result.items.map((item) => {
+        // The window is the consent boundary: an event outside it is never stored.
+        const records: SourceRecord[] = result.items.flatMap((item) => {
           const externalId = prefix + item.id;
           const start = dateLabel(item.start);
           const end = dateLabel(item.end);
-          if (!(Date.parse(start) < Date.parse(to) && Date.parse(end) > Date.parse(from)))
-            throw new Error("Calendar event fell outside the approved window");
+          if (!inWindow(start, end, from, to, result.timeZone)) return [];
           return {
             version: 1,
             sourceKind,

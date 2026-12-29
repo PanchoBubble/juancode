@@ -388,3 +388,64 @@ it("logs Google token and Calendar failures without tokens or response bodies", 
   for (const line of logged)
     expect(line).not.toMatch(/secret|test-only|Private meeting|Bearer|revoked/);
 });
+
+it("leaves out an out-of-window event and keeps all-day events at the window edge", async () => {
+  const db = new AssistantStore(":memory:");
+  try {
+    const allDay = (id: string, start: string, end: string) => ({
+      ...event,
+      id,
+      start: { date: start },
+      end: { date: end },
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url) =>
+      new URL(String(url)).searchParams.get("pageToken")
+        ? Response.json({
+            timeZone: "Europe/London",
+            items: [allDay("page-two", "2027-01-05", "2027-01-06")],
+          })
+        : Response.json({
+            timeZone: "Europe/London",
+            nextPageToken: "2",
+            items: [
+              // London is on summer time: 30 March starts at 23:00Z on the 29th, before `to`.
+              allDay("last-day", "2027-03-30", "2027-03-31"),
+              allDay("too-late", "2027-03-31", "2027-04-01"),
+              allDay("ended", "2026-12-27", "2026-12-28"),
+              allDay("first-day", "2026-12-28", "2026-12-29"),
+              {
+                ...event,
+                id: "outside",
+                start: { dateTime: "2027-04-02T10:00:00Z" },
+                end: { dateTime: "2027-04-02T11:00:00Z" },
+              },
+            ],
+          }),
+    );
+    const source = createCalendarSource(
+      { accountId: selection.accountId, calendarId: selection.calendarId },
+      {
+        store: db,
+        fetch,
+        credential: async () => ({
+          accessToken: "test-only",
+          scopes: [CALENDAR_READONLY_SCOPE],
+          expiresAt: "2027-01-01T00:00:00.000Z",
+        }),
+        now: () => "2026-12-29T12:00:00.000Z", // window: 2026-12-28 .. 2027-03-30T00:00Z
+      },
+    );
+    const first = await source.readPage();
+    expect(first.nextCursor).toBe("2");
+    const second = await source.readPage({ cursor: first.nextCursor! });
+    expect(second.coverage.status).toBe("ok");
+    expect(
+      [...first.records, ...second.records].map((r) => r.externalId.split(":").at(-1)),
+    ).toEqual(["last-day", "first-day", "page-two"]);
+    expect(new URL(String(fetch.mock.calls[0]![0])).searchParams.get("fields")).toContain(
+      "timeZone",
+    );
+  } finally {
+    db.close();
+  }
+});
