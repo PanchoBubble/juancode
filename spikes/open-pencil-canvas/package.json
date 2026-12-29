@@ -1,0 +1,20 @@
+{
+  "name": "open-pencil-canvas-spike",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@open-pencil/canvaskit": "0.19.0",
+    "@open-pencil/collab": "0.19.0",
+    "@open-pencil/core": "0.19.0",
+    "@open-pencil/scene-graph": "0.19.0",
+    "@open-pencil/vue": "0.19.0",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "express": "^5.3.0",
+    "reka-ui": "^2.13.1",
+    "tsx": "^4.22.4",
+    "vite": "^8.0.0",
+    "vue": "^3.5.41",
+    "ws": "^8.18.0",
+    "yjs": "^13.6.33"
+  }
+}
