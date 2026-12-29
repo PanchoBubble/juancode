@@ -820,8 +820,10 @@ final class AppModel {
     init(core: any CoreClient, degradedReason: String? = nil, corruptDbPath: String? = nil,
          coreSelection: CoreSelection = CoreSelection(
             databasePath: Config.mirrorDatabasePath, rustCoreURL: Config.rustCoreBaseURL),
-         dismissalsDefaults: UserDefaults = .standard) {
+         dismissalsDefaults: UserDefaults = .standard,
+         runCommandsMirrorPath: String? = nil) {
         self.core = core
+        self.runCommandsMirrorPath = runCommandsMirrorPath
         self.needsYouDismissalsDefaults = dismissalsDefaults
         self.needsYouDismissals = NeedsYouDismissals.load(from: dismissalsDefaults)
         // The GitHub panel reads the PR surface off the core over HTTP, so it needs the
@@ -955,7 +957,7 @@ final class AppModel {
         if NSApp?.isActive == true { core.markDesktopActive() }
         // Refresh the agents' copy of the run commands from what is saved, in case it
         // was deleted or predates a command (the didSet only fires on a change).
-        RunCommand.writeMirror(runCommandsByProject)
+        writeRunCommandsMirror()
         _ = mapStore // first build here, not inside some view's body
         if coreSelection.remoteHost != nil, let rust = core as? RustCoreClient {
             Task { @MainActor [weak self] in self?.remoteHostInfo = await rust.hostInfo() }
@@ -2243,8 +2245,16 @@ final class AppModel {
             .mapValues { RunCommand.Pair(plist: $0) } {
         didSet {
             UserDefaults.standard.set(runCommandsByProject.mapValues(\.plist), forKey: runCommandByProjectKey)
-            RunCommand.writeMirror(runCommandsByProject)
+            writeRunCommandsMirror()
         }
+    }
+
+    /// Nil unless the app passes it, so a test's model never overwrites the owner's mirror.
+    @ObservationIgnored private let runCommandsMirrorPath: String?
+
+    private func writeRunCommandsMirror() {
+        guard let runCommandsMirrorPath else { return }
+        RunCommand.writeMirror(runCommandsByProject, to: runCommandsMirrorPath)
     }
 
     /// The prompt "Address comments" sends, as last edited; the built-in one until then.

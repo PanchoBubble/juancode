@@ -306,7 +306,8 @@ struct JuancodeApp: App {
         // with no ptys, no session rows and no history in it.
         let booted = LaunchClock.step("core connect") { Self.connectOrExplain() }
         let appModel = LaunchClock.step("AppModel init") {
-            AppModel(core: booted.client, coreSelection: booted.selection)
+            AppModel(core: booted.client, coreSelection: booted.selection,
+                     runCommandsMirrorPath: RunCommand.mirrorPath)
         }
         _model = State(wrappedValue: appModel)
         _oracle = State(wrappedValue: OracleModel(app: appModel))
