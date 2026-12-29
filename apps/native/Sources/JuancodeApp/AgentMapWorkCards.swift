@@ -15,26 +15,26 @@ enum WorkStyle {
 
 struct WorkCard: ViewModifier {
     var selected = false
-    var needsYou = false
 
     func body(content: Content) -> some View {
         content
-            .background(needsYou ? WorkStyle.needsFill : WorkStyle.cardFill, in: RoundedRectangle(cornerRadius: 8))
+            .background(WorkStyle.cardFill, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(selected ? WorkspaceTheme.accent : needsYou ? WorkStyle.accentEdge : WorkStyle.cardEdge))
+                .strokeBorder(selected ? WorkspaceTheme.accent : WorkStyle.cardEdge))
     }
 }
 
 struct WorkButtonStyle: ButtonStyle {
     enum Kind { case primary, accent, quiet }
     var kind = Kind.quiet
+    var height = 24.0
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(kind == .primary ? AgentMapStyle.ink : kind == .accent ? WorkspaceTheme.accent : AgentMapStyle.label.opacity(0.8))
-            .padding(.horizontal, 9).frame(height: 24)
+            .padding(.horizontal, 9).frame(height: height)
             .background(kind == .primary ? WorkspaceTheme.accent : kind == .accent ? WorkStyle.selectedFill : Color.white.opacity(0.08),
                         in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6)
@@ -178,16 +178,22 @@ struct PastOutcomeLabel: View {
 }
 
 struct PastWorkActions: View {
-    var compact = false
     let continueWork: () -> Void
     let add: () -> Void
     var body: some View {
         HStack(spacing: 6) {
             Button(action: continueWork) { Label("Continue", systemImage: "arrow.counterclockwise") }
                 .buttonStyle(WorkButtonStyle(kind: .accent)).help("Reopen its session where it stopped")
-            Button(compact ? "+ Add" : "+ Add to it", action: add)
-                .buttonStyle(WorkButtonStyle()).help("Give it something more to do")
+            AddToWorkButton(add: add)
         }.fixedSize()
+    }
+}
+
+struct AddToWorkButton: View {
+    var title = "+ Add to it"
+    let add: () -> Void
+    var body: some View {
+        Button(title, action: add).buttonStyle(WorkButtonStyle()).fixedSize().help("Give it something more to do")
     }
 }
 

@@ -4,9 +4,9 @@ import JuancodeCore
 import JuancodeServices
 import JuancodeWire
 
-/// Agents at work as three lanes, Needs you, Running and Past work, over a strip of projects
-/// (designs/list-view-split.fig, 'A · Lanes'). Beside open session panes the lanes stack in one
-/// column. 'View more' swaps the lanes for the Past work page (AgentMapPastWork.swift).
+/// Agents at work: one Active list in a fixed order, then Past work, over a strip of projects
+/// (designs/list-view-split.fig, 'A · Lanes / Split open, wide list, project tint'). In a narrow
+/// list Past work sits below Active instead of beside it. 'View more' swaps the lanes for the Past work page (AgentMapPastWork.swift).
 struct AgentMapDenseList: View {
     let map: AgentMap
     let groups: [MapProjects.Group]
@@ -21,14 +21,17 @@ struct AgentMapDenseList: View {
     /// A working session's latest tool.
     var action: (String) -> MapCurrentAction? = { _ in nil }
     static let watchedStorageKey = "agentMap.watchedCards"
-    /// Below this the three lanes stack in one column.
+    /// Below this Past work goes under Active instead of beside it.
     static let stackedWidth = 860.0
+    /// Two columns of cards from this width, else one.
+    static let twoColumnWidth = 560.0
+    /// Every Active card's height, whatever it shows, so a question never shifts the rows below.
+    static let cardHeight = 104.0
 
     @Environment(AppModel.self) private var model
     @AppStorage(Self.watchedStorageKey) private var watchedRaw = "[]"
     @State private var browser: DenseMapList.Card?
     @State private var replying: PendingReply?
-    @State private var answering: Set<String> = []
     @State private var past: PastWorkTarget?
     @State private var drafts: [String: String] = [:]
     @State private var allProjects = false
@@ -37,17 +40,18 @@ struct AgentMapDenseList: View {
     @State private var killing: SessionMeta?
     @State private var deleting: SessionMeta?
 
-    /// A question being answered, with the option its button named already picked.
     struct PendingReply: Identifiable {
         var item: QuestionItem
-        var option: Int?
         var id: String { item.id }
     }
 
     /// The cards of one render, sorted into lanes, with what every card needs looked up once.
     private struct Lanes {
-        var needsYou: [DenseMapList.Card] = []
-        var running: [DenseMapList.Card] = []
+        /// Asking or working, in a fixed order; `needsYou` marks the ones that wait on the owner.
+        var active: [DenseMapList.Card] = []
+        var needsYou: Set<String> = []
+        /// An active card's own project, and how many others its sessions work in.
+        var projectOf: [String: (main: String?, others: Int)] = [:]
         var past: [PastWorkEntry] = []
         var watched: Set<String> = []
         var origins: [String: String] = [:]
@@ -87,7 +91,7 @@ struct AgentMapDenseList: View {
         .sheet(item: $replying) { pending in
             switch pending.item.source {
             case let .handoff(handoff):
-                WorkspaceReplyModal(question: handoff, openSession: openSession, picked: pending.option)
+                WorkspaceReplyModal(question: handoff, openSession: openSession)
             case .prose: ProseReplySheet(question: pending.item, openSession: openSession)
             }
         }
@@ -142,7 +146,6 @@ struct AgentMapDenseList: View {
         ), statuses: ChainStatus.all(in: model.agentMap))
         var out = Lanes()
         out.watched = Set(layout.watched.map(\.id))
-        // Watched cards lead their lane.
         out.all = layout.watched + layout.live + layout.older
         let metas = model.resultSessionsById
         for card in out.all {
@@ -156,14 +159,26 @@ struct AgentMapDenseList: View {
         for card in out.all {
             let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
             switch WorkLane.of(card, needsYou: question != nil || Self.status(card)?.needsAttention == true) {
-            case .needsYou: out.needsYou.append(card)
-            case .running: out.running.append(card)
+            case .needsYou:
+                out.active.append(card)
+                out.needsYou.insert(card.id)
+            case .running: out.active.append(card)
             case .past:
                 out.past.append(PastWorkEntry(
                     card: card, facts: WorkFacts(card, metas: metas), origin: out.origins[card.id] ?? "",
                     project: card.sessions.lazy.compactMap { roots[$0.id] }.first { !MapProjects.isControlPath($0, controlDir: control) },
                     updatedAt: out.updated[card.id] ?? 0, replies: replies, prs: prs, status: Self.status(card)))
             }
+        }
+        out.active = DenseMapList.activeOrder(out.active, watched: out.watched) { card in
+            (card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.createdAt }
+                + [card.chain.flatMap { model.chains[$0]?.createdAt }].compactMap { $0 }).min() ?? .max
+        }
+        for card in out.active {
+            let own = card.sessions.compactMap { roots[$0.id] }.filter { !MapProjects.isControlPath($0, controlDir: control) }
+            let lead = card.sessions.first?.id ?? ""
+            let main = groups.first { $0.sessions.contains(lead) }?.project ?? own.first
+            out.projectOf[card.id] = (main, Set(own).filter { $0 != main }.count)
         }
         out.past.sort { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
 
@@ -194,23 +209,26 @@ struct AgentMapDenseList: View {
         let room = max(3, Int((size.height - 300) / 128))
         let pinned = lanes.past.filter { lanes.watched.contains($0.id) || isOpen($0.card) }
         let recent = lanes.past.filter { entry in !pinned.contains { $0.id == entry.id } }
-        let docked = stacked && !panes.isEmpty
-        let pastShown = docked ? [] : pinned + recent.prefix(max(0, room - pinned.count))
-        let shown = lanes.needsYou + lanes.running + pastShown.map(\.card)
+        let pastShown = stacked ? [] : pinned + recent.prefix(max(0, room - pinned.count))
+        let shown = lanes.active + pastShown.map(\.card)
+        let columns = size.width - 28 >= Self.twoColumnWidth ? 2 : 1
+        // What the cards leave free, three rows at least.
+        let cardRows = (lanes.active.count + columns - 1) / columns
+        let pastRows = min(6, max(3, Int((size.height - 150 - Double(cardRows) * (Self.cardHeight + 8)) / 50)))
+        // The pinned Past work section, so the empty space above it still takes clicks.
+        let pastHeight = lanes.past.isEmpty ? 0 : 56 + 50 * Double(min(pastRows, (lanes.past.count + columns - 1) / columns))
         return VStack(spacing: 0) {
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         projectFilter(lanes, stacked: stacked)
                         if stacked {
-                            if !lanes.needsYou.isEmpty { needsLane(lanes) }
-                            runningLane(lanes, stacked: true)
-                            if !pastShown.isEmpty { pastLane(pastShown, lanes: lanes, more: false) }
+                            activeList(lanes, columns: columns)
                         } else {
                             HStack(alignment: .top, spacing: 14) {
-                                needsLane(lanes)
-                                runningLane(lanes, stacked: false)
-                                pastLane(pastShown, lanes: lanes, more: true)
+                                activeList(lanes, columns: (size.width - 54) * 2 / 3 >= Self.twoColumnWidth ? 2 : 1)
+                                    .frame(width: (size.width - 54) * 2 / 3)
+                                pastLane(pastShown, lanes: lanes)
                             }
                             Spacer(minLength: 8)
                             projectStrip(lanes.projects, width: size.width - 40)
@@ -219,7 +237,7 @@ struct AgentMapDenseList: View {
                     .padding(stacked ? 14 : 20)
                     // Animate only structural changes, not live activity ticks.
                     .animation(.snappy, value: shown.map(\.id))
-                    .frame(maxWidth: .infinity, minHeight: docked ? 0 : size.height - (stacked && !lanes.past.isEmpty ? 90 : 0), alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: size.height - (stacked ? pastHeight : 0), alignment: .topLeading)
                     // Behind the cards, so they keep their own clicks.
                     .background { tapCatcher }
                 }
@@ -235,23 +253,17 @@ struct AgentMapDenseList: View {
             }
             if stacked, !lanes.past.isEmpty {
                 VStack(spacing: 8) {
-                    if docked {
-                        HStack {
-                            laneHeader("Past work", count: lanes.past.count, color: AgentMapStyle.color(.done))
-                            Spacer()
-                            Button("View all ›") { past = PastWorkTarget() }
-                                .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).clickCursor()
-                                .mapHintTarget("past-work") { past = PastWorkTarget() }
-                        }
-                        VStack(spacing: 0) {
-                            ForEach(lanes.past.prefix(3)) { entry in
-                                if entry.id != lanes.past.first?.id { Divider() }
-                                finishedRow(entry)
-                            }
-                        }
-                        .modifier(WorkCard(selected: false))
-                    } else {
-                        viewMore(lanes.past.count, short: true)
+                    HStack {
+                        laneHeader("Past work", count: lanes.past.count, color: AgentMapStyle.color(.done))
+                        Spacer()
+                        Button("View all ›") { past = PastWorkTarget() }
+                            .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).clickCursor()
+                            .mapHintTarget("past-work") { past = PastWorkTarget() }
+                    }
+                    let watched = lanes.past.filter { lanes.watched.contains($0.id) }
+                    let rest = lanes.past.filter { !lanes.watched.contains($0.id) }
+                    LazyVGrid(columns: Self.grid(columns), spacing: 8) {
+                        ForEach((watched + rest).prefix(pastRows * columns)) { pastRow($0, watched: lanes.watched.contains($0.id)) }
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -279,38 +291,46 @@ struct AgentMapDenseList: View {
         Text(text).foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 8)
     }
 
-    private func needsLane(_ lanes: Lanes) -> some View {
+    private static func grid(_ columns: Int) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 8), count: columns)
+    }
+
+    private func activeList(_ lanes: Lanes, columns: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            laneHeader("Needs you", count: lanes.needsYou.count, color: AgentMapStyle.color(.needsYou))
-            ForEach(lanes.needsYou) { needsCard($0, lanes: lanes).id($0.id) }
-            if lanes.needsYou.isEmpty { emptyLane("Nothing needs you") }
+            HStack(spacing: 7) {
+                Text("Active").font(.system(size: 13, weight: .semibold))
+                Text("\(lanes.active.count)").font(.system(size: 13).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
+                if !lanes.needsYou.isEmpty {
+                    Text("· \(lanes.needsYou.count) need\(lanes.needsYou.count == 1 ? "s" : "") you").font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AgentMapStyle.color(.needsYou))
+                }
+                Spacer(minLength: 4)
+                Text("Oldest first").foregroundStyle(AgentMapStyle.labelDim)
+            }
+            .lineLimit(1).padding(.bottom, 4).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: Self.grid(columns), spacing: 8) {
+                ForEach(lanes.active) { activeCard($0, lanes: lanes).id($0.id) }
+            }
+            if lanes.active.isEmpty { emptyLane("Nothing is active") }
         }.frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func runningLane(_ lanes: Lanes, stacked: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            laneHeader("Running", count: lanes.running.count, color: AgentMapStyle.color(.working))
-            ForEach(lanes.running) { runningCard($0, lanes: lanes, children: stacked ? 1 : 3).id($0.id) }
-            if lanes.running.isEmpty { emptyLane("Nothing is running") }
-        }.frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private func pastLane(_ entries: [PastWorkEntry], lanes: Lanes, more: Bool) -> some View {
+    private func pastLane(_ entries: [PastWorkEntry], lanes: Lanes) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             laneHeader("Past work", count: lanes.past.count, color: AgentMapStyle.color(.done))
             ForEach(entries) { pastCard($0, lanes: lanes).id($0.id) }
             if entries.isEmpty { emptyLane("No finished work yet") }
-            if more, !lanes.past.isEmpty { viewMore(lanes.past.count, short: false) }
+            if !lanes.past.isEmpty { viewMore(lanes.past.count) }
         }.frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func viewMore(_ count: Int, short: Bool) -> some View {
+    private func viewMore(_ count: Int) -> some View {
         Button { past = PastWorkTarget() } label: {
             HStack(spacing: 8) {
                 Text("View more past work").font(.system(size: 12, weight: .semibold)).foregroundStyle(WorkspaceTheme.accent)
                 Text("\(count) item\(count == 1 ? "" : "s")").foregroundStyle(AgentMapStyle.labelDim)
                 Spacer(minLength: 4)
-                Text(short ? "Continue or add to it" : "Search, continue or add to any of it")
+                Text("Search, continue or add to any of it")
                     .foregroundStyle(AgentMapStyle.labelDim)
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(WorkspaceTheme.accent)
             }
@@ -322,27 +342,30 @@ struct AgentMapDenseList: View {
         .buttonStyle(.plain).clickCursor().mapHintTarget("past-work") { past = PastWorkTarget() }
     }
 
-    private func finishedRow(_ entry: PastWorkEntry) -> some View {
-        HStack(spacing: 7) {
-            PastOutcomeMark(outcome: entry.outcome)
+    /// One finished piece of work; a click opens its session again.
+    private func pastRow(_ entry: PastWorkEntry, watched: Bool) -> some View {
+        HStack(spacing: 8) {
             Button { openCard(entry.card) } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.card.title).font(.system(size: 12, weight: .medium))
-                    Text("\(entry.project.map(MapProjects.name) ?? entry.originLabel) · \(shortAge(entry.updatedAt)) · \(entry.outcome.label)")
-                        .foregroundStyle(AgentMapStyle.labelDim)
+                    Text(entry.card.title).font(.system(size: 12, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Text(entry.project.map(MapProjects.name) ?? entry.originLabel).fontWeight(.semibold)
+                            .foregroundStyle(entry.project.map(AgentMapStyle.project) ?? AgentMapStyle.labelDim)
+                        Text("· \(shortAge(entry.updatedAt)) · \(entry.outcome.label)").foregroundStyle(AgentMapStyle.labelDim)
+                    }
                 }
-                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                .lineLimit(1).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).mapHintTarget(entry.id) { openCard(entry.card) }
-            pastActions(entry, compact: true)
-            SplitButton(session: entry.lead?.id, panes: panes, contains: entry.card.contains, split: splitSession)
+            .buttonStyle(.plain).clickCursor().help("Open its session again")
+            .mapHintTarget(entry.id) { openCard(entry.card) }
+            addButton(entry, title: "+ Add")
         }
-        .padding(8)
+        .padding(.horizontal, 10).frame(height: 42).modifier(WorkCard(selected: isOpen(entry.card)))
+        .contextMenu { cardMenu(entry.card, watched: watched) }
     }
 
-    private func pastActions(_ entry: PastWorkEntry, compact: Bool = false) -> some View {
-        PastWorkActions(compact: compact, continueWork: { continueWork(entry) },
-                        add: { past = PastWorkTarget(card: entry.id, composing: true) })
+    private func addButton(_ entry: PastWorkEntry, title: String = "+ Add to it") -> some View {
+        AddToWorkButton(title: title) { past = PastWorkTarget(card: entry.id, composing: true) }
     }
 
     // MARK: Projects
@@ -386,8 +409,8 @@ struct AgentMapDenseList: View {
     private func projectChip(_ title: String, count: Int, project: String? = nil, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if let project { Circle().fill(AgentMapStyle.project(project)).frame(width: 6, height: 6) }
-                Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).lineLimit(1)
+                Text(title).font(.system(size: 12, weight: on || project != nil ? .semibold : .regular)).lineLimit(1)
+                    .foregroundStyle(project.map(AgentMapStyle.project) ?? AgentMapStyle.label)
                 if count > 0 { Text("\(count)").monospacedDigit().foregroundStyle(AgentMapStyle.labelDim) }
             }
             .padding(.horizontal, 9).frame(height: 26)
@@ -456,7 +479,7 @@ struct AgentMapDenseList: View {
     // MARK: Cards
 
     /// Icon, title and one facts line; the whole of it opens the card's lead.
-    private func cardHeader(_ card: DenseMapList.Card, lanes: Lanes, activity: String? = nil, facts: WorkFacts? = nil) -> some View {
+    private func cardHeader(_ card: DenseMapList.Card, lanes: Lanes, facts: WorkFacts) -> some View {
         let lead = card.sessions.first
         return HStack(spacing: 9) {
             if let lead {
@@ -469,11 +492,8 @@ struct AgentMapDenseList: View {
                         Text(card.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                         if card.sessions.count > 1 { LeadTag() }
                     }
-                    HStack(spacing: 5) {
-                        origin(card, lanes: lanes)
-                        if let activity { Text("· " + activity).lineLimit(1) }
-                    }
-                    if let facts { WorkFactsLine(facts: facts) }
+                    origin(card, lanes: lanes)
+                    WorkFactsLine(facts: facts)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
@@ -496,106 +516,129 @@ struct AgentMapDenseList: View {
         }.foregroundStyle(AgentMapStyle.labelDim)
     }
 
-    private func facts(_ card: DenseMapList.Card) -> WorkFacts { WorkFacts(card, metas: model.resultSessionsById) }
-
-    private func needsCard(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            cardHeader(card, lanes: lanes)
-            if let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions) {
-                Button { reply(question) } label: {
-                    Text(OutputInbox.preview(question.text)).font(.system(size: 12, weight: .medium)).lineLimit(3)
-                        .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    /// Whose it is and where it stands, then one line: the question, or what is running.
+    private func activeCard(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
+        let needsYou = lanes.needsYou.contains(card.id)
+        return VStack(alignment: .leading, spacing: 4) {
+            cardTop(card, lanes: lanes, needsYou: needsYou).frame(height: 18)
+            HStack(spacing: 8) {
+                if let lead = card.sessions.first {
+                    AgentMapListSessionIcon(session: lead, size: 20, open: { openSession(lead.id) })
+                        .contextMenu { sessionMenu(lead.id) }
                 }
-                .buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou))
-                .mapHintTarget("question:\(question.id)") { reply(question) }
-                HStack(spacing: 6) {
-                    ForEach(Array(question.options.prefix(2).enumerated()), id: \.offset) { index, option in
-                        Button { answer(question, option: index) } label: { Text(option).lineLimit(1).truncationMode(.tail) }
-                            .buttonStyle(WorkButtonStyle(kind: index == (question.recommended ?? 0) ? .primary : .quiet))
-                            .disabled(answering.contains(question.id) || WorkspaceReplyStore.shared.receipts[question.id] != nil)
-                            .help(option)
-                    }
-                    Button("Reply…") { reply(question) }.buttonStyle(WorkButtonStyle()).fixedSize()
+                Button { openCard(card) } label: {
+                    Text(card.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-            } else if let terminal = card.sessions.first(where: { $0.status.state == .needsYou }) {
-                Button("Answer in terminal") { openSession(terminal.id) }
-                    .buttonStyle(WorkButtonStyle(kind: .primary))
-                    .mapHintTarget("terminal-prompt:\(terminal.id)") { openSession(terminal.id) }
-            } else if let blocked = card.sessions.first(where: { ChainStatus.of($0).reason != nil }),
-                      let reason = ChainStatus.of(blocked).reason {
-                HStack(alignment: .top, spacing: 4) {
-                    Button { openSession(blocked.id) } label: {
-                        Text("Blocked · \(reason)").lineLimit(2).multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou))
-                        .help(blocked.title)
-                        .mapHintTarget("blocked:\(blocked.id)") { openSession(blocked.id) }
-                    // A failure with nothing to do folds into Done (juancode-jx9m.15).
-                    if blocked.status.state == .failed {
-                        WorkspaceIconButton(label: "Acknowledge: nothing to do", systemImage: "xmark") {
-                            model.acknowledgeFailure(blocked.id)
-                        }
-                    }
+                .buttonStyle(.plain).help(card.title).mapHintTarget(card.id) { openCard(card) }
+                if lanes.watched.contains(card.id) {
+                    WorkspaceIconButton(label: "Stop watching \(card.title)", systemImage: "eye.fill", isSelected: true) { toggleWatch(card) }
                 }
-            }
-            WorkFactsLine(facts: facts(card))
+                SplitButton(session: card.terminalSessionId ?? card.sessions.first?.id, panes: panes, contains: card.contains,
+                            split: splitSession)
+            }.frame(height: 20)
+            Group {
+                if needsYou { ask(card) } else { runningLine(card) }
+            }.frame(maxWidth: .infinity, alignment: .leading).frame(height: 20)
+            cardFooter(card)
         }
-        .padding(12).modifier(WorkCard(selected: isOpen(card), needsYou: true))
+        .padding(.horizontal, 10).frame(height: Self.cardHeight)
+        .modifier(WorkCard(selected: needsYou || isOpen(card)))
         .contextMenu { cardMenu(card, watched: lanes.watched.contains(card.id)) }
     }
 
-    private func runningCard(_ card: DenseMapList.Card, lanes: Lanes, children limit: Int) -> some View {
-        let lead = card.sessions.first
-        let now = lead.flatMap(activity)
-        return VStack(alignment: .leading, spacing: 9) {
-            cardHeader(card, lanes: lanes, activity: card.sessions.count > 1 ? nil : now, facts: facts(card))
-            if card.sessions.count > 1 {
-                if let line = now.map({ "Now: " + $0 }) ?? card.waitingOn { Text(line).lineLimit(1) }
-                childrenBox(card, limit: limit)
-            }
-        }
-        .padding(card.sessions.count > 1 ? 10 : 9).modifier(WorkCard(selected: isOpen(card)))
-        .contextMenu { cardMenu(card, watched: lanes.watched.contains(card.id)) }
+    private func cardTop(_ card: DenseMapList.Card, lanes: Lanes, needsYou: Bool) -> some View {
+        let project = lanes.projectOf[card.id]
+        let others = project?.others ?? 0
+        let working = card.sessions.first.map(DenseMapList.isWorking) == true
+        return HStack(spacing: 6) {
+            Text(project?.main.map(MapProjects.name) ?? "Assistant").fontWeight(.semibold)
+                .foregroundStyle(project?.main.map(AgentMapStyle.project) ?? AgentMapStyle.labelDim)
+            if others > 0 { Text("+\(others) project\(others == 1 ? "" : "s")").foregroundStyle(AgentMapStyle.labelDim) }
+            Spacer(minLength: 4)
+            Group {
+                if needsYou {
+                    Text("Needs you").fontWeight(.semibold).foregroundStyle(AgentMapStyle.ink)
+                        .padding(.horizontal, 7).frame(height: 18).background(WorkspaceTheme.accent, in: Capsule())
+                } else {
+                    HStack(spacing: 5) {
+                        Circle().strokeBorder(working ? AgentMapStyle.color(.working) : AgentMapStyle.label.opacity(0.75), lineWidth: working ? 3.5 : 1.5)
+                            .frame(width: 7, height: 7)
+                        Text(working ? "Working" : "Waiting on agents").foregroundStyle(AgentMapStyle.label.opacity(0.75))
+                    }
+                }
+            }.fixedSize()
+        }.lineLimit(1)
     }
 
-    /// What the lead dispatched: how far along, then the ones moving now.
-    private func childrenBox(_ card: DenseMapList.Card, limit: Int) -> some View {
+    /// What it asks, cut to one line, and the one way to answer: options are sentences, too long
+    /// for buttons, so Answer opens the question with all of them.
+    @ViewBuilder private func ask(_ card: DenseMapList.Card) -> some View {
+        if let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions) {
+            let text = OutputInbox.preview(question.text)
+            askLine(text, help: text, hint: "question:\(question.id)", button: "Answer") { reply(question) }
+        } else if let terminal = card.sessions.first(where: { $0.status.state == .needsYou }) {
+            askLine("Asking in its terminal", help: terminal.title, hint: "terminal-prompt:\(terminal.id)", button: "Answer") { openSession(terminal.id) }
+        } else if let blocked = card.sessions.first(where: { ChainStatus.of($0).reason != nil }),
+                  let reason = ChainStatus.of(blocked).reason {
+            HStack(spacing: 4) {
+                askLine("Blocked · \(reason)", help: "\(blocked.title): \(reason)", hint: "blocked:\(blocked.id)", button: "Open") { openSession(blocked.id) }
+                // A failure with nothing to do folds into Done (juancode-jx9m.15).
+                if blocked.status.state == .failed {
+                    WorkspaceIconButton(label: "Acknowledge: nothing to do", systemImage: "xmark") {
+                        model.acknowledgeFailure(blocked.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private func askLine(_ text: String, help: String, hint: String, button: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button(action: action) {
+                Text(text).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou)).help(help).mapHintTarget(hint, action: action)
+            Button(button, action: action).buttonStyle(WorkButtonStyle(kind: .primary, height: 20)).fixedSize()
+        }
+    }
+
+    /// The running child sessions by name; a session on its own says what it is doing.
+    private func runningLine(_ card: DenseMapList.Card) -> some View {
+        let metas = model.resultSessionsById
+        let running = card.runningChildren { metas[$0.id]?.createdAt ?? .max }
+        let own = card.sessions.first.flatMap(activity)
+        return Text(running.isEmpty ? own ?? " " : running.map(\.title).joined(separator: ", "))
+            .lineLimit(1).foregroundStyle(AgentMapStyle.labelDim)
+            .help(running.map(\.title).joined(separator: "\n"))
+    }
+
+    /// "1 running · 32 done  All ›", then what it cost and how full the lead's context is.
+    private func cardFooter(_ card: DenseMapList.Card) -> some View {
+        let facts = WorkFacts(card, metas: model.resultSessionsById)
         let children = card.children
-        let done = children.filter(DenseMapList.isFinished).count
-        let running = children.filter(DenseMapList.isWorking).count
-        let waiting = children.count - done - running
-        return VStack(alignment: .leading, spacing: 7) {
-            Button { browser = card } label: {
-                HStack(spacing: 4) {
-                    Text("\(done) of \(children.count) done").fontWeight(.semibold)
-                    Text([running > 0 ? "· \(running) running" : nil, waiting > 0 ? "· \(waiting) waiting" : nil]
-                        .compactMap { $0 }.joined(separator: " ")).foregroundStyle(AgentMapStyle.labelDim)
-                    Spacer(minLength: 4)
-                    Text("All \(children.count) ›").fontWeight(.semibold).foregroundStyle(WorkspaceTheme.accent)
-                }.lineLimit(1).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).clickCursor().help("Browse every session in \(card.title)")
-            .mapHintTarget("swarm-sessions:\(card.chain ?? card.id)") { browser = card }
-            ForEach(children.prefix(limit)) { child in
-                Button { openSession(child.id) } label: {
-                    HStack(spacing: 7) {
-                        if DenseMapList.isFinished(child) {
-                            Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(AgentMapStyle.color(.done)).frame(width: 7)
-                        } else {
-                            Circle().fill(AgentMapStyle.color(child.status.state)).frame(width: 6, height: 6).frame(width: 7)
-                        }
-                        Text(child.title).lineLimit(1)
-                        Text(activity(child) ?? AgentMapStyle.name(child.status.state)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(shortAge(model.resultSessionsById[child.id]?.updatedAt ?? 0)).font(.system(size: 10))
-                            .foregroundStyle(AgentMapStyle.labelDim).fixedSize()
+        let running = children.count(where: DenseMapList.isWorking), done = children.count(where: DenseMapList.isFinished)
+        let waiting = children.count - running - done
+        let counts = [running > 0 ? "\(running) running" : nil, waiting > 0 ? "\(waiting) waiting" : nil, done > 0 ? "\(done) done" : nil]
+        return HStack(spacing: 6) {
+            if !children.isEmpty {
+                Button { browser = card } label: {
+                    HStack(spacing: 6) {
+                        Text(counts.compactMap { $0 }.joined(separator: " · ")).foregroundStyle(AgentMapStyle.labelDim)
+                        Text("All ›").fontWeight(.semibold).foregroundStyle(WorkspaceTheme.accent).fixedSize()
                     }.contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).contextMenu { sessionMenu(child.id) }
-                .mapHintTarget("session:\(child.id)") { openSession(child.id) }
+                .buttonStyle(.plain).clickCursor().help("Browse every session in \(card.title)")
+                .mapHintTarget("swarm-sessions:\(card.chain ?? card.id)") { browser = card }
             }
+            Spacer(minLength: 4)
+            if let cost = SessionUsageFormat.cost(facts.cost) {
+                Text(cost).foregroundStyle(AgentMapStyle.labelDim).fixedSize().help("Estimated spend, every session")
+            }
+            if let percent = facts.contextPercent { ContextUse(percent: percent) }
         }
-        .padding(9).background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
+        .lineLimit(1).frame(height: 14)
     }
 
     private func pastCard(_ entry: PastWorkEntry, lanes: Lanes) -> some View {
@@ -608,7 +651,7 @@ struct AgentMapDenseList: View {
             HStack(spacing: 6) {
                 PastOutcomeLabel(outcome: entry.outcome)
                 Spacer(minLength: 4)
-                pastActions(entry)
+                addButton(entry)
             }
         }
         .padding(11).modifier(WorkCard(selected: isOpen(entry.card)))
@@ -671,38 +714,10 @@ struct AgentMapDenseList: View {
             DenseMapList.toggleWatched(card, in: DenseMapList.decodeWatched(watchedRaw), chains: model.chains))
     }
 
-    private func reply(_ question: AgentMapQuestion, option: Int? = nil) {
+    private func reply(_ question: AgentMapQuestion) {
         switch question.kind {
-        case let .handoff(handoff): replying = PendingReply(item: QuestionItem(handoff), option: option)
-        case let .prose(id, prose): replying = PendingReply(item: QuestionItem(sessionId: id, prose), option: option)
-        }
-    }
-
-    /// A short option answers in one click, in the reply sheet's own way; one the button cuts off
-    /// opens the sheet with it picked, so nothing is sent unread.
-    private func answer(_ question: AgentMapQuestion, option index: Int) {
-        let option = question.options[index]
-        guard option.count <= 32 else { return reply(question, option: index) }
-        switch question.kind {
-        case let .handoff(handoff):
-            guard !WorkspaceReplyModal.isWorkspace(handoff), WorkspaceReplyStore.shared.reserve(handoff.id, answer: option) else {
-                return reply(question, option: index)
-            }
-            Task {
-                do {
-                    try await model.answerQuestion(handoff, option)
-                    WorkspaceReplyStore.shared.finish(handoff.id, recorded: true)
-                } catch {
-                    WorkspaceReplyStore.shared.finish(handoff.id, recorded: false, error: error.localizedDescription)
-                    model.errorMessage = "The answer may not have arrived: \(error.localizedDescription)"
-                }
-            }
-        case let .prose(id, _):
-            answering.insert(question.id)
-            Task {
-                do { try await model.answerProseQuestion(id, option) } catch { model.errorMessage = error.localizedDescription }
-                answering.remove(question.id)
-            }
+        case let .handoff(handoff): replying = PendingReply(item: QuestionItem(handoff))
+        case let .prose(id, prose): replying = PendingReply(item: QuestionItem(sessionId: id, prose))
         }
     }
 

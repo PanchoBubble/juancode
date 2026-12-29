@@ -399,12 +399,16 @@ public enum MapProjects {
         return out
     }
 
+    /// The accents a project can have, in degrees. None is near the orange (22) that means
+    /// needs you or the yellow (44) that means working.
+    static let hues: [Double] = [188, 255, 95, 215, 160, 290, 328, 125]
+
     /// A project's accent hue in 0..<1, stable across launches (FNV-1a over its name, not
     /// `hashValue`, which is seeded per process), so the canvas and the sidebar agree.
     public static func hue(_ project: String) -> Double {
         var h: UInt32 = 2_166_136_261
         for b in name(project).utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
-        return Double(h % 360) / 360
+        return hues[Int(h % UInt32(hues.count))] / 360
     }
 
     public static func name(_ project: String) -> String {

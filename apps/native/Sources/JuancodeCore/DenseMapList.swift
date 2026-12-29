@@ -27,11 +27,9 @@ public enum DenseMapList {
         public var active: [MapSession] { sessions.filter { !DenseMapList.isFinished($0) } }
         /// The footer's children after the lead, running first then most recently active.
         public var children: [MapSession] { Array(sessions.dropFirst()) }
-        /// "Lead finished its turn · waiting on 2 agents": nil unless the lead rests while others work.
-        public var waitingOn: String? {
-            guard let lead = sessions.first, [.idle, .done, .exited].contains(lead.status.state) else { return nil }
-            let working = children.filter(DenseMapList.isWorking).count
-            return working == 0 ? nil : "Lead finished its turn · waiting on \(working) agent\(working == 1 ? "" : "s")"
+        /// Running children oldest first, so activity ticks never reorder the names on the card.
+        public func runningChildren(startedAt: (MapSession) -> Int) -> [MapSession] {
+            children.filter(DenseMapList.isWorking).sorted { (startedAt($0), $0.id) < (startedAt($1), $1.id) }
         }
 
         public func contains(sessionId: String?) -> Bool {
@@ -88,6 +86,13 @@ public enum DenseMapList {
             return watched.filter { !matches($0) }
         }
         return watched + [card.id]
+    }
+
+    /// The Active list's order: watched cards, then oldest first. Status plays no part, so a card
+    /// that starts or stops needing the owner stays where it was; new work lands at the end.
+    public static func activeOrder(_ cards: [Card], watched: Set<String>, startedAt: (Card) -> Int) -> [Card] {
+        cards.map { (watched.contains($0.id) ? 0 : 1, startedAt($0), $0) }
+            .sorted { ($0.0, $0.1, $0.2.id) < ($1.0, $1.1, $1.2.id) }.map(\.2)
     }
 
     public static func isWorking(_ session: MapSession) -> Bool {

@@ -6,14 +6,12 @@ struct WorkspaceReplyModal: View {
     let question: ChainHandoff
     let openSession: (String) -> Void
     /// The option already chosen where the reply was opened, instead of the recommended one.
-    private let picked: Int?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var replies = WorkspaceReplyStore.shared
     init(question: ChainHandoff, openSession: @escaping (String) -> Void,
-         replyStore: WorkspaceReplyStore = .shared, picked: Int? = nil) {
+         replyStore: WorkspaceReplyStore = .shared) {
         self.question = question
-        self.picked = picked
         self.openSession = openSession
         _replies = State(initialValue: replyStore)
     }
@@ -134,7 +132,6 @@ struct WorkspaceReplyModal: View {
                 } else {
                     selected = QuestionItem(question).recommended
                 }
-                if let picked, options.indices.contains(picked) { selected = picked }
                 if options.isEmpty { focused = true }
                 if let selected, options.indices.contains(selected) { answer = options[selected] }
             } catch { self.error = "Decision receipt unavailable: \(error.localizedDescription)" }

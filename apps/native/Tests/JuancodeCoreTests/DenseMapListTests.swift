@@ -232,7 +232,23 @@ import JuancodeWire
         #expect(!DenseMapList.isCompleted(empty))
     }
 
-    @Test func childrenKeepStableMapOrderWhileWaitingLineTracksLiveWorkAndChildSlotsClamps() {
+    /// juancode-9skp: a status change never moves an Active card, and new work lands at the end.
+    @Test func activeOrderIgnoresStatus() {
+        func card(_ id: String, _ state: MapState) -> DenseMapList.Card {
+            DenseMapList.Card(id: id, title: id, sessions: [
+                MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: false),
+                           predecessors: [], children: [], subchains: [])])
+        }
+        let started = ["old": 1, "mid": 2, "new": 3]
+        func order(_ cards: [DenseMapList.Card], watched: Set<String> = []) -> [String] {
+            DenseMapList.activeOrder(cards, watched: watched) { started[$0.id] ?? .max }.map(\.id)
+        }
+        #expect(order([card("mid", .working), card("old", .working)]) == ["old", "mid"])
+        #expect(order([card("new", .working), card("mid", .needsYou), card("old", .working)]) == ["old", "mid", "new"])
+        #expect(order([card("old", .working), card("new", .working)], watched: ["new"]) == ["new", "old"])
+    }
+
+    @Test func runningChildrenKeepAFixedOrder() {
         func pebble(_ id: String, _ state: MapState) -> MapSession {
             MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: state == .exited),
                        predecessors: [], children: [], subchains: [])
@@ -242,25 +258,8 @@ import JuancodeWire
             sessions: [pebble("lead", .idle), pebble("done", .done), pebble("w1", .working), pebble("idle", .idle), pebble("w2", .starting)]
         )
         #expect(workingSwarm.children.map(\.id) == ["done", "w1", "idle", "w2"])
-        #expect(workingSwarm.waitingOn == "Lead finished its turn · waiting on 2 agents")
-
-        let flippedSwarm = DenseMapList.Card(
-            id: "swarm:w", title: "W", chain: "w",
-            sessions: [pebble("lead", .idle), pebble("done", .done), pebble("w1", .idle), pebble("idle", .working), pebble("w2", .done)]
-        )
-        #expect(flippedSwarm.children.map(\.id) == ["done", "w1", "idle", "w2"])
-        #expect(flippedSwarm.waitingOn == "Lead finished its turn · waiting on 1 agent")
-
-        let idleSwarm = DenseMapList.Card(
-            id: "swarm:i", title: "I", chain: "i",
-            sessions: [pebble("lead", .needsYou), pebble("done", .done)]
-        )
-        #expect(idleSwarm.waitingOn == nil)
-        // A failed or blocked lead did not finish its turn.
-        for state in [MapState.failed, .stalled, .needsYou] {
-            let card = DenseMapList.Card(id: "swarm:f", title: "F", chain: "f", sessions: [pebble("lead", state), pebble("w", .working)])
-            #expect(card.waitingOn == nil)
-        }
+        let started = ["w1": 20, "w2": 10]
+        #expect(workingSwarm.runningChildren { started[$0.id] ?? 0 }.map(\.id) == ["w2", "w1"])
 
         #expect(DenseMapList.childSlots(width: 100, progressWidth: 80) == 0)
         #expect(DenseMapList.childSlots(width: 26 + 6 + 50 + 3 * 17, progressWidth: 50) == 3)
