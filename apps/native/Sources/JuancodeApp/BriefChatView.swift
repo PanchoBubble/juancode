@@ -105,6 +105,12 @@ struct AssistantPanelHeader: View {
                     .buttonStyle(WorkspaceButtonStyle()).clickCursor()
                     .help("Open this same conversation as its terminal")
             }
+            if showJuancode == nil {
+                Button("Pop out") { popOutAssistant(model: model, oracle: oracle) }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(WorkspaceTheme.secondary).clickCursor()
+                    .help("Open the floating Assistant window")
+            }
             if let showJuancode {
                 Button("Juancode ↗") {
                     showJuancode()
@@ -213,7 +219,7 @@ private struct AssistantBriefSection: View {
             Button { Task { await assistant.refresh() } } label: {
                 if assistant.refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
             }
-            .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.secondary).disabled(assistant.busy).clickCursor()
+            .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.secondary).disabled(assistant.refreshing).clickCursor()
             .help("Refresh brief").accessibilityLabel("Refresh brief")
         }
     }

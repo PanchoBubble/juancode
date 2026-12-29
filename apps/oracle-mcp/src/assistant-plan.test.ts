@@ -1165,4 +1165,37 @@ describe("written brief (juancode-a4u7.9)", () => {
       briefText({ meetings: [], waiting: [], upcoming: [] }, [], [], { at: time, timezone: "UTC" }),
     ).not.toContain("Coming up");
   });
+  it("ends the brief with one line naming unread sources and since when, never their reasons", () => {
+    const of = (
+      sourceKind: "calendar" | "beads" | "gmail" | "slack",
+      status: "ok" | "stale" | "unavailable",
+      lastSuccessAt: string | null,
+      accountId = "owner",
+    ) => ({
+      version: 1 as const,
+      scope: "scope",
+      coveredFrom: null,
+      coveredTo: null,
+      sourceKind,
+      accountId,
+      status,
+      lastSuccessAt,
+      reason: "Read interrupted or failed; previous checkpoint retained",
+    });
+    const footer = briefText(
+      { meetings: [], waiting: [], upcoming: [] },
+      [],
+      [
+        of("calendar", "stale", "2026-11-29T09:00:00Z"),
+        of("calendar", "stale", "2026-12-02T07:00:00Z", "second"),
+        of("beads", "unavailable", null),
+        of("gmail", "ok", "2026-12-02T07:00:00Z"),
+        of("slack", "unavailable", null, "unconfigured"),
+      ],
+      { at: "2026-12-02T12:00:00Z", timezone: "UTC" },
+    )
+      .split("\n")
+      .at(-1);
+    expect(footer).toBe("_Not read: Calendar (last read Sunday), Beads._");
+  });
 });

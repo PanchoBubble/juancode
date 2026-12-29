@@ -144,6 +144,50 @@ export function calendarAhead(sources: readonly SourceRecord[], localDate: strin
   return lines;
 }
 
+const SOURCE_NAMES: Record<Coverage["sourceKind"], string> = {
+  gmail: "Gmail",
+  calendar: "Calendar",
+  slack: "Slack",
+  github: "GitHub",
+  beads: "Beads",
+  call: "Call notes",
+  chat: "Assistant chat",
+};
+
+/** "08:00" today, "yesterday", "Sunday" this past week, else "3 Nov", in the owner's timezone. */
+function since(iso: string, now: string, timeZone: string) {
+  const format = (at: string, locale: string, options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(locale, { timeZone, ...options }).format(new Date(at));
+  const day = (at: string) => Date.parse(format(at, "en-CA", {}));
+  const days = Math.round((day(now) - day(iso)) / DAY);
+  if (days <= 0) return clock(iso, timeZone);
+  if (days === 1) return "yesterday";
+  return days < 7
+    ? format(iso, "en-GB", { weekday: "long" })
+    : format(iso, "en-GB", { day: "numeric", month: "short" });
+}
+
+/** One line naming the sources the brief did not read; their reasons stay on the Sources screen. */
+function notRead(coverage: readonly Coverage[], asOf: { at: string; timezone: string }) {
+  const missed = coverage.filter(
+    (c) => c.accountId !== "unconfigured" && !["ok", "fixture"].includes(c.status),
+  );
+  // One entry per source, dated by its account read longest ago.
+  const last = new Map<Coverage["sourceKind"], string | null>();
+  for (const c of missed) {
+    const seen = last.get(c.sourceKind);
+    if (!seen || (c.lastSuccessAt && Date.parse(c.lastSuccessAt) < Date.parse(seen)))
+      last.set(c.sourceKind, c.lastSuccessAt);
+  }
+  if (!last.size) return [];
+  const names = [...last].map(
+    ([kind, at]) =>
+      SOURCE_NAMES[kind] + (at ? ` (last read ${since(at, asOf.at, asOf.timezone)})` : ""),
+  );
+  const label = missed.some((c) => c.status === "partial") ? "Not fully read" : "Not read";
+  return ["", `_${label}: ${names.join(", ")}._`];
+}
+
 /** The written brief: meetings, what changed / who waits, coming up, and suggested tasks marked match or new. */
 export function briefText(
   response: Pick<z.infer<typeof planResponseSchema>, "meetings" | "waiting" | "upcoming">,
@@ -160,13 +204,6 @@ export function briefText(
     const body = (item.body ?? item.whyNow).replace(/\s+/g, " ").trim();
     return `${i + 1}. **${item.title ?? (t?.kind === "new" ? t.title : "Task")}** · ${mark}. ${body}`;
   });
-  const limits = coverage
-    .filter((c) => c.accountId !== "unconfigured" && !["ok", "fixture"].includes(c.status))
-    .map((c) => {
-      // Coverage reasons are sentences for the Sources screen; the footer keeps the first 80 chars.
-      const why = (c.reason ?? "").replace(/\s+/g, " ").trim();
-      return `${c.sourceKind} (${why ? (why.length > 80 ? why.slice(0, 79) + "…" : why) : c.status})`;
-    });
   return [
     "**Meetings today**",
     ...(response.meetings.length ? response.meetings.map(line) : ["- None on the calendar."]),
@@ -177,9 +214,7 @@ export function briefText(
     ...(response.upcoming.length ? ["**Coming up**", ...response.upcoming.map(line), ""] : []),
     "**Suggested tasks**",
     ...(tasks.length ? tasks : ["- Nothing to suggest."]),
-    ...(limits.length
-      ? ["", `_As of ${clock(asOf.at, asOf.timezone)}, not fully read: ${limits.join(", ")}._`]
-      : []),
+    ...notRead(coverage, asOf),
   ].join("\n");
 }
 

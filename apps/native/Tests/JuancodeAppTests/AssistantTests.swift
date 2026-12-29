@@ -29,6 +29,26 @@ import JuancodeWire
         #expect(await first.value)
     }
 
+    @Test func refreshClickedDuringAPollRunsOnceWhenItEnds() async {
+        let service = GatedAssistantService()
+        let model = AssistantModel(service: service)
+        await model.load()
+        let other = Task { await model.perform(.open(itemId: "fixture-review")) } // holds `busy`, as a poll does
+        await service.arrived()
+        let click = Task { await model.refresh() }
+        while !model.refreshing { await Task.yield() }
+        await model.refresh() // a second click while waiting returns at once
+        #expect(service.actions.count == 1)
+        service.release(.success(FixtureAssistantClient.seed))
+        await other.value
+        await service.arrived()
+        service.release(.success(FixtureAssistantClient.seed))
+        await click.value
+        #expect(service.actions == [.open(itemId: "fixture-review"),
+                                    .refresh(timezone: TimeZone.current.identifier)])
+        #expect(!model.refreshing)
+    }
+
     @Test func sidecarInjectedTextIsANoteNotYourMessage() {
         let injected = "[Session notification 7406e78e-b2ba-4bb6-872a-2a458c74bbef]\n"
             + #"{"sessionId":"ac700b31","state":"idle","output":"RESULT\nstatus: done"}"#

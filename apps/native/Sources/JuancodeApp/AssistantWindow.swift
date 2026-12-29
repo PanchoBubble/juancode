@@ -24,10 +24,22 @@ struct ShowJuancode {
 }
 
 @MainActor
-func openFromGlobalShortcut(model: AppModel, oracle: OracleModel) {
+private func floatingAssistant(model: AppModel, oracle: OracleModel) -> AssistantWindow {
     struct Holder { @MainActor static var panel: AssistantWindow? }
-    if Holder.panel == nil { Holder.panel = AssistantWindow(model: model, oracle: oracle) }
-    Holder.panel?.toggle()
+    if let panel = Holder.panel { return panel }
+    let panel = AssistantWindow(model: model, oracle: oracle)
+    Holder.panel = panel
+    return panel
+}
+
+@MainActor
+func openFromGlobalShortcut(model: AppModel, oracle: OracleModel) {
+    floatingAssistant(model: model, oracle: oracle).toggle()
+}
+
+@MainActor
+func popOutAssistant(model: AppModel, oracle: OracleModel) {
+    floatingAssistant(model: model, oracle: oracle).open()
 }
 
 final class AssistantWindow: NSPanel {
@@ -55,8 +67,12 @@ final class AssistantWindow: NSPanel {
     }
 
     func toggle() {
-        if isVisible { cancelOperation(nil); return }
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
+        if isVisible { cancelOperation(nil) } else { open() }
+    }
+
+    /// Centres on the pointer's screen; a window already showing stays where it is.
+    func open() {
+        if !isVisible, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
             let area = screen.visibleFrame
             setFrameOrigin(NSPoint(x: area.midX - frame.width / 2, y: area.midY - frame.height / 2))
         }

@@ -882,10 +882,8 @@ describe("owner-local assistant composition", () => {
     });
     await enable(s);
     await s.mutate(refresh());
-    // Slack is registered but awaiting consent: the footer names the time and the reason.
-    expect(s.snapshot().brief?.text).toMatch(
-      /_As of 12:00, not fully read: slack \(Configured scoped source; explicit analysis consent required\)\._/,
-    );
+    // Slack is registered but awaiting consent: the footer names it, without the reason.
+    expect(s.snapshot().brief?.text).toContain("_Not read: Slack._");
     const catchups = () =>
       store.messages("owner-assistant-chat").filter((m) => m.id.startsWith("catchup:"));
     // Polling while slack is still off says nothing.

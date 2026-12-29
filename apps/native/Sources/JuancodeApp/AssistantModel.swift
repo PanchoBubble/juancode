@@ -13,7 +13,7 @@ import JuancodeCore
     }
     @ObservationIgnored private var settingPollError = false
     @ObservationIgnored private var pollOwnedError = false
-    /// True only inside `refresh()`: `busy` also flips on every background reload and would flicker a spinner.
+    /// True only inside `refresh()`, including its wait for a poll: `busy` also flips on every background reload and would flicker a spinner.
     private(set) var refreshing = false
     /// nil until Settings > Assistant has loaded them.
     private(set) var memoryList: AssistantMemories?
@@ -338,10 +338,15 @@ import JuancodeCore
         memoryList = nil; memoriesError = nil; memoriesGeneration = UUID()
         await load()
     }
+    /// A click during a background poll waits for it; further clicks while waiting or running do nothing.
     func refresh() async {
-        guard !busy else { return }
+        guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
+        while busy {
+            if Task.isCancelled { return }
+            await Nap.ms(50)
+        }
         if fixtureMode { await load() }
         else { await perform(.refresh(timezone: TimeZone.current.identifier)) }
     }
