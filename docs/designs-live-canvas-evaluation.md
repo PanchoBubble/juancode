@@ -86,7 +86,22 @@ Safe, on the evidence so far. On copies of all 33 designs:
 - The layers are the same, and 158 rendered frames show no visible difference (pixelmatch, threshold 0.1).
 - Saving without a change writes identical bytes. An edit plus a save changes only the edited fields.
 - The sidecar type-checks on 0.19 unchanged, and its 25 design tests pass.
-- Files resaved by 0.19 open in 0.18, but those were unedited. Rolling back after a 0.19 _edit_ is untested.
+- Rolling back is safe, tested while landing the upgrade (juancode-wq6i.10, core 0.19): see below.
+
+Checked again at the upgrade, on copies of 41 designs (the owner's uncommitted ones too):
+
+- All load. 251 of 256 top-level frames match pixel for pixel at threshold 0.1. The other 5, all in
+  `agents-at-work-v3-fable.fig`, differ by 31 to 468 pixels: dotted lines space their dots slightly
+  differently. No difference is visible side by side.
+- One edit (text and fill) plus a save changes the same fields on 0.18 and 0.19. The one exception: in
+  8 files 0.19 also rewrites the schema embedded in the file (`figSchemaDeflated`).
+- **0.19-edited files open in 0.18**: all 41 load, render and take another 0.18 edit, and their layers
+  read exactly as after the same edit made by 0.18 (apart from that embedded schema).
+- `epic-map-astra-v2.fig` has component instances (the spike saw none). 0.19 gives the 6,636 layers
+  inside them ids like `I<instance>;<source>` where 0.18 gave short ids like `0:3`. No stored comment
+  region pointed at one of them, so none was lost.
+- Tools: the same 112 on both, none added or removed. `set_variable`, `export_design_tokens` and
+  `import_design_tokens` take new inputs; none gained network or code access.
 
 ### `WKWebView`
 

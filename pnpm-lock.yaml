@@ -39,8 +39,8 @@ importers:
         specifier: ^1.29.0
         version: 1.29.0(zod@3.25.76)
       '@open-pencil/core':
-        specifier: 0.18.0
-        version: 0.18.0(@typescript-eslint/types@8.62.0)(typescript@5.9.3)(vite@6.4.3(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)(yaml@2.9.1))(vue@3.5.47(typescript@5.9.3))
+        specifier: 0.19.0
+        version: 0.19.0(@typescript-eslint/types@8.62.0)(typescript@5.9.3)(vite@6.4.3(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)(yaml@2.9.1))(vue@3.5.47(typescript@5.9.3))
       express:
         specifier: ^5.2.1
         version: 5.2.1
@@ -565,19 +565,19 @@ packages:
     resolution: {integrity: sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==}
     engines: {node: '>= 20.19.0'}
 
-  '@open-pencil/canvaskit@0.18.0':
-    resolution: {integrity: sha512-eVKqJNohld5P5oyAXNX3sZKiUZ4UT+zs2nz1qYkh5lu3GmOvI0ERwNIK7QzjY172Aw0WOeXGzWQI4pPf0lalNg==}
+  '@open-pencil/canvaskit@0.19.0':
+    resolution: {integrity: sha512-uAPfJSNlrt3BOxx7ZKpYQRmHoWQJCCWVoYBdp+/wBdRdQMetBivKwm9qLAIlsyi15TqDQWOJPMpvDj6aJHVxdQ==}
 
-  '@open-pencil/comark@0.18.0':
-    resolution: {integrity: sha512-xGQDeoEklpk6Bwm888tjrtwfM0Pu+LmD9izZuY7kJzrmmPMk7UiuYdlx6x+FjgqTQ8W44NO0wbqFIT27fPgy7A==}
+  '@open-pencil/comark@0.19.0':
+    resolution: {integrity: sha512-fYi4Rxn3WUsBFq+HondRCxx9ghPMaAKv6x9IFgCqO2gU9mpLb3txucSgHTJG8auxATMig7lw+urkQZE8gZoACA==}
     peerDependencies:
       vue: ^3.5.0
     peerDependenciesMeta:
       vue:
         optional: true
 
-  '@open-pencil/core@0.18.0':
-    resolution: {integrity: sha512-Pp96AZvOcPfcBWE+ZI9MXVyf1P2WgFwUAxdrWynu21Ur5pa1e1r/nBGzpcgps7gJwckdYIkIPW9OjRJBlh1/ew==}
+  '@open-pencil/core@0.19.0':
+    resolution: {integrity: sha512-pCXnGxLOkwe3c195kHaRDdgBCJiFIi5qJ7yp0t9tKAIA4XNboczxAgl54278AG85iO2yryumM89s4WK807zmtg==}
     peerDependencies:
       ai: ^7.0.127
       vite: '>=6'
@@ -587,57 +587,57 @@ packages:
       vite:
         optional: true
 
-  '@open-pencil/design-jsx@0.18.0':
-    resolution: {integrity: sha512-J8J0VTnfliiOpSakBsXbY8sUx/6QPBjuXeViMeNRjRspJ33fEQZr8T654jCs2u4eX/z52HWxOfRsRGbMuj20zg==}
+  '@open-pencil/design-jsx@0.19.0':
+    resolution: {integrity: sha512-uZnVsq0Iciwnown+yw/oukiC4mxObGzYlC7n/e4LdD87kfBvGcFtAMTjxHxogwXEj91rEUg8bSU+zyv3suEUVg==}
     peerDependencies:
-      '@open-pencil/scene-graph': ^0.18.0
+      '@open-pencil/scene-graph': ^0.19.0
 
-  '@open-pencil/dom-css@0.18.0':
-    resolution: {integrity: sha512-nUx9w4xuJh8rP9AzHApfcxGDDiR+7V5cSP/XXGCRhxDB7/2jtARW4tqxUINJWP6qRsfxCoHlCLNqyckTYZ7EyQ==}
+  '@open-pencil/dom-css@0.19.0':
+    resolution: {integrity: sha512-rPgp6Gtvs3tTF82ZHOQaPE47/8OSgx5HjBh/vHyoEvne2lY10D/FXh1nNFsfHmio3/qFCql18dOfrzYYLOugcg==}
     peerDependencies:
-      '@open-pencil/scene-graph': ^0.18.0
+      '@open-pencil/scene-graph': ^0.19.0
 
-  '@open-pencil/drawio@0.18.0':
-    resolution: {integrity: sha512-riL+xfamHrnqT5XF9eRk6ywe75h0CWu8t6QBDxAbi6XubiKjgChcRwALhG5UOTsNVlffjLvH+3QUlxvFkPCDUg==}
+  '@open-pencil/drawio@0.19.0':
+    resolution: {integrity: sha512-DxBFwT7qPtw2PaVWhwEvM0jUARdSr0E4hmFHr6frR8O0v6siIXenYIUzu3UEdlSVIKUgor5ZmwsQDFcFDMXUwg==}
 
-  '@open-pencil/emit@0.18.0':
-    resolution: {integrity: sha512-0f7Alf9XiSl6T5nHtFPxnZGG/NqTzjpJJtkVs4H1NAktNPrRxPJBA27Zb0eLR5WeQDWlUFzghh/rR5qMnAyfYA==}
+  '@open-pencil/emit@0.19.0':
+    resolution: {integrity: sha512-62TCKhFuidHjIRzkDVTmI4Z0TYy4tK2T7fLma0aHuBsFCebpByqxPEeI3GLAIE3kLNwErR2DicyspK0K8EKjXQ==}
 
-  '@open-pencil/fig@0.18.0':
-    resolution: {integrity: sha512-WO/dxP1oHDfb64dk0EY66mp3ZHexIk0jg+bT6fePTKHBajlfKl6Z09ItfFvdwucxiGuKx+jp2UUEGtWbK3P8MA==}
+  '@open-pencil/fig@0.19.0':
+    resolution: {integrity: sha512-mW08KoMIVf88CRRlKwVALP9s0RoQKHqG4mPCxTTnajJS0hV4lCrqDtwME7Fd8spwiK7WUPQY1Ci38eUdcug8Jg==}
     peerDependencies:
-      '@open-pencil/kiwi': ^0.18.0
-      '@open-pencil/scene-graph': ^0.18.0
+      '@open-pencil/kiwi': ^0.19.0
+      '@open-pencil/scene-graph': ^0.19.0
 
-  '@open-pencil/html-engine@0.18.0':
-    resolution: {integrity: sha512-EEAW2DEkRzQkLWCQmGubVZVVzfOkZkBW6BzU0vB58EvpC1p9+cW46Bw2F5rTttZvynB9y6A5RrD86s2r317DLw==}
+  '@open-pencil/html-engine@0.19.0':
+    resolution: {integrity: sha512-HN30aJZd3KYujPHKck+M0mVPdTd6WXu8/qvzS5vmhfBRp5zx5dcojKLTL8p5zdjg+GQ5dSUXjbDlYC7od/s5BQ==}
     peerDependencies:
-      '@open-pencil/scene-graph': ^0.18.0
+      '@open-pencil/scene-graph': ^0.19.0
 
-  '@open-pencil/kiwi@0.18.0':
-    resolution: {integrity: sha512-Pn5hQa4kIrXpKGIfKC2Z57gs3C1jboZSoZe1IGzCmlxqFvDpN9V6Q6F3CwD8dlo/3EcMPrQTxoZjnP/ZhWfPEw==}
+  '@open-pencil/kiwi@0.19.0':
+    resolution: {integrity: sha512-sJP3+Ow4yTp250DJx1kTfU1NTr1Shf0Yrk9rgvnzEJ8ffuT2J3COqVaVs9nq9Yp4FKh3AIrKcGsC0wEejzzRHg==}
 
-  '@open-pencil/mermaid@0.18.0':
-    resolution: {integrity: sha512-IT2IA4VvZ7yyX7EgKhWYRIkB7RDq78E8n7XaO7uWR2Lgy5CCh+RBCnyZFZlaDnerCjnLIntTm6gZQVNF3/lwQQ==}
+  '@open-pencil/mermaid@0.19.0':
+    resolution: {integrity: sha512-TDeBhyDGfoVh/j3ndKshly+cNlTnR/9VMGQiqospBeOWYGJbZfCy2koQP5HgXGdueChlqaXxSRRV5MYOy+nLAw==}
 
-  '@open-pencil/pen@0.18.0':
-    resolution: {integrity: sha512-IDx/SYT9jteUW+A8gglazzPgzMzdmQ8igip9C8L0GMIyIF2McBUN0XuNUcNPQnCgwB15EI4TaxWZN4by8idG6g==}
+  '@open-pencil/pen@0.19.0':
+    resolution: {integrity: sha512-nrmhitxix/9OPLiN1okBfW0UE6ayvSJS1Z3e6US/druEfLK/T1R5u3oXu0lYP6bJbXaqseZMjsFAhlydgCaUHg==}
     peerDependencies:
-      '@open-pencil/scene-graph': ^0.18.0
+      '@open-pencil/scene-graph': ^0.19.0
 
-  '@open-pencil/scene-graph@0.18.0':
-    resolution: {integrity: sha512-jQuZJpVjf26YoW5Hd707SByaFoaYhdU6WlFsQ5bHoZOkVVW9tGO+PCEN02aNj3+7s7kvvKWTwALzSK2UEe6Nqw==}
+  '@open-pencil/scene-graph@0.19.0':
+    resolution: {integrity: sha512-7V23EZ59DssfHOg/jqFskFuO5D5SEdsdfxuz1XVNg3dlnWFSlJkBrQoPMGTjoPW+z1ZgrOQsMVsYGXhoy76WIg==}
 
-  '@open-pencil/sketch@0.18.0':
-    resolution: {integrity: sha512-7MXVCvKDfEHAy/4zv0tq824IN3GRMmxPlWw7pCwrM4/qqS8hSs9pi2xCE41Ci3/1SlxRd66sVuR3QPBhrhBylg==}
+  '@open-pencil/sketch@0.19.0':
+    resolution: {integrity: sha512-QwJYlndpWpM25n1cPGO4ubUYkorLvcGx4S+JNuWKO0JGaEZCfQAK8IusFh/5mkeq5QFgcIZAobXS6NlQsX9kGg==}
     peerDependencies:
-      '@open-pencil/scene-graph': ^0.18.0
+      '@open-pencil/scene-graph': ^0.19.0
 
-  '@open-pencil/std@0.18.0':
-    resolution: {integrity: sha512-I0M2eFgF2nZRL3gsgqPZyL/roBECAVazO3gopsCo80/dxAPqzqrNKvvyc0yi9xlDvmU4c//IomqpgBar4yiXaw==}
+  '@open-pencil/std@0.19.0':
+    resolution: {integrity: sha512-5p4P0amUTeSShO6F5zBHEe9lGIqbR4FsHLqAomkLJx4h8fd5RdVpRsi1bzLy010Qqgd8Pvz2jwpqH+aZq1FcFw==}
 
-  '@open-pencil/taffy@0.18.0':
-    resolution: {integrity: sha512-e2sjHIM91nA1NOZDe9LtOF7dmuS3Sfe6d4C66RZaICRceOlfEh0bzEpq4dKusVUyl9e1d8lFcPWD3G++k3koMQ==}
+  '@open-pencil/taffy@0.19.0':
+    resolution: {integrity: sha512-NkFRmrHbYvyC2Fk4LUBl5ZWTMh6QfFbrkyX3Zq9lTqgoCcOo/vcDWNT03z9REUAQ/q34od9RvO9PqmFrRbtFPQ==}
 
   '@rollup/rollup-android-arm-eabi@4.62.2':
     resolution: {integrity: sha512-6o7ZLZK+BeenkZCFNDXqpbjw9bD6nuWonvS/lwQJp7NoVVxm6p3qE7qQ5jGuBjiFsgvqjD8mZAU5oWxTmbOeOg==}
@@ -1409,6 +1409,14 @@ packages:
     resolution: {integrity: sha512-PrPedgnnWl5bWz3JHgar0QSzRvzeyFh7dZ9JpYOgcPZu4KALS9zw4MMa6qXRYyjeBsAlpaWB2boLuG991+0HIQ==}
     engines: {node: '>=22'}
 
+  filename-reserved-regex@4.0.1:
+    resolution: {integrity: sha512-qUet2faQFKvtvVUsEf7wCrTURwxBOIZpspsLHGifw9QCWk55ITE2FrG8XhfQqG/uxMA1xEGFVQbL+Yfm0O94+Q==}
+    engines: {node: '>=20'}
+
+  filenamify@7.0.3:
+    resolution: {integrity: sha512-Pf0dwHrWs1GcIK15ps304fmxp2AOcfNR6vOIMvCPEy6ZztKYxzRQHlOuPVWo2HRjbCLHaRTY+kD8n3RbQ0A/fw==}
+    engines: {node: '>=20'}
+
   fill-range@7.1.1:
     resolution: {integrity: sha512-YsGpe3WHLK8ZYi4tWDg2Jy3ebRz2rXowDxnld4bkQB00cc/1Zw9AWnC0i9ztDJitivtQvaI9KaLyKrc+hBW0yg==}
     engines: {node: '>=8'}
@@ -1520,6 +1528,9 @@ packages:
     resolution: {integrity: sha512-im9DjEDQ55s9fL4EYzOAv0yMqmMBSZp6G0VvFyTMPKWxiSBHUj9NW/qqLmXUwXrrM7AvqSlTCfvqRb0cM8yYqw==}
     engines: {node: '>=0.10.0'}
 
+  idb@8.0.4:
+    resolution: {integrity: sha512-jd0ITCrN+Zah4J7R/Z2jnR3W7A4BXDAjmo62MwWuSjxCiueUAf7X5rbodEdidWzeknwXHmLpdZkoiiCppNi30Q==}
+
   ieee754@1.2.1:
     resolution: {integrity: sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==}
 
@@ -1623,6 +1634,11 @@ packages:
   jsep@1.6.0:
     resolution: {integrity: sha512-Y8Tr54CX7B5YGAwo7/n8eumidEX3Opx98RyyQVnlHqUaZcPA8uUzL2v1rshr9ypW9Q6hNjfJtg3sL+8kaNE7TA==}
     engines: {node: '>= 20.16.0'}
+
+  jsesc@3.1.0:
+    resolution: {integrity: sha512-/sM3dO2FOzXjKQhJuo0Q173wf2KOo8t4I8vHy6lF9poUp7bKT0/NHE8fPX23PwfhnykfqnC2xRxOnVw5XuGIaA==}
+    engines: {node: '>=6'}
+    hasBin: true
 
   json-buffer@3.0.1:
     resolution: {integrity: sha512-4bV5BfR2mqfQTJm+V5tPPdf+ZpuhiIvTuAB5g8kcrXOZpTT/QwwVRWBywX1ozr6lEuPdbHxwaJlm9G6mI2sfSQ==}
@@ -2827,11 +2843,11 @@ snapshots:
 
   '@noble/hashes@2.5.0': {}
 
-  '@open-pencil/canvaskit@0.18.0':
+  '@open-pencil/canvaskit@0.19.0':
     dependencies:
       '@webgpu/types': 0.1.21
 
-  '@open-pencil/comark@0.18.0(typescript@5.9.3)(vue@3.5.47(typescript@5.9.3))':
+  '@open-pencil/comark@0.19.0(typescript@5.9.3)(vue@3.5.47(typescript@5.9.3))':
     dependencies:
       '@comark/vue': 0.9.2(vue@3.5.47(typescript@5.9.3))
       comark: 0.9.2
@@ -2848,25 +2864,26 @@ snapshots:
       - shiki
       - typescript
 
-  '@open-pencil/core@0.18.0(@typescript-eslint/types@8.62.0)(typescript@5.9.3)(vite@6.4.3(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)(yaml@2.9.1))(vue@3.5.47(typescript@5.9.3))':
+  '@open-pencil/core@0.19.0(@typescript-eslint/types@8.62.0)(typescript@5.9.3)(vite@6.4.3(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)(yaml@2.9.1))(vue@3.5.47(typescript@5.9.3))':
     dependencies:
       '@figma/plugin-typings': 1.143.0
       '@iconify/utils': 3.1.8
       '@noble/hashes': 2.5.0
-      '@open-pencil/canvaskit': 0.18.0
-      '@open-pencil/comark': 0.18.0(typescript@5.9.3)(vue@3.5.47(typescript@5.9.3))
-      '@open-pencil/design-jsx': 0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)(typescript@5.9.3)
-      '@open-pencil/dom-css': 0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)
-      '@open-pencil/drawio': 0.18.0
-      '@open-pencil/fig': 0.18.0(@open-pencil/kiwi@0.18.0)(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(typescript@5.9.3)
-      '@open-pencil/html-engine': 0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)(typescript@5.9.3)
-      '@open-pencil/kiwi': 0.18.0
-      '@open-pencil/mermaid': 0.18.0(typescript@5.9.3)
-      '@open-pencil/pen': 0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(typescript@5.9.3)
-      '@open-pencil/scene-graph': 0.18.0(typescript@5.9.3)
-      '@open-pencil/sketch': 0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(typescript@5.9.3)
-      '@open-pencil/std': 0.18.0
-      '@open-pencil/taffy': 0.18.0
+      '@open-pencil/canvaskit': 0.19.0
+      '@open-pencil/comark': 0.19.0(typescript@5.9.3)(vue@3.5.47(typescript@5.9.3))
+      '@open-pencil/design-jsx': 0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)(typescript@5.9.3)
+      '@open-pencil/dom-css': 0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)
+      '@open-pencil/drawio': 0.19.0
+      '@open-pencil/emit': 0.19.0(@typescript-eslint/types@8.62.0)
+      '@open-pencil/fig': 0.19.0(@open-pencil/kiwi@0.19.0)(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(typescript@5.9.3)
+      '@open-pencil/html-engine': 0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)(typescript@5.9.3)
+      '@open-pencil/kiwi': 0.19.0
+      '@open-pencil/mermaid': 0.19.0(typescript@5.9.3)
+      '@open-pencil/pen': 0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(typescript@5.9.3)
+      '@open-pencil/scene-graph': 0.19.0(typescript@5.9.3)
+      '@open-pencil/sketch': 0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(typescript@5.9.3)
+      '@open-pencil/std': 0.19.0
+      '@open-pencil/taffy': 0.19.0
       '@tauri-apps/api': 2.13.0
       '@valibot/to-json-schema': 1.8.1(valibot@1.6.0(typescript@5.9.3))
       '@xmldom/xmldom': 0.9.12
@@ -2880,8 +2897,11 @@ snapshots:
       es-toolkit: 1.53.2
       fflate: 0.8.4
       file-type: 22.3.0
+      filename-reserved-regex: 4.0.1
+      filenamify: 7.0.3
       fontoxpath: 3.34.0
       harfbuzzjs: 1.6.4
+      idb: 8.0.4
       js-base64: 3.9.8
       jsep: 1.6.0
       jsondiffpatch: 0.7.7
@@ -2924,13 +2944,13 @@ snapshots:
       - typescript
       - vue
 
-  '@open-pencil/design-jsx@0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)(typescript@5.9.3)':
+  '@open-pencil/design-jsx@0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)(typescript@5.9.3)':
     dependencies:
       '@lezer/common': 1.5.7
       '@lezer/javascript': 1.5.7
-      '@open-pencil/emit': 0.18.0(@typescript-eslint/types@8.62.0)
-      '@open-pencil/scene-graph': 0.18.0(typescript@5.9.3)
-      '@open-pencil/std': 0.18.0
+      '@open-pencil/emit': 0.19.0(@typescript-eslint/types@8.62.0)
+      '@open-pencil/scene-graph': 0.19.0(typescript@5.9.3)
+      '@open-pencil/std': 0.19.0
       acorn: 8.19.0
       dedent: 1.7.2
       entities: 9.0.0
@@ -2942,12 +2962,13 @@ snapshots:
       - babel-plugin-macros
       - typescript
 
-  '@open-pencil/dom-css@0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)':
+  '@open-pencil/dom-css@0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)':
     dependencies:
       '@acemir/cssom': 0.10.1
-      '@open-pencil/emit': 0.18.0(@typescript-eslint/types@8.62.0)
-      '@open-pencil/scene-graph': 0.18.0(typescript@5.9.3)
-      '@open-pencil/std': 0.18.0
+      '@noble/hashes': 2.5.0
+      '@open-pencil/emit': 0.19.0(@typescript-eslint/types@8.62.0)
+      '@open-pencil/scene-graph': 0.19.0(typescript@5.9.3)
+      '@open-pencil/std': 0.19.0
       css-tree: 3.2.1
       cssesc: 3.0.0
       dedent: 1.7.2
@@ -2965,28 +2986,29 @@ snapshots:
       - '@typescript-eslint/types'
       - babel-plugin-macros
 
-  '@open-pencil/drawio@0.18.0':
+  '@open-pencil/drawio@0.19.0':
     dependencies:
       '@xmldom/xmldom': 0.9.12
       fflate: 0.8.4
       image-size: 2.3.0
       js-base64: 3.9.8
 
-  '@open-pencil/emit@0.18.0(@typescript-eslint/types@8.62.0)':
+  '@open-pencil/emit@0.19.0(@typescript-eslint/types@8.62.0)':
     dependencies:
       '@sveltejs/acorn-typescript': 1.0.13(acorn@8.19.0)
       acorn: 8.19.0
       entities: 9.0.0
       esrap: 2.4.2(@typescript-eslint/types@8.62.0)
+      jsesc: 3.1.0
     transitivePeerDependencies:
       - '@typescript-eslint/types'
 
-  '@open-pencil/fig@0.18.0(@open-pencil/kiwi@0.18.0)(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(typescript@5.9.3)':
+  '@open-pencil/fig@0.19.0(@open-pencil/kiwi@0.19.0)(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(typescript@5.9.3)':
     dependencies:
       '@noble/hashes': 2.5.0
-      '@open-pencil/kiwi': 0.18.0
-      '@open-pencil/scene-graph': 0.18.0(typescript@5.9.3)
-      '@open-pencil/std': 0.18.0
+      '@open-pencil/kiwi': 0.19.0
+      '@open-pencil/scene-graph': 0.19.0(typescript@5.9.3)
+      '@open-pencil/std': 0.19.0
       es-toolkit: 1.53.2
       fflate: 0.8.4
       js-base64: 3.9.8
@@ -2994,23 +3016,23 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@open-pencil/html-engine@0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)(typescript@5.9.3)':
+  '@open-pencil/html-engine@0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)(typescript@5.9.3)':
     dependencies:
-      '@open-pencil/dom-css': 0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)
-      '@open-pencil/scene-graph': 0.18.0(typescript@5.9.3)
-      '@open-pencil/std': 0.18.0
+      '@open-pencil/dom-css': 0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(@typescript-eslint/types@8.62.0)
+      '@open-pencil/scene-graph': 0.19.0(typescript@5.9.3)
+      '@open-pencil/std': 0.19.0
       valibot: 1.6.0(typescript@5.9.3)
     transitivePeerDependencies:
       - '@typescript-eslint/types'
       - babel-plugin-macros
       - typescript
 
-  '@open-pencil/kiwi@0.18.0':
+  '@open-pencil/kiwi@0.19.0':
     dependencies:
       '@hpcc-js/wasm-zstd': 1.19.1
       fflate: 0.8.4
 
-  '@open-pencil/mermaid@0.18.0(typescript@5.9.3)':
+  '@open-pencil/mermaid@0.19.0(typescript@5.9.3)':
     dependencies:
       entities: 9.0.0
       parse5: 8.1.1
@@ -3019,19 +3041,19 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@open-pencil/pen@0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(typescript@5.9.3)':
+  '@open-pencil/pen@0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(typescript@5.9.3)':
     dependencies:
-      '@open-pencil/scene-graph': 0.18.0(typescript@5.9.3)
-      '@open-pencil/std': 0.18.0
+      '@open-pencil/scene-graph': 0.19.0(typescript@5.9.3)
+      '@open-pencil/std': 0.19.0
       es-toolkit: 1.53.2
       valibot: 1.6.0(typescript@5.9.3)
     transitivePeerDependencies:
       - typescript
 
-  '@open-pencil/scene-graph@0.18.0(typescript@5.9.3)':
+  '@open-pencil/scene-graph@0.19.0(typescript@5.9.3)':
     dependencies:
       '@noble/hashes': 2.5.0
-      '@open-pencil/std': 0.18.0
+      '@open-pencil/std': 0.19.0
       bidi-js: 1.1.0
       culori: 4.0.2
       es-toolkit: 1.53.2
@@ -3045,9 +3067,9 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@open-pencil/sketch@0.18.0(@open-pencil/scene-graph@0.18.0(typescript@5.9.3))(typescript@5.9.3)':
+  '@open-pencil/sketch@0.19.0(@open-pencil/scene-graph@0.19.0(typescript@5.9.3))(typescript@5.9.3)':
     dependencies:
-      '@open-pencil/scene-graph': 0.18.0(typescript@5.9.3)
+      '@open-pencil/scene-graph': 0.19.0(typescript@5.9.3)
       '@sketch-hq/sketch-file-format-ts': 6.5.0
       es-toolkit: 1.53.2
       fflate: 0.8.4
@@ -3056,9 +3078,9 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@open-pencil/std@0.18.0': {}
+  '@open-pencil/std@0.19.0': {}
 
-  '@open-pencil/taffy@0.18.0': {}
+  '@open-pencil/taffy@0.19.0': {}
 
   '@rollup/rollup-android-arm-eabi@4.62.2':
     optional: true
@@ -3586,7 +3608,7 @@ snapshots:
   css-tree@3.2.1:
     dependencies:
       mdn-data: 2.27.1
-      source-map-js: 1.2.1
+      source-map-js: 1.3.0
 
   cssesc@3.0.0: {}
 
@@ -3878,6 +3900,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  filename-reserved-regex@4.0.1: {}
+
+  filenamify@7.0.3:
+    dependencies:
+      filename-reserved-regex: 4.0.1
+
   fill-range@7.1.1:
     dependencies:
       to-regex-range: 5.0.1
@@ -3983,6 +4011,8 @@ snapshots:
     dependencies:
       safer-buffer: 2.1.2
 
+  idb@8.0.4: {}
+
   ieee754@1.2.1: {}
 
   ignore@5.3.2: {}
@@ -4052,6 +4082,8 @@ snapshots:
       argparse: 3.0.4
 
   jsep@1.6.0: {}
+
+  jsesc@3.1.0: {}
 
   json-buffer@3.0.1: {}
 
