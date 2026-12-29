@@ -111,6 +111,9 @@ public enum DesignRoutes {
         url(base, "api/designs/comments", ["path": path, "frame": frame])
     }
 
+    /// Whether the sidecar has the live canvas page, and why not (juancode-wq6i.12).
+    public static func canvas(_ base: URL) -> URL { base.appendingPathComponent("api/designs/canvas") }
+
     /// Server-sent design events (juancode-r9e3.1).
     public static func events(_ base: URL) -> URL { base.appendingPathComponent("api/designs/events") }
 

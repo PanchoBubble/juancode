@@ -31,6 +31,9 @@ for it.
   index over `~/.claude/projects/**/*.jsonl`) and the **SessionEnd memory-candidate hook** —
   search there first when asking "what did we decide about X"; see
   [apps/oracle-mcp/README.md](./apps/oracle-mcp/README.md).
+- **`apps/design-canvas`**: the live design canvas page (Vue + OpenPencil's editor), built by
+  `scripts/build-canvas.sh` on launch and served by the sidecar at `/designs/canvas/`; the app shows it in a
+  `WKWebView` (`DesignCanvasHost.swift`).
 - pnpm workspaces, Node ≥ 22 (for the sidecar only; the native app builds with SwiftPM).
 
 ## Architecture (one paragraph)

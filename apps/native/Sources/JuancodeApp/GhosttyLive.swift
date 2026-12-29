@@ -506,6 +506,7 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
         }
 
         entry.host.dropsAllowed = dropsAllowed
+        let startsRemembering = remembersSize && !entry.coordinator.remembersSize
         entry.coordinator.remembersSize = remembersSize
         entry.coordinator.onGrid = onGrid
         entry.coordinator.onOpenRef = onOpenRef
@@ -528,6 +529,7 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
 
         let revealed = entry.coordinator.setHidden(false, host: entry.host)
         entry.host.applySize(targetSize, force: revealed || didTakeOver)
+        if startsRemembering { entry.coordinator.rememberSettledGrid() }
         if revealed {
             entry.coordinator.completeReveal()
             if autoFocusOnAppear && !passive { entry.host.focusTerminal() }
@@ -1417,6 +1419,19 @@ struct GhosttyRepresentable: NSViewRepresentable {
                 sendResize(cols: g.cols, rows: g.rows)
             }
             scheduleRepaint(matching: g, afterMs: nudgeSettleMs)
+        }
+
+        /// A panel mounted mid-slide is already at its final grid when it settles, so no resize
+        /// follows to record it. Waits out any layout transition still running.
+        func rememberSettledGrid() {
+            guard remembersSize, !sizingFrozen, let g = lastSurfaceGrid else { return }
+            if LayoutTransitionGate.shared.active {
+                DispatchQueue.main.asyncAfter(deadline: .now() + transitionSettlePoll) { [weak self] in
+                    self?.rememberSettledGrid()
+                }
+                return
+            }
+            TerminalGrid.remember(cols: g.cols, rows: g.rows)
         }
 
         /// Push the *latest* surface grid to the pty. Reads `lastSurfaceGrid` at fire

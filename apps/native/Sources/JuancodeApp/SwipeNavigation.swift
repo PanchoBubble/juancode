@@ -12,7 +12,7 @@ func installBackForwardSwipe(model: AppModel, oracle: OracleModel, host: NSView)
         // entire gesture, including when they are already at a scroll boundary.
         var view = content.hitTest(content.convert(location, from: nil))
         while let current = view {
-            if current is DesignZoomCatcher { return false } // a horizontal scroll pans the design
+            if current is DesignZoomCatcher || current is DesignCanvasWebView { return false } // a horizontal scroll pans the design
             if let scroll = current as? NSScrollView,
                scroll.hasHorizontalScroller
                 || (scroll.documentView?.frame.width ?? 0) > scroll.contentView.bounds.width + 1 {

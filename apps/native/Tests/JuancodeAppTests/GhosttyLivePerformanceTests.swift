@@ -1018,5 +1018,85 @@ struct GhosttyLivePerformanceTests {
 
         #expect(app.livePanes.entries.count == app.livePanes.cap)
         #expect(pool.liveSurfaceCount <= app.livePanes.cap)
+
+        // Closing sessions tears their parked surfaces down with no terminal view mounted.
+        for s in sessions { core.kill(s.id) }
+        app.refresh()
+        #expect(app.livePanes.entries.isEmpty)
+        #expect(pool.liveSurfaceCount == 0)
+    }
+
+    @Test
+    func `Settled session panel remembers its grid, split and sliding panels do not, and a resumed session is pooled again`() async throws {
+        _ = NSApplication.shared
+        let prevGhostty = TerminalBackend.shared.useGhostty
+        TerminalBackend.shared.setUseGhostty(true)
+        let prevGrid = TerminalGrid.spawn
+        defer {
+            TerminalBackend.shared.setUseGhostty(prevGhostty)
+            TerminalGrid.remember(cols: prevGrid.cols, rows: prevGrid.rows)
+        }
+        let transport = AutoAckTransport(), resumedTransport = AutoAckTransport()
+        let meta = SessionMeta(id: "s-panel-grid", provider: .claude, cwd: "/tmp", title: "Panel grid",
+                               status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
+                               cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let session = RemoteLiveSession(meta: meta, running: true, transport: transport, clientId: "mac-1")
+        transport.session = session
+        let core = SingleRemoteCore(sessions: [session])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        app.showingAgentMap = true
+
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 960, height: 640),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderBack(nil)
+        defer { window.close() }
+        let hosting = NSHostingView(rootView: AnyView(EmptyView()))
+        window.contentView = hosting
+        func show(width: CGFloat, height: CGFloat = 400, sliding: Bool = false, split: Bool = false) async {
+            hosting.rootView = AnyView(
+                AgentMapTerminal(sessionId: meta.id, focusToken: 0, deferResize: sliding, split: split)
+                    .frame(width: width, height: height)
+                    .environment(app).environment(oracle))
+            hosting.layoutSubtreeIfNeeded()
+            await Nap.ms(80)
+        }
+        func spawn() -> [Int] { [TerminalGrid.spawn.cols, TerminalGrid.spawn.rows] }
+        // Other suites arm the process-wide LayoutTransitionGate, which delays a resize.
+        func eventually(_ met: () -> Bool) async -> Bool {
+            for _ in 0..<200 where !met() { await Nap.ms(20) }
+            return met()
+        }
+
+        // Mounted while the panel slides: the pty is sized, the spawn size is untouched.
+        TerminalGrid.remember(cols: 33, rows: 11)
+        await show(width: 640, sliding: true)
+        let host = try #require(findHost(in: hosting))
+        installTestSurface(on: host.terminal)
+        host.terminal.fitToSize(force: true)
+        await Nap.ms(60)
+        #expect(await eventually { session.appliedGrid().map { [$0.cols, $0.rows] } == [80, 25] })
+        #expect(spawn() == [33, 11])
+
+        // Settled at that same size: no resize follows, yet the grid is remembered.
+        await show(width: 640)
+        #expect(await eventually { spawn() == [80, 25] })
+        // Settled at another size.
+        await show(width: 800)
+        #expect(await eventually { spawn() == [100, 25] })
+        // A split half resizes the pty without becoming the spawn size.
+        await show(width: 400, split: true)
+        #expect(await eventually { session.appliedGrid()?.cols == 50 })
+        #expect(spawn() == [100, 25])
+
+        // A resume mints a new live session behind the id: pooled again, the old surface gone.
+        let resumed = RemoteLiveSession(meta: meta, running: true, transport: resumedTransport, clientId: "mac-1")
+        resumedTransport.session = resumed
+        core.liveMap.withLock { $0[meta.id] = resumed }
+        app.refresh()
+        await show(width: 800)
+        #expect(app.livePanes.entries.map { $0.session === resumed } == [true])
+        #expect(GhosttySurfacePool.forModel(app).liveSurfaceCount == 1)
     }
 }

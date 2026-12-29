@@ -1,4 +1,4 @@
-import { chmod, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { WebSocket } from "ws";
 import { onDesignEvent, type DesignEvent } from "./design-events.ts";
 import { decodeFrame, encodeFrame, type RoomMessage } from "./design-room-frame.ts";
-import { ROOM_PATH, serveDesignRooms } from "./design-room-socket.ts";
+import { canvasPageState, ROOM_PATH, serveDesignRooms } from "./design-room-socket.ts";
 import {
   addFrameComments,
   callDesignTool,
@@ -126,6 +126,21 @@ class Canvas {
 
 const until = (ok: () => unknown) =>
   vi.waitFor(() => expect(ok()).toBeTruthy(), { timeout: 8_000, interval: 10 });
+
+it("says why the canvas page cannot be opened, until it is built", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "canvas-page-"));
+  const dist = join(dir, "dist");
+  try {
+    expect(canvasPageState(dist)).toMatchObject({ available: false });
+    await writeFile(`${dist}-error.log`, "Could not resolve vue\n");
+    expect(canvasPageState(dist).reason).toMatch(/did not build[^]*Could not resolve vue/);
+    await mkdir(dist);
+    await writeFile(join(dist, "index.html"), "");
+    expect(canvasPageState(dist)).toEqual({ available: true });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 describe("live design rooms", { timeout: 60_000 }, () => {
   let dir: string;

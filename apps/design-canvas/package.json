@@ -1,0 +1,23 @@
+{
+  "name": "@juancode/design-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The live design canvas (OpenPencil's editor) the native app shows in a web view; the sidecar serves its build at /designs/canvas/.",
+  "scripts": {
+    "build": "vite build --logLevel error",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@open-pencil/canvaskit": "0.19.0",
+    "@open-pencil/collab": "0.19.0",
+    "@open-pencil/core": "0.19.0",
+    "@open-pencil/scene-graph": "0.19.0",
+    "@open-pencil/vue": "0.19.0",
+    "vue": "^3.5.41"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^8.0.0"
+  }
+}

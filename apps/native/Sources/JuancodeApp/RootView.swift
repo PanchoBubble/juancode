@@ -4382,11 +4382,11 @@ struct SessionContainer: View {
                     // Focus rim flash on teleport landings (juancode-vz1): belongs to
                     // the visible pane container, not the pooled panes inside `terminal`.
                     .overlay { FocusRimFlash(token: model.focusRimFlashToken) }
-                    .overlay(alignment: .topLeading) { sessionRestoredBadge }
+                    .overlay(alignment: .topLeading) { SessionRestoredBadges(id: meta.id) }
                     .overlay(alignment: .topTrailing) { HandoffStatusCard(meta: meta) }
                     // "Starting agent…" over a live-but-unpainted pane, faded out on
                     // its first pty byte (juancode-p6tw).
-                    .overlay { paneBootingHint }
+                    .overlay { SessionBootingOverlay(meta: meta) }
                     // Which of a pair holds the keyboard.
                     .overlay {
                         if pair != nil {
@@ -4538,35 +4538,9 @@ struct SessionContainer: View {
         .onChange(of: pair.flatMap { $0.partner(of: meta.id) }.flatMap { model.liveSession($0) }.map(ObjectIdentifier.init)) { _, _ in
             model.noteLivePaneVisible(meta.id)
         }
-        .onChange(of: model.livePanes.entries.map(\.id)) { _, _ in
-            GhosttySurfacePool.forModel(model).pruneUnused()
-        }
         // Covered (the map, GitHub, a design…), its terminals still sit in AppKit's drag
         // routing: a file dropped on the cover must not type into them (juancode-l4im.49).
         .environment(\.terminalDropsAllowed, chromeShown)
-    }
-
-    /// "Restored from disk" banner (juancode-mya): shown top-leading over a pane a
-    /// cold launch replayed from persisted scrollback, so a frozen-looking wall of
-    /// old output is self-explaining. Keyed by session id so switching panes shows
-    /// the new one's banner (or none).
-    @ViewBuilder
-    private var sessionRestoredBadge: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let phase = model.restoredBannerPhase(meta.id) {
-                SessionRestoredOverlay(phase: phase) { model.dismissRestoredBanner(meta.id) }
-                    .id(meta.id)
-            }
-            // Stacked under the banner rather than replacing it: the banner explains the
-            // replayed wall of output and auto-dismisses, while this offer waits for a
-            // click (juancode restore).
-            if model.offersContinue(meta.id) {
-                SessionContinueOverlay(onContinue: { model.continueRestoredSession(meta.id) },
-                                       onDismiss: { model.dismissContinueOffer(meta.id) })
-                    .id(meta.id)
-            }
-        }
-        .padding(10)
     }
 
     /// Review nudge in the top bar once the agent settles a turn with unreviewed
@@ -4682,6 +4656,12 @@ struct SessionContainer: View {
         } else {
             nonLivePane(meta)
         }
+    }
+
+    /// A raw scrollback replay repaints a dead CLI's TUI escapes into a freshly-sized
+    /// terminal — garbage — so it's the last resort, reached only once a resume has been tried.
+    private func nonLivePane(_ meta: SessionMeta) -> some View {
+        NonLiveSessionPane(meta: meta) { SwiftTermReplay(scrollback: model.scrollback(meta.id)) }
     }
 
     /// The session pair this pane shows, if any (juancode-8rk). A pair shows two
@@ -4863,33 +4843,65 @@ struct SessionContainer: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+}
 
-    /// What a pane with no live pty shows (`SessionPaneState`, juancode-p6tw). A raw
-    /// scrollback replay repaints a dead CLI's TUI escapes into a freshly-sized
-    /// terminal — garbage — so it's the last resort, reached only once a resume has
-    /// been tried and failed. While one is in flight (which opening an exited session
-    /// always starts) the loading card holds the pane instead; a kill this run gets the
-    /// stopped card (juancode-x46x).
-    @ViewBuilder
-    private func nonLivePane(_ meta: SessionMeta) -> some View {
+/// "Restored from disk" banner (juancode-mya) and the Continue offer, shown top-leading over a
+/// session's terminal, here and in the Agents at work panel. Overlay only: never resizes the grid.
+struct SessionRestoredBadges: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let phase = model.restoredBannerPhase(id) {
+                SessionRestoredOverlay(phase: phase) { model.dismissRestoredBanner(id) }
+                    .id(id)
+            }
+            // Stacked under the banner rather than replacing it: the banner explains the
+            // replayed wall of output and auto-dismisses, while this offer waits for a
+            // click (juancode restore).
+            if model.offersContinue(id) {
+                SessionContinueOverlay(onContinue: { model.continueRestoredSession(id) },
+                                       onDismiss: { model.dismissContinueOffer(id) })
+                    .id(id)
+            }
+        }
+        .padding(10)
+    }
+}
+
+/// What a pane with no live pty shows (`SessionPaneState`, juancode-p6tw): a failed Assistant
+/// resume, the loading card while one is in flight (which opening an exited session always
+/// starts), or the stopped card after a kill this run (juancode-x46x). Otherwise `fallback`.
+struct NonLiveSessionPane<Fallback: View>: View {
+    @Environment(AppModel.self) private var model
+    let meta: SessionMeta
+    @ViewBuilder let fallback: Fallback
+
+    var body: some View {
         if let reason = model.resumeFailures[meta.id], model.isOracleSession(meta.id), !model.isActivating(meta.id) {
             ResumeFailedCard(meta: meta, reason: reason)
         } else {
             switch model.panePhase(meta.id) {
             case .resuming: SessionLoadingCard(meta: meta)
             case .stopped: SessionStoppedCard(meta: meta)
-            case .live, .booting, .replay: SwiftTermReplay(scrollback: model.scrollback(meta.id))
+            case .live, .booting, .replay: fallback
             }
         }
     }
+}
 
-    /// Floating "starting up" hint over a live pane that hasn't painted yet: a fresh
-    /// CLI spawn is an empty black rectangle for a second or two before its TUI draws.
-    /// Never hit-tests, so the pty keeps focus and typing goes through. The fade is
-    /// scoped to this overlay — nothing in the terminal's own layout may animate.
-    private var paneBootingHint: some View {
+/// Floating "starting up" hint over a live pane that hasn't painted yet: a fresh
+/// CLI spawn is an empty black rectangle for a second or two before its TUI draws.
+/// Never hit-tests, so the pty keeps focus and typing goes through. The fade is
+/// scoped to this overlay — nothing in the terminal's own layout may animate.
+struct SessionBootingOverlay: View {
+    @Environment(AppModel.self) private var model
+    let meta: SessionMeta
+
+    var body: some View {
         let phase = model.panePhase(meta.id)
-        return Group {
+        Group {
             if phase == .booting {
                 SessionBootingHint(meta: meta)
                     .allowsHitTesting(false)

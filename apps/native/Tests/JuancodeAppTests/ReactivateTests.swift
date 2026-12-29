@@ -128,6 +128,34 @@ import JuancodeWire
         #expect(app.isLive("s5"))
     }
 
+    /// juancode-givn.8: the terminal view and the Agents at work panel can both be mounted with
+    /// the same Resume and Continue buttons, and the panel's open announces a restore too.
+    @Test func resumeAndContinueFireOnceAndThePanelOpenAnnouncesTheRestore() async {
+        _ = NSApplication.shared
+        // s6 was mid-turn when the app died, so the launch sweep revives it; s7 and s8 sleep.
+        let core = ReactivateFakeCore([dormantMeta("s6"), dormantMeta("s7", cliId: "cli-7"),
+                                       dormantMeta("s8", cliId: "cli-8")])
+        core.midTurn = ["s6"]
+        let app = AppModel(core: core)
+        for _ in 0..<300 where !app.offersContinue("s6") { await Nap.ms(20) }
+
+        app.continueRestoredSession("s6")
+        app.continueRestoredSession("s6")
+        #expect(core.submitted.withLock { $0 } == [SessionContinueOffer.prompt])
+        #expect(!app.offersContinue("s6"))
+
+        #expect(app.openMapSession("s7"))
+        #expect(app.restoredBannerPhase("s7") == nil)    // announced once the revive starts
+        for _ in 0..<300 where app.restoredBannerPhase("s7") == nil { await Nap.ms(5) }
+        #expect(app.restoredBannerPhase("s7") == .resuming)
+
+        async let first: Void = app.openPersistedPane("s8")
+        async let second: Void = app.openPersistedPane("s8")
+        _ = await (first, second)
+        #expect(core.resumedIds.withLock { $0 }.filter { $0 == "s8" }.count == 1)
+        #expect(core.restartedFreshIds.withLock { $0 }.isEmpty)
+    }
+
     /// juancode-krvn.5: every way of opening a sleeping Assistant chat used to put an
     /// empty new one in its place when the resume failed.
     @Test func failedAssistantResumeKeepsTheChatAndStartsNothing() async {
@@ -169,13 +197,18 @@ private final class ReactivateFakeSession: LiveSession, @unchecked Sendable {
     let activity: SessionActivity = .idle
     let childPid: pid_t? = nil
 
-    init(meta: SessionMeta) { self.meta = meta }
+    let submitted: OSAllocatedUnfairLock<[String]>
+
+    init(meta: SessionMeta, submitted: OSAllocatedUnfairLock<[String]> = .init(initialState: [])) {
+        self.meta = meta
+        self.submitted = submitted
+    }
 
     func stop() { runningState.withLock { $0 = false } }
 
     func write(_ bytes: [UInt8]) {}
     func write(_ text: String) {}
-    func submit(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {}
+    func submit(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) { submitted.withLock { $0.append(text) } }
     func insert(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {}
     func autoSubmit(_ text: String, onResult: (@Sendable (AutoSubmitOutcome) -> Void)?) {}
     func kickQueue() {}
@@ -248,7 +281,7 @@ private final class ReactivateFakeCore: CoreClient, @unchecked Sendable {
         var running = meta
         running.status = .running
         running.dormant = false
-        let s = ReactivateFakeSession(meta: running)
+        let s = ReactivateFakeSession(meta: running, submitted: submitted)
         live.withLock { $0[meta.id] = s }
         if let delayMs = exitAfterResumeMs {
             Task.detached { [weak self] in
@@ -327,8 +360,10 @@ private final class ReactivateFakeCore: CoreClient, @unchecked Sendable {
     func resolveTrackNotification(trackedId: String, notificationId: String) async {}
     func subscribeTrackedPrs(
         _ onEvent: @escaping @Sendable (TrackedPrEvent) -> Void) async -> @Sendable () -> Void { {} }
-    var crashOrphanIds: Set<String> { [] }
-    var midTurnOrphanIds: Set<String> { [] }
+    var midTurn: Set<String> = []
+    let submitted = OSAllocatedUnfairLock<[String]>(initialState: [])
+    var crashOrphanIds: Set<String> { midTurn }
+    var midTurnOrphanIds: Set<String> { midTurn }
     func markDesktopActive() {}
     func logSessionEvent(_ event: String, sessionId: String, project: String,
                          fields: [String: String]) {}

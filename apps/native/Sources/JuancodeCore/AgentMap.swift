@@ -102,6 +102,13 @@ public struct MapSession: Equatable, Sendable, Identifiable {
 
     public var isDispatcher: Bool { !children.isEmpty || !subchains.isEmpty }
 
+    /// A stored session with no card (archived, legacy editor, Assistant, pruned), for the session panel.
+    public static func offMap(_ row: SessionMeta, activity: SessionActivity?) -> MapSession {
+        MapSession(id: row.id, seatKey: row.id, title: shownTitle([row.title], role: nil, cwd: row.cwd), role: nil,
+                   status: .of(row, activity: activity, openQuestion: false), predecessors: [], children: [],
+                   subchains: [], provider: row.provider, exitCode: row.exitCode)
+    }
+
     /// The first real title; a blank one or a uuid says nothing (juancode-l4im.33: chips
     /// read 'b5767f1f-86f4-…'), so then the role, the project folder, or "Session".
     static func shownTitle(_ titles: [String?], role: String?, cwd: String?) -> String {

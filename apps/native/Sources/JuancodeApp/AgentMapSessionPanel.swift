@@ -490,6 +490,8 @@ struct AgentMapTerminal: View {
     var deferResize: Bool = false
     /// False for the split pane without the keyboard: it renders but never takes focus itself.
     var active = true
+    /// One half of two panes side by side.
+    var split = false
     var onFocused: (() -> Void)?
     @State private var owner = UUID()
 
@@ -499,10 +501,28 @@ struct AgentMapTerminal: View {
     }
 
     var body: some View {
+        // The terminal view's own state views (juancode-givn.8), as overlays so the grid never resizes.
+        let meta = model.sessions.first { $0.id == sessionId }
+        content(meta)
+            .overlay(alignment: .topLeading) { SessionRestoredBadges(id: sessionId) }
+            .overlay { if let meta { SessionBootingOverlay(meta: meta) } }
+            .overlay(alignment: .topTrailing) {
+                if let stat = model.changeBadge(sessionId) {
+                    ChangeReviewBanner(counts: stat.counts) { model.openChanges(for: sessionId) }
+                        .hintTarget { model.openChanges(for: sessionId) }
+                        .padding(10)
+                }
+            }
+    }
+
+    @ViewBuilder private func content(_ meta: SessionMeta?) -> some View {
         let _ = model.activityBox(sessionId)?.activity
+        // Read while live too, so a kill or a revive redraws this pane.
+        let _ = model.panePhase(sessionId)
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
-            // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
+            // New sessions spawn at the settled panel's size, never at a split half's or a mid-slide one.
             MapLiveTerminal(session: session, sessionId: sessionId, focusToken: focusToken,
+                        remembersSize: !split && !deferResize,
                         autoFocusOnAppear: active && !model.suppressTerminalAutoFocus,
                         deferResize: deferResize, passive: !active, onFocused: onFocused)
                 // A reactivation mints a new live session behind the same id: a new surface.
@@ -523,20 +543,21 @@ struct AgentMapTerminal: View {
                     if model.agentMapTerminalHostOwner == owner { model.agentMapTerminalHost = nil }
                     if active { model.showingFindBar = false }
                 }
-        } else if model.isActivating(sessionId) {
-            ProgressView("Resuming session…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let reason = model.resumeFailures[sessionId], model.liveSession(sessionId) == nil,
-                  model.isOracleSession(sessionId), let meta = model.sessions.first(where: { $0.id == sessionId }) {
-            ResumeFailedCard(meta: meta, reason: reason)
+        } else if let meta {
+            NonLiveSessionPane(meta: meta) { unavailable }
         } else {
-            VStack(spacing: 10) {
-                Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")
-                    .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
-                Button("Open session") { model.openSessionFromMap(sessionId) }.controlSize(.small)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.opacity(0.25))
+            unavailable
         }
+    }
+
+    private var unavailable: some View {
+        VStack(spacing: 10) {
+            Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")
+                .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
+            Button("Open session") { model.openSessionFromMap(sessionId) }.controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.25))
     }
 }
 
@@ -600,6 +621,7 @@ struct MapLiveTerminal: View {
     let session: any LiveSession
     let sessionId: String
     let focusToken: Int
+    var remembersSize = false
     var autoFocusOnAppear: Bool = true
     var deferResize: Bool = false
     var passive = false
@@ -611,7 +633,7 @@ struct MapLiveTerminal: View {
         let refresh = model.mapStore.terminalRefresh[sessionId, default: 0]
         let pool = GhosttySurfacePool.forModel(model)
         let poolKey = GhosttySurfacePool.key(for: session, sessionId: sessionId, in: model)
-        GhosttyLive(session: session, remembersSize: false, focusToken: focusToken,
+        GhosttyLive(session: session, remembersSize: remembersSize, focusToken: focusToken,
                     resyncToken: model.terminalResyncToken &+ resync,
                     autoFocusOnAppear: autoFocusOnAppear, passive: passive, onFocused: onFocused,
                     onOpenRef: { model.openTerminalRef($0) }, deferResize: deferResize,

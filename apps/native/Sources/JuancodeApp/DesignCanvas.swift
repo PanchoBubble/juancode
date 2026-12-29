@@ -1,0 +1,148 @@
+import AppKit
+import JuancodeCore
+import SwiftUI
+
+// The live design canvas in the Designs viewer (juancode-wq6i.12), behind a switch: OpenPencil's
+// editor on the open doc, where agents' edits appear as they happen and the owner edits by hand.
+// The picture view stays the default, and the fallback whenever the canvas page is not there.
+
+/// "Pictures | Live canvas", remembered across launches, and why the canvas cannot be used.
+struct DesignCanvasSwitch: View {
+    static let key = "designs.liveCanvas"
+    @AppStorage(DesignCanvasSwitch.key) private var live = false
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let problem = model.designs.canvasProblem
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text("View").font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
+                option("Pictures", on: !live || problem != nil) { live = false }
+                    .help("A picture of each frame; click it to pin a comment")
+                option("Live canvas", on: live && problem == nil) { live = true }
+                    .disabled(problem != nil)
+                    .help(problem ?? "Edit the design by hand and watch agents' edits as they happen")
+                Spacer(minLength: 0)
+            }
+            if let problem {
+                Text(problem).font(.system(size: 10.5)).foregroundStyle(WorkspaceTheme.attention)
+                    .lineLimit(3).help(problem).textSelection(.enabled)
+            }
+        }
+        .task(id: model.designs.streaming) { await model.designs.checkCanvas() }
+    }
+
+    private func option(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        WorkspaceButton(role: on ? .selected : .secondary, action: action) { Text(title).lineLimit(1) }
+            .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// The canvas over the open doc. One web view per doc; it goes away with the view.
+struct DesignCanvasPane: View {
+    let base: URL
+    let doc: String
+    let frame: String
+    let touch: DesignCanvasTouch?
+    /// Bumped to fit the design (⌘0).
+    let fit: Int
+    @State private var problem: String?
+
+    var body: some View {
+        DesignCanvasView(base: base, doc: doc, frame: frame, touch: touch, fit: fit) { problem = $0 }
+            .id(doc)
+            .overlay {
+                if let problem {
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(WorkspaceTheme.attention)
+                        Text(problem).multilineTextAlignment(.center)
+                    }
+                    .font(.system(size: 12)).foregroundStyle(WorkspaceTheme.text)
+                    .padding(20).frame(maxWidth: 420)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(WorkspaceTheme.raised))
+                }
+            }
+    }
+}
+
+private struct DesignCanvasView: NSViewRepresentable {
+    let base: URL
+    let doc: String
+    let frame: String
+    let touch: DesignCanvasTouch?
+    let fit: Int
+    let onProblem: (String?) -> Void
+
+    @MainActor final class Coordinator {
+        var host: DesignCanvasHost?
+        var frame = ""
+        var touch: DesignCanvasTouch?
+        var fit = 0
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> DesignCanvasWebView {
+        let host = DesignCanvasHost(page: DesignCanvasPage(base: base), doc: doc, frame: frame)
+        let c = context.coordinator
+        (c.host, c.frame, c.touch, c.fit) = (host, frame, touch, fit)
+        return host.web
+    }
+
+    func updateNSView(_ web: DesignCanvasWebView, context: Context) {
+        let c = context.coordinator
+        c.host?.onProblem = onProblem
+        if frame != c.frame { c.frame = frame; web.show(frame: frame) }
+        if fit != c.fit { c.fit = fit; web.fit() }
+        if touch != c.touch {
+            c.touch = touch
+            if let touch, !touch.ids.isEmpty { web.touch(touch) }
+        }
+    }
+
+    static func dismantleNSView(_ web: DesignCanvasWebView, coordinator: Coordinator) {
+        coordinator.host?.close()
+        coordinator.host = nil
+    }
+}
+
+/// Keys while the live canvas has the keyboard. The app's own shortcuts sit ahead of the web view
+/// (Esc closes a design, ← → step its states, the Edit menu owns ⌘Z), so the canvas's are decided here.
+enum DesignCanvasKeys {
+    enum Route: Equatable {
+        /// Not the canvas's: the app's shortcuts go first, as anywhere.
+        case app
+        /// Straight to the first responder, past the app's plain-key shortcuts.
+        case canvas
+        /// Handed to the page here, past the menu.
+        case page
+        case fit
+        case close
+    }
+
+    static func route(keyCode: UInt16, characters: String?, modifiers: NSEvent.ModifierFlags, busy: Bool) -> Route {
+        let mods = modifiers.intersection([.command, .shift, .control, .option])
+        if keyCode == 53, mods.isEmpty { return busy ? .page : .close }
+        if mods.contains(.control) { return .app }
+        guard mods.contains(.command) else { return .canvas }
+        switch characters?.lowercased() {
+        case "z" where !mods.contains(.option): return .page
+        case "0" where mods == .command: return .fit
+        default: return .app
+        }
+    }
+
+    /// Whether the event is dealt with (nil: dispatch it as if no canvas were there).
+    @MainActor static func handle(_ event: NSEvent, close: () -> Void) -> Bool? {
+        guard !HintController.shared.isActive, event.window?.attachedSheet == nil,
+              let web = DesignCanvasWebView.focused(in: event.window) else { return nil }
+        switch route(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
+                     modifiers: event.modifierFlags, busy: web.busy) {
+        case .app: return nil
+        case .canvas: return false
+        case .page: web.keyDown(with: event)
+        case .fit: web.fit()
+        case .close: close()
+        }
+        return true
+    }
+}

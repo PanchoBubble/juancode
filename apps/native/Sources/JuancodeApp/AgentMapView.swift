@@ -265,7 +265,7 @@ struct AgentMapView: View {
         let filtered = MapProjects.showing(map, groups: groups, project: project)
         let shown = liveOnly ? AgentMapGeometry.active(filtered, keeping: model.unreadResultSessionIds.union(selected.map { [$0] } ?? [])) : filtered
         let nav = store.nav
-        let selectedSession = selected.flatMap { model.sessionOnAgentMap($0) }
+        let selectedSession = selected.flatMap { model.panelSession($0) }
         let focusLens = focusScope.map { $0.resolve(in: shown, groups: groups) }
         let shownById = Dictionary(shown.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let f = Frame(map: map, shown: shown, nav: nav, shownById: shownById, groups: groups, lens: focusLens)
@@ -1164,9 +1164,7 @@ struct AgentMapView: View {
         case .tickets: toggle(.tickets)
         case let .ticket(key): ticketDetail = key
         case let .terminal(sessionId):
-            // A successor stands for its lineage, as everywhere on the map.
-            guard let id = model.sessionOnAgentMap(sessionId)?.id else { return }
-            openTerminal(id)
+            model.openOnAgentMap(sessionId)
         case .designs:
             // Open: back to the map. Else the Designs tab, with the last design reopened over the
             // map (juancode-l4im.24 draws it as one canvas); with none yet, the tab lists docs to pick.
