@@ -9,7 +9,7 @@
 // output parsing and the process capture; the ordering and persistence live in
 // telegram-chat.ts. It deliberately imports nothing from oracle.ts (which imports it).
 
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { accessSync, constants, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -30,13 +30,31 @@ export interface ProviderRun {
   ok: boolean;
   reply: string;
   sessionId: string | null;
+  /** Killed at the time limit: it may have acted, so the message must not be run again. */
+  timedOut?: boolean;
 }
+
+/** How long one headless turn may run; acting turns (dispatch, browse, mail) are slow. */
+export const TURN_TIMEOUT_MS = 15 * 60_000;
+
+export const TURN_STOPPED =
+  `Stopped: the turn hit the ${TURN_TIMEOUT_MS / 60_000}-minute limit. ` +
+  "It may have done part of the work, so check before asking again.";
 
 export interface CaptureResult {
   code: number;
   stdout: string;
   stderr: string;
   launchFailed: boolean;
+  timedOut?: boolean;
+}
+
+/** SIGKILL a headless CLI and drop its pipes, so a grandchild still holding them
+ *  cannot delay `close`. */
+export function killTurn(child: ChildProcess): void {
+  child.kill("SIGKILL");
+  child.stdout?.destroy();
+  child.stderr?.destroy();
 }
 
 /** Spawn `bin` and collect its output, killing it after `timeoutMs`. stdin is closed:
@@ -54,7 +72,11 @@ export function captureProcess(
     });
     let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTurn(child);
+    }, opts.timeoutMs);
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
     child.on("error", () => {
@@ -63,7 +85,7 @@ export function captureProcess(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      done({ code: code ?? -1, stdout, stderr, launchFailed: false });
+      done({ code: code ?? -1, stdout, stderr, launchFailed: false, timedOut });
     });
   });
 }
@@ -266,7 +288,9 @@ export function newKimiSession(
   return fresh.length > 0 ? fresh[fresh.length - 1]!.sessionId : null;
 }
 
-const TIMEOUT_MS = 180_000;
+function stopped(sessionId: string | null): ProviderRun {
+  return { ok: false, reply: TURN_STOPPED, sessionId, timedOut: true };
+}
 
 /** One headless GPT turn through `codex exec`. */
 export async function runCodex(
@@ -278,9 +302,10 @@ export async function runCodex(
   const r = await captureProcess(resolveProviderBin("codex", env), codexArgs(prompt, resume), {
     cwd,
     env,
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: TURN_TIMEOUT_MS,
   });
-  return parseCodexRun(r.code, r.stdout, r.stderr);
+  const run = parseCodexRun(r.code, r.stdout, r.stderr);
+  return r.timedOut ? stopped(run.sessionId) : run;
 }
 
 /** One headless Kimi turn through `kimi -p`. A fresh run's session id is read back from
@@ -295,9 +320,9 @@ export async function runKimi(
   const r = await captureProcess(resolveProviderBin("kimi", env), kimiArgs(prompt, resume), {
     cwd,
     env,
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: TURN_TIMEOUT_MS,
   });
   const run = parseKimiRun(r.code, r.stdout, r.stderr);
   const sessionId = resume ?? newKimiSession(before, readKimiIndex(env), cwd);
-  return { ...run, sessionId };
+  return r.timedOut ? stopped(sessionId) : { ...run, sessionId };
 }

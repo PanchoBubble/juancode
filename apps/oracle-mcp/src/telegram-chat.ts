@@ -9,6 +9,9 @@
 // chat's Claude binding alone" — Claude resumes where it left off once it is back. The
 // turns a fallback answered are not in Claude's thread; that gap is accepted, since
 // ids cannot be shared between CLIs.
+//
+// The exception: a turn that may already have acted (time limit, or a Claude failure after
+// tool use) is never re-run.
 
 import {
   type FallbackProvider,
@@ -61,8 +64,8 @@ function usable(r: ChatReply): boolean {
 }
 
 /** Whether a failed resume looks like the provider no longer knowing the conversation,
- *  which is the only failure a fresh thread can fix (a usage limit or a timeout would
- *  fail again, and a second 180s attempt is not free). */
+ *  which is the only failure a fresh thread can fix (a usage limit would fail
+ *  again, and a timed-out turn may already have acted). */
 export function looksLikeStaleSession(message: string): boolean {
   return /\b(session|thread|conversation|rollout)\b.*\b(not found|no such|unknown|invalid|missing|does not exist)\b|\b(no|unknown|invalid) (session|thread|conversation)\b|no rollout found|could not (find|resume)/i.test(
     message,
@@ -86,7 +89,7 @@ export async function telegramChat(
 ): Promise<ChatReply> {
   const origin: ChatOrigin = { telegramChatId: chatId };
   const first = await deps.claude(text, claudeSessionId, origin);
-  if (usable(first)) return first;
+  if (usable(first) || first.noRerun) return first;
 
   const failed: string[] = [PROVIDER_LABEL.claude];
   const failures: string[] = [`${PROVIDER_LABEL.claude}: ${oneLine(first.reply)}`];
@@ -101,8 +104,17 @@ export async function telegramChat(
     if (!result.ok && resume && looksLikeStaleSession(result.reply)) {
       result = await run(prompt, null, deps.cwd);
     }
+    if (result.sessionId && (result.ok || result.timedOut)) {
+      await deps.setFallbackSession(chatId, provider, result.sessionId);
+    }
+    if (result.timedOut) {
+      return {
+        reply: `↪ ${PROVIDER_LABEL[provider]}: ${result.reply}`,
+        isError: true,
+        sessionId: null,
+      };
+    }
     if (result.ok) {
-      if (result.sessionId) await deps.setFallbackSession(chatId, provider, result.sessionId);
       return {
         reply: `↪ ${PROVIDER_LABEL[provider]} answered (${failed.join(" and ")} unavailable)\n\n${result.reply.trim()}`,
         isError: false,

@@ -6,7 +6,7 @@ import { fallbackPrompt, runCodex } from "./chat-fallback.ts";
 import { ORACLE_SYSTEM, oracleDir, type ChatStreamDone } from "./oracle.ts";
 import { looksLikeStaleSession } from "./telegram-chat.ts";
 
-// shortcut: an aborted request does not kill the codex child (bounded by its 180s timeout), thread via captureProcess if that bites.
+// shortcut: an aborted request does not kill the codex child (bounded by TURN_TIMEOUT_MS), thread via captureProcess if that bites.
 export async function codexChatStream(
   text: string,
   sessionId: string | null,

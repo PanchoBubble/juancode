@@ -6,6 +6,8 @@
 // Keep the ask JSON line shape in lockstep with the Swift `OracleAsk` struct in
 // apps/native — the native app tails the file and decodes it.
 
+import { captureProcess, killTurn, TURN_STOPPED, TURN_TIMEOUT_MS } from "./chat-fallback.ts";
+import { looksLikeStaleSession } from "./telegram-chat.ts";
 import { parseBdJson, toIssues, type OracleIssue } from "./beads-read.ts";
 export { toIssues, type OracleIssue } from "./beads-read.ts";
 
@@ -628,6 +630,8 @@ export interface ChatReply {
   reply: string;
   isError: boolean;
   sessionId: string | null;
+  /** The turn may already have acted: never run this message again. */
+  noRerun?: boolean;
 }
 
 /** Where a chat turn came from, when the caller knows. A Telegram origin is
@@ -654,8 +658,11 @@ export async function oracleChat(
   const extraSystem = originSystemPrompt(origin);
   let result = await runClaude(turn.text, resume, extraSystem);
   // A stale/unknown resume id makes claude exit with "No conversation found" — start
-  // a fresh conversation rather than surfacing that as the Oracle's answer.
-  if (result.processError && resume) result = await runClaude(turn.text, null, extraSystem);
+  // a fresh conversation rather than surfacing that as the Oracle's answer. Any other
+  // failure may have acted, so it is not repeated.
+  if (result.processError && resume && looksLikeStaleSession(result.reply.reply)) {
+    result = await runClaude(turn.text, null, extraSystem);
+  }
   const reply = result.reply;
   await persistChatSession(resume, text, reply.sessionId);
   return reply;
@@ -781,52 +788,56 @@ async function runClaude(
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY;
 
-  const { code, stdout, stderr } = await new Promise<{
-    code: number;
-    stdout: string;
-    stderr: string;
-  }>((resolve) => {
-    const child = spawn(claude, args, { cwd: oracleDir(), env, stdio: ["ignore", "pipe", "pipe"] });
-    let out = "";
-    let err = "";
-    const timer = setTimeout(() => child.kill("SIGKILL"), 180_000);
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (err += d));
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolve({ code: -1, stdout: "", stderr: "failed to launch claude" });
-    });
-    child.on("close", (c) => {
-      clearTimeout(timer);
-      resolve({ code: c ?? -1, stdout: out, stderr: err });
-    });
+  const { code, stdout, stderr, timedOut } = await captureProcess(claude, args, {
+    cwd: oracleDir(),
+    env,
+    timeoutMs: TURN_TIMEOUT_MS,
   });
 
-  if (code !== 0 || !stdout.trim()) {
+  if (timedOut) {
     return {
-      reply: { reply: stderr.trim() || `claude exited ${code}`, isError: true, sessionId: null },
-      processError: true,
+      reply: { reply: TURN_STOPPED, isError: true, sessionId: null, noRerun: true },
+      processError: false,
     };
   }
 
-  let parsed: Record<string, unknown>;
+  let parsed: Record<string, unknown> | null = null;
   try {
     parsed = asRecord(JSON.parse(stdout.trim()));
   } catch {
-    return { reply: { reply: stdout.trim(), isError: true, sessionId: null }, processError: false };
+    /* handled below */
+  }
+  if (!parsed) {
+    const processError = code !== 0 || !stdout.trim();
+    const reply = processError ? stderr.trim() || `claude exited ${code}` : stdout.trim();
+    return { reply: { reply, isError: true, sessionId: null }, processError };
   }
 
-  const sessionId = typeof parsed.session_id === "string" ? parsed.session_id : null;
+  const isError = parsed.is_error === true || code !== 0;
   const result = typeof parsed.result === "string" ? parsed.result : "";
+  const reply = result || (isError ? stderr.trim() || `claude exited ${code}` : "");
+  // More than one turn means tools ran before the failure (or before saying nothing).
+  const actedThenFailed = Number(parsed.num_turns) > 1 && (isError || !result.trim());
+  const sessionId =
+    (code === 0 || actedThenFailed) && typeof parsed.session_id === "string"
+      ? parsed.session_id
+      : null;
   return {
-    reply: { reply: result, isError: parsed.is_error === true, sessionId },
-    processError: false,
+    reply: actedThenFailed
+      ? {
+          reply: `${reply || "Claude gave no reply."}\n\nIt may have done part of the work, so check before asking again.`,
+          isError: true,
+          sessionId,
+          noRerun: true,
+        }
+      : { reply, isError, sessionId },
+    processError: code !== 0,
   };
 }
 
 // ── Streaming chat (live SSE) ────────────────────────────────────────────────
 // The phone console upgrades the chat into a live stream: instead of blocking on a
-// single `claude -p --output-format json` call (up to 180s with only a typing dot),
+// single `claude -p --output-format json` call (minutes, with only a typing dot),
 // it consumes `--output-format stream-json` and renders the Oracle's reply as it is
 // produced. `oracleChatStream` runs the turn and invokes `onDelta` for each chunk of
 // assistant text; the HTTP layer (index.ts) relays those over Server-Sent Events.
@@ -918,6 +929,7 @@ interface StreamRunResult {
   /** The process failed to produce a usable turn (non-zero exit, nothing emitted). */
   processError: boolean;
   errorText: string;
+  timedOut: boolean;
 }
 
 /** Spawn one `claude -p --output-format stream-json` turn, invoking `onDelta` for each
@@ -951,10 +963,14 @@ async function runClaudeStream(
   const reducer = new ChatStreamReducer();
   let emittedAny = false;
   let stderr = "";
+  let timedOut = false;
 
   const code = await new Promise<number>((resolve) => {
     const child = spawn(claude, args, { cwd: oracleDir(), env, stdio: ["ignore", "pipe", "pipe"] });
-    const timer = setTimeout(() => child.kill("SIGKILL"), 180_000);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTurn(child);
+    }, TURN_TIMEOUT_MS);
     const onAbort = () => child.kill("SIGKILL");
     if (signal) {
       if (signal.aborted) onAbort();
@@ -998,11 +1014,17 @@ async function runClaudeStream(
     onDelta(fallback);
   }
 
+  if (timedOut) {
+    onDelta(emittedAny ? `\n\n${TURN_STOPPED}` : TURN_STOPPED);
+    emittedAny = true;
+  }
+
   return {
+    timedOut,
     sessionId: reducer.sessionId,
-    isError: reducer.isError || code !== 0,
+    isError: timedOut || reducer.isError || code !== 0,
     emittedAny,
-    processError: code !== 0 && !emittedAny,
+    processError: !timedOut && code !== 0 && !emittedAny,
     errorText: stderr.trim() || `claude exited ${code}`,
   };
 }
@@ -1013,8 +1035,8 @@ export interface ChatStreamDone {
 }
 
 /** Run one streaming Oracle turn. Calls `onDelta` for each chunk of reply text, then
- *  resolves once the turn is done. A stale `--resume` id (nothing streamed, non-zero
- *  exit) is retried once as a fresh conversation, matching `oracleChat`. The finished
+ *  resolves once the turn is done. A stale `--resume` id (nothing streamed, the CLI says
+ *  there is no such conversation) is retried once as a fresh conversation, matching `oracleChat`. The finished
  *  session is persisted so the console can list + continue it. */
 export async function oracleChatStream(
   text: string,
@@ -1027,7 +1049,7 @@ export async function oracleChatStream(
   let res = await runClaudeStream(turn.text, resume, onDelta, signal);
   // Stale/unknown resume id → claude exits non-zero with nothing streamed; retry fresh
   // (but only when nothing was shown, so we never double up a visible reply).
-  if (res.processError && resume && !res.emittedAny && !signal?.aborted) {
+  if (res.processError && resume && looksLikeStaleSession(res.errorText) && !signal?.aborted) {
     res = await runClaudeStream(turn.text, null, onDelta, signal);
   }
   if (res.processError && !res.emittedAny) {
