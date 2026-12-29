@@ -60,7 +60,8 @@ struct BriefChatView: View {
     }
 }
 
-private struct AssistantPanelHeader: View {
+struct AssistantPanelHeader: View {
+    @Environment(\.showJuancode) private var showJuancode
     let close: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -76,9 +77,19 @@ private struct AssistantPanelHeader: View {
             }
             Spacer(minLength: 8)
             if let id {
-                Button { oracle.openAssistantChat(id) } label: { Label("Terminal", systemImage: "terminal") }
+                Button { showJuancode?(); oracle.openAssistantChat(id) } label: { Label("Terminal", systemImage: "terminal") }
                     .buttonStyle(WorkspaceButtonStyle()).clickCursor()
                     .help("Open this same conversation as its terminal")
+            }
+            if let showJuancode {
+                Button("Juancode ↗") {
+                    showJuancode()
+                    oracle.showAssistant()
+                    oracle.conversation.draft.focus()
+                }
+                .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                .foregroundStyle(WorkspaceTheme.secondary).clickCursor()
+                .help("Open Assistant in Juancode")
             }
             MapCloseButton(glyph: 13, action: close).foregroundStyle(WorkspaceTheme.secondary)
                 .help("Close").accessibilityLabel("Close Assistant")

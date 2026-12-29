@@ -8,6 +8,7 @@ struct ApprovalSheet: View {
     let approval: AssistantApproval
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
+    @Environment(\.showJuancode) private var showJuancode
     @Environment(\.dismiss) private var dismiss
     @State private var args: String?
 
@@ -78,6 +79,7 @@ struct ApprovalSheet: View {
     private func open() {
         guard let id = approval.sessionId else { return }
         dismiss()
+        showJuancode?()
         model.showingBrief = false
         if model.isOracleSession(id) { model.openAssistantChat?(id) } else { model.revealSession(id) }
     }
@@ -85,6 +87,7 @@ struct ApprovalSheet: View {
     private func ask() {
         oracle.receiveAsk(Self.askPrompt(approval, args: args))
         dismiss()
+        showJuancode?()
         oracle.showAssistant()
     }
 

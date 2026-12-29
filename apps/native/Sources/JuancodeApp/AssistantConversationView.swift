@@ -90,6 +90,7 @@ private struct FollowEnd: NSViewRepresentable {
 }
 
 private struct AssistantEmptyState: View {
+    @Environment(\.showJuancode) private var showJuancode
     @Environment(OracleModel.self) private var oracle
 
     var body: some View {
@@ -103,7 +104,7 @@ private struct AssistantEmptyState: View {
                 }
             } else {
                 Text("What can I help with?").font(.system(size: 20, weight: .semibold))
-                Button { oracle.assistant.briefSection = .brief } label: {
+                Button { showJuancode?(); oracle.showAssistant(.brief) } label: {
                     Text("Daily brief  ›").font(.system(size: 13, weight: .semibold)).foregroundStyle(WorkspaceTheme.focus)
                 }.buttonStyle(.plain).clickCursor()
             }
@@ -354,6 +355,7 @@ private struct AssistantOutgoingView: View {
 
 /// Waking, asking, failed or cut off: what the conversation needs before it goes on.
 private struct AssistantStateNotice: View {
+    @Environment(\.showJuancode) private var showJuancode
     @Environment(OracleModel.self) private var oracle
     @Environment(AppModel.self) private var model
 
@@ -367,7 +369,7 @@ private struct AssistantStateNotice: View {
             AssistantApprovalCard(approval: approval).id(approval.id)
         case .needsApproval(nil):
             AssistantNotice(color: WorkspaceTheme.attention, title: "The Assistant is asking you something in its terminal") {
-                Button("Open terminal") { if let id = chat.sessionId { oracle.openAssistantChat(id) } }
+                Button("Open terminal") { if let id = chat.sessionId { showJuancode?(); oracle.openAssistantChat(id) } }
                     .buttonStyle(AssistantPrimaryButtonStyle())
             }
         // Offline has its own banner; a failed message carries the reason and Retry itself.
@@ -391,6 +393,8 @@ private struct AssistantStateNotice: View {
 
 /// A held call, answered in place. A send shows who gets it and what it says.
 struct AssistantApprovalCard: View {
+    @Environment(\.showJuancode) private var showJuancode
+    @State private var showingCall = false
     let approval: AssistantApproval
     @Environment(OracleModel.self) private var oracle
 
@@ -419,8 +423,12 @@ struct AssistantApprovalCard: View {
             HStack(spacing: 12) {
                 Button(parts.sends ? "Send once" : "Allow once") { answer("approve") }.buttonStyle(AssistantPrimaryButtonStyle())
                 Button(parts.sends ? "Don’t send" : "Don’t allow") { answer("deny") }.buttonStyle(WorkspaceButtonStyle())
-                Button("Exact call…") { oracle.assistant.approvalSheet = approval }
-                    .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(WorkspaceTheme.secondary).clickCursor()
+                Button("Exact call…") {
+                    if showJuancode != nil { showingCall = true }
+                    else { oracle.assistant.approvalSheet = approval }
+                }
+                .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(WorkspaceTheme.secondary).clickCursor()
+                .sheet(isPresented: $showingCall) { ApprovalSheet(approval: approval) }
             }.disabled(answering)
             if let error = oracle.assistant.error { Text(error).font(.system(size: 12)).foregroundStyle(WorkspaceTheme.error) }
         }
@@ -432,6 +440,7 @@ struct AssistantApprovalCard: View {
 
 /// The agents this conversation started that still have a session.
 private struct AssistantAgents: View {
+    @Environment(\.showJuancode) private var showJuancode
     @Environment(OracleModel.self) private var oracle
     @Environment(AppModel.self) private var model
     @State private var open = false
@@ -473,7 +482,7 @@ private struct AssistantAgents: View {
                 Text(agent.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 8)
                 Text(status).font(.system(size: 13)).foregroundStyle(WorkspaceTheme.secondary)
-                Button("Open agent ↗") { model.revealSession(agent.id) }
+                Button("Open agent ↗") { showJuancode?(); model.revealSession(agent.id) }
                     .buttonStyle(.plain).font(.system(size: 13, weight: .semibold)).foregroundStyle(WorkspaceTheme.focus)
                     .clickCursor().padding(.leading, 12)
             }.padding(.vertical, 14)
@@ -572,6 +581,7 @@ private struct AssistantQueuedRows: View {
 }
 
 private struct AssistantComposer: View {
+    @Environment(\.showJuancode) private var showJuancode
     let onSend: () -> Void
     @Environment(OracleModel.self) private var oracle
     @Environment(AppModel.self) private var model
@@ -620,7 +630,10 @@ private struct AssistantComposer: View {
         .padding(.leading, 16).padding(.trailing, 11).padding(.top, 12).padding(.bottom, 10)
         .background(WorkspaceTheme.field, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(focused ? WorkspaceTheme.accent : WorkspaceTheme.border))
-        .onChange(of: draft.focusRequests) { focused = true }
+        .onChange(of: draft.focusRequests) { if showJuancode == nil { focused = true } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if showJuancode != nil, note.object is AssistantWindow { focused = true }
+        }
         .onAppear { focused = true; installPasteMonitor() }
         .onDisappear { if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }; pasteMonitor = nil }
     }
@@ -638,8 +651,10 @@ private struct AssistantComposer: View {
     private func installPasteMonitor() {
         guard pasteMonitor == nil else { return }
         let draft = oracle.conversation.draft
+        let floating = showJuancode != nil
         pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard focused, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+            guard focused, (event.window is AssistantWindow) == floating,
+                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   event.charactersIgnoringModifiers == "v" else { return event }
             let files = AssistantChatView.pastedFiles(from: .general)
             guard !files.isEmpty else { return event }

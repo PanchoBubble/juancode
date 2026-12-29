@@ -162,20 +162,3 @@ final class CarbonHotKeyRegistrar: HotKeyRegistrar {
         hotKey = nil
     }
 }
-
-/// What the global shortcut opens: juancode in front, with the Assistant panel's composer
-/// focused. The floating window replaces this body.
-@MainActor
-func openFromGlobalShortcut(model: AppModel, oracle: OracleModel) {
-    NSApp.unhide(nil)
-    NSApp.activate(ignoringOtherApps: true)
-    if let window = model.hostWindow {
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-    } else {
-        // The window was closed: what a Dock click does, so SwiftUI makes a new one.
-        _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
-    }
-    oracle.showAssistant()
-    oracle.conversation.draft.focus()
-}

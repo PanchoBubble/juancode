@@ -57,6 +57,43 @@ import os
         return panel
     }
 
+    private func floating(_ panel: Panel) -> AssistantWindow {
+        let window = AssistantWindow(model: panel.app, oracle: panel.oracle)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.orderBack(nil)
+        return window
+    }
+
+    @Test func floatingWindowSharesDraftAndHidesWithoutInterrupting() async throws {
+        let panel = await open(history(1), activity: .busy)
+        let window = floating(panel)
+        defer { window.close(); panel.window.close() }
+        #expect(window.styleMask.contains(.nonactivatingPanel))
+        #expect(window.canBecomeKey && !window.canBecomeMain)
+        #expect(window.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]))
+        func composer(_ window: NSWindow) -> NSTextField? {
+            Self.all(NSTextField.self, in: window.contentView!).last { $0.isEditable }
+        }
+        try #require(await until { composer(window) != nil })
+        let field = try #require(composer(window))
+        window.makeFirstResponder(field)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText("Check my calendar", replacementRange: editor.selectedRange())
+        #expect(await until { composer(panel.window)?.stringValue == "Check my calendar" })
+        window.cancelOperation(nil)
+        #expect(!window.isVisible)
+        panel.chat.draft.text += " today"
+        window.orderBack(nil)
+        #expect(await until { composer(window)?.stringValue == "Check my calendar today" })
+        #expect(await until { composer(panel.window)?.stringValue == panel.chat.draft.text })
+        try #require(window.isVisible)
+        window.toggle()
+        #expect(!window.isVisible)
+        #expect(panel.live?.written.withLock { $0.isEmpty } == true)
+        #expect(panel.chat.draft.text == "Check my calendar today")
+    }
+
     /// What AppKit does for the reader's own scrolling; a window off screen takes no wheel events.
     private func read(_ scroll: NSScrollView, up points: CGFloat) {
         scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, scroll.documentVisibleRect.minY - points)))
@@ -269,14 +306,17 @@ import os
     @Test func panelCaptures() async throws {
         guard let dir = ProcessInfo.processInfo.environment["JUANCODE_ASSISTANT_SNAPSHOTS"] else { return }
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        func shoot(_ panel: Panel, _ name: String) async throws {
+        func capture(_ window: NSWindow, _ name: String) async throws {
             await Nap.ms(300)
-            let view = panel.window.contentView!
+            let view = window.contentView!
             view.layoutSubtreeIfNeeded()
             let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)
             try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
-            panel.window.close()
+            window.close()
+        }
+        func shoot(_ panel: Panel, _ name: String) async throws {
+            try await capture(panel.window, name)
         }
         let now = Int(Date().timeIntervalSince1970 * 1000)
         let ask = M(seq: 0, role: "user", tool: nil, text: "Get an agent on the Saatchi tasks and another to check my calendar. Find my public SSH key for GitHub so I can access Luma. Write short notes on growth, what I missed and the Luma rework.", atMs: now)
@@ -290,10 +330,16 @@ import os
         let agents = [agent("a", "Saatchi tasks"), agent("b", "Calendar check")]
 
         let working = await open([ask, dispatch, reply, check], activity: .busy, extra: agents)
+        working.chat.draft.text = "Include links to the growth notes."
+        try await capture(floating(working), "window-working")
+        working.chat.draft.text = ""
         await working.chat.send("Include links to the growth notes.")
         try await shoot(working, "working-queued")
         try await shoot(await open([ask, dispatch, reply], extra: agents), "finished")
-        let empty = await open([]); try await shoot(empty, "new")
+        let empty = await open([])
+        empty.oracle.oracleSessionId = nil
+        try await capture(floating(empty), "window-new")
+        try await shoot(empty, "new")
         let failed = await open([ask, dispatch, reply], live: false)
         await failed.chat.send("Include links to the growth notes.")
         try await shoot(failed, "wake-failed")
@@ -305,6 +351,7 @@ import os
         let approval = await open([M(seq: 0, role: "user", tool: nil, text: "Send Alex a Slack update on the growth notes.", atMs: now)], activity: .busy)
         approval.chat.approvals = { [.init(id: "1", tool: "mcp__claude_ai_Slack__slack_send_message", summary: "Slack send_message → channel: Alex River | message: I’ve added the growth notes and a summary of the Luma rework. Can we review them at 11?", sessionId: "c1", state: "pending", createdAt: "")] }
         approval.app.coreConnectionDown = "x"; approval.app.coreConnectionDown = nil
+        try await capture(floating(approval), "window-approval")
         try await shoot(approval, "approval")
         let offline = await open([ask, dispatch, reply])
         offline.chat.draft.text = "Include links to the growth notes."
