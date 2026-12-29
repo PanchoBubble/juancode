@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
 import { AssistantMemory, threadKey } from "./assistant-memory.ts";
-import { AssistantContext, ContextRefused, type SyncOutcome } from "./assistant-context.ts";
 import { AssistantPlan, clock, sameEventThreads } from "./assistant-plan.ts";
 import {
   AssistantNotifications,
@@ -30,21 +29,21 @@ import {
   type Memory,
 } from "./assistant-types.ts";
 
-type SourceStatus = SyncOutcome & Pick<Coverage, "coveredFrom" | "coveredTo">;
+interface SourceStatus extends Pick<
+  Coverage,
+  "lastSuccessAt" | "coveredFrom" | "coveredTo" | "reason"
+> {
+  sourceKind: string;
+  accountId: string | null;
+  enabled: boolean;
+  status: string;
+}
 const id = z.string().trim().min(1).max(128);
 const consent = z.literal("analysis-v1");
 export const ASSISTANT_DISCLOSURE =
   "Selected source text and metadata are processed by the configured constrained Claude CLI/model provider (which may use its network host). Minimal cited excerpts are cached locally; nonessential cache expires after 30 days. Owner chat and durable memories remain until deleted, corrected or forgotten. Disconnect stops reads and analysis; choose whether to purge local evidence. Source access authorizes no sends or agent dispatch. Asleep/off Macs catch up after wake.";
 const base = { version: z.literal(1), key: id };
 export const assistantMutationSchema = z.discriminatedUnion("type", [
-  z
-    .object({
-      ...base,
-      type: z.literal("message"),
-      conversationId: id,
-      text: z.string().trim().min(1).max(1600),
-    })
-    .strict(),
   z
     .object({
       ...base,
@@ -88,7 +87,6 @@ export const assistantMutationSchema = z.discriminatedUnion("type", [
   z
     .object({ ...base, type: z.literal("schedule"), schedule: scheduleSchema, disclosure: consent })
     .strict(),
-  z.object({ ...base, type: z.literal("reconcile"), conversationId: id, turnId: id }).strict(),
   z
     .object({
       ...base,
@@ -185,19 +183,12 @@ const CHAT_COVERAGE = {
 } as const;
 
 /** One owner-local composition. Adapters/identity maps are trusted host configuration, never model output. */
-/** The user turn alone overflows the chat context budget; the app shows this text as is. */
-export class MessageTooLong extends Error {
-  constructor() {
-    super("Message too long for the assistant. Shorten it and send again.");
-  }
-}
 export class AssistantService {
   readonly assistantId = "owner";
   readonly conversationId = "owner-assistant-chat";
   readonly memory: AssistantMemory;
   readonly scheduler: AssistantScheduler;
   readonly notifications: AssistantNotifications;
-  private context: AssistantContext;
   private plan: AssistantPlan;
   private adapters = new Map<string, AssistantAdapter>();
   private scopes: Pick<Coverage, "sourceKind" | "accountId" | "scope">[] = [
@@ -207,9 +198,7 @@ export class AssistantService {
   private lifetime = new AbortController();
   private revocation = new AbortController();
   private workSignal: AbortSignal = this.lifetime.signal;
-  private chatSignal: AbortSignal = this.lifetime.signal;
   private queue: Promise<unknown> = Promise.resolve();
-  private chatQueue: Promise<unknown> = Promise.resolve();
   private timer?: ReturnType<typeof setInterval>;
   private started = false;
   private ticking = false;
@@ -243,29 +232,24 @@ export class AssistantService {
     store.ensureAssistant(this.assistantId);
     if (!store.conversations(this.assistantId).includes(this.conversationId))
       store.createConversation(this.assistantId, this.conversationId);
-    const makeGenerate =
-      (lane: "work" | "chat"): typeof generateAssistant =>
-      (request, schema, settings) => {
-        if (!this.enabled("chat", "owner"))
-          return Promise.reject(new Error("Analysis consent required"));
-        const signal = AbortSignal.any([
-          this.lifetime.signal,
-          this.revocation.signal,
-          lane === "chat" ? this.chatSignal : this.workSignal,
-          ...(settings?.signal ? [settings.signal] : []),
-        ]);
+    this.generate = (request, schema, settings) => {
+      if (!this.enabled("chat", "owner"))
+        return Promise.reject(new Error("Analysis consent required"));
+      const signal = AbortSignal.any([
+        this.lifetime.signal,
+        this.revocation.signal,
+        this.workSignal,
+        ...(settings?.signal ? [settings.signal] : []),
+      ]);
+      signal.throwIfAborted();
+      return (options.generate ?? generateAssistant)(request, schema, {
+        ...settings,
+        signal,
+      }).then((result) => {
         signal.throwIfAborted();
-        return (options.generate ?? generateAssistant)(request, schema, {
-          ...settings,
-          signal,
-        }).then((result) => {
-          signal.throwIfAborted();
-          return result;
-        });
-      };
-    const workGenerate = makeGenerate("work");
-    const chatGenerate = makeGenerate("chat");
-    this.generate = workGenerate;
+        return result;
+      });
+    };
     this.notify = options.notify;
     this.memory = new AssistantMemory(store, {
       assistantId: this.assistantId,
@@ -275,12 +259,7 @@ export class AssistantService {
         ...options.identities,
       },
       threadScopes: this.threadScopes,
-      generate: workGenerate,
-    });
-    this.context = new AssistantContext(store, {
-      assistantId: this.assistantId,
-      generate: chatGenerate,
-      now: this.now,
+      generate: this.generate,
     });
     this.plan = new AssistantPlan(store, {
       assistantId: this.assistantId,
@@ -293,7 +272,7 @@ export class AssistantService {
           adapter?.includesRecord?.(record) === true
         );
       },
-      generate: workGenerate,
+      generate: this.generate,
       now: this.now,
       fyi: () => this.triageFyi(),
       conversationId: this.conversationId,
@@ -512,7 +491,6 @@ export class AssistantService {
       notifications,
       unreadCount: notifications.filter((r) => !r.read).length,
       quietHours: this.store.serviceState(QUIET_HOURS_KEY, quietHoursSchema.nullable()) ?? null,
-      recovery: this.store.generationState(this.conversationId).turnId,
       settings: coverage.map((c) => ({
         sourceKind: c.sourceKind,
         accountId: c.accountId,
@@ -537,17 +515,17 @@ export class AssistantService {
       .sourcesByKey(cited)
       .filter((s) => !!s.text && cited.has(sourceKey(s)) && !this.store.isSuppressed(s));
   }
-  private serial<T>(fn: () => Promise<T>, lane: "queue" | "chatQueue" = "queue"): Promise<T> {
-    const work = this[lane]
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const work = this.queue
       .catch(() => undefined)
       .then(() => {
         if (this.closed) throw new Error("Assistant stopped");
         return fn();
       });
-    this[lane] = work;
+    this.queue = work;
     return work;
   }
-  private beginOperation(lane: "work" | "chat", callerSignal?: AbortSignal) {
+  private beginOperation(callerSignal?: AbortSignal) {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     callerSignal?.addEventListener("abort", cancel, { once: true });
@@ -557,14 +535,12 @@ export class AssistantService {
       this.revocation.signal,
       controller.signal,
     ]);
-    if (lane === "work") this.workSignal = signal;
-    else this.chatSignal = signal;
+    this.workSignal = signal;
     return {
       signal,
       finish: () => {
         callerSignal?.removeEventListener("abort", cancel);
-        if (lane === "work" && this.workSignal === signal) this.workSignal = this.lifetime.signal;
-        if (lane === "chat" && this.chatSignal === signal) this.chatSignal = this.lifetime.signal;
+        if (this.workSignal === signal) this.workSignal = this.lifetime.signal;
       },
     };
   }
@@ -574,20 +550,10 @@ export class AssistantService {
   }
   private pollSoon() {
     void this.serial(async () => {
-      const op = this.beginOperation("work");
+      const op = this.beginOperation();
       try {
         await this.poll(op.signal);
         op.signal.throwIfAborted();
-        if (this.enabled("chat", "owner")) await this.extractMemory();
-      } finally {
-        op.finish();
-      }
-    }).catch(() => undefined);
-  }
-  private extractMemorySoon() {
-    void this.serial(async () => {
-      const op = this.beginOperation("work");
-      try {
         if (this.enabled("chat", "owner")) await this.extractMemory();
       } finally {
         op.finish();
@@ -601,7 +567,7 @@ export class AssistantService {
       if (this.ticking) return;
       this.ticking = true;
       void this.serial(async () => {
-        const op = this.beginOperation("work");
+        const op = this.beginOperation();
         try {
           await this.poll(op.signal);
           op.signal.throwIfAborted();
@@ -634,7 +600,7 @@ export class AssistantService {
       adapter.disconnect?.();
       adapter.revoke?.();
     }
-    await Promise.all([this.queue.catch(() => undefined), this.chatQueue.catch(() => undefined)]);
+    await this.queue.catch(() => undefined);
   }
   /** Memory is best-effort for the day plan: one rejected extraction (rolled back, retried
    *  later) must not stop the brief, or a single bad claim blocks every refresh. */
@@ -1008,17 +974,16 @@ export class AssistantService {
       }
     }
   }
-  /** Forced poll of just these kinds on the work lane, so it never overlaps a background poll. */
-  private async syncSources(kinds: readonly string[], signal: AbortSignal): Promise<SyncOutcome[]> {
+  /** Forced poll of just these kinds, queued with all other work so it never overlaps a background poll. */
+  private async syncSources(kinds: readonly string[], signal: AbortSignal): Promise<void> {
     await this.serial(async () => {
-      const op = this.beginOperation("work", signal);
+      const op = this.beginOperation(signal);
       try {
         await this.poll(op.signal, true, new Set(kinds));
       } finally {
         op.finish();
       }
     });
-    return this.sourceOutcomes(kinds);
   }
   /** Each kind's accounts as they stand: the current selection only, and never silently missing. */
   private sourceOutcomes(kinds: readonly string[]): SourceStatus[] {
@@ -1138,199 +1103,110 @@ export class AssistantService {
       });
     }
     signal?.throwIfAborted();
-    const chatLane = action.type === "message" || action.type === "reconcile";
-    return this.serial(
-      async () => {
-        signal?.throwIfAborted();
-        const key = `receipt:${action.key}`;
-        const hash = digest(action);
-        const previous = this.store.serviceState(key, receiptSchema);
-        if (previous) {
-          if (previous.digest !== hash) throw new Error("Idempotency key conflict");
-          if (action.type !== "message" || previous.state === "done")
-            return { ...this.snapshot(), requestState: previous.state };
-          // Chat turns run one at a time, so "pending" here is a turn a restart cut off.
-          // Only the owner's newest message is retried in place; an older one needs a new key.
-          const newest = this.store
-            .messages(action.conversationId)
-            .filter((m) => m.role === "user")
-            .at(-1);
-          if (newest?.id !== `chat-${digest(action.key)}`)
-            return { ...this.snapshot(), requestState: "interrupted" };
-        }
-        const op = this.beginOperation(chatLane ? "chat" : "work", signal);
-        try {
+    return this.serial(async () => {
+      signal?.throwIfAborted();
+      const key = `receipt:${action.key}`;
+      const hash = digest(action);
+      const previous = this.store.serviceState(key, receiptSchema);
+      if (previous) {
+        if (previous.digest !== hash) throw new Error("Idempotency key conflict");
+        return { ...this.snapshot(), requestState: previous.state };
+      }
+      const op = this.beginOperation(signal);
+      try {
+        op.signal.throwIfAborted();
+        this.validate(action);
+        this.store.putServiceState(key, { digest: hash, state: "pending" });
+        if (action.type === "refresh") {
+          await this.poll(op.signal, true);
           op.signal.throwIfAborted();
-          this.validate(action);
-          if (action.type !== "message")
-            this.store.putServiceState(key, { digest: hash, state: "pending" });
-          if (action.type === "message") {
-            const at = this.now();
-            const messageId = `chat-${digest(action.key)}`;
-            if (!previous)
-              this.store.transaction(() => {
-                this.store.putServiceState(key, { digest: hash, state: "pending" });
-                this.store.appendMessage({
-                  version: 1,
-                  id: messageId,
-                  conversationId: action.conversationId,
-                  role: "user",
-                  text: action.text,
-                  createdAt: at,
-                });
-                this.store.ingest({
-                  sources: [
-                    {
-                      version: 1,
-                      sourceKind: "chat",
-                      accountId: "owner",
-                      externalId: messageId,
-                      revision: "1",
-                      threadId: action.conversationId,
-                      authorId: "owner",
-                      occurredAt: at,
-                      fetchedAt: at,
-                      uri: `juancode://assistant/chat/${messageId}`,
-                      text: action.text,
-                      ownerAuthored: true,
-                    },
-                  ],
-                  coverage: {
-                    version: 1,
-                    sourceKind: "chat",
-                    accountId: "owner",
-                    scope: action.conversationId,
-                    lastSuccessAt: at,
-                    coveredFrom: null,
-                    coveredTo: null,
-                    ...CHAT_COVERAGE,
-                  },
-                  cursor: "",
-                });
-              });
-            const first = await this.context.turn(
-              action.conversationId,
-              action.text,
-              false,
-              messageId,
-            );
-            // One sync per owner message: the follow-up turn's own sync request is ignored.
-            if (first.response.sync?.length) {
-              const syncResult = await this.syncSources(first.response.sync, op.signal);
-              op.signal.throwIfAborted();
-              await this.context.turn(
-                action.conversationId,
-                action.text,
-                false,
-                messageId,
-                syncResult,
-              );
-            }
-          } else if (action.type === "refresh") {
-            await this.poll(op.signal, true);
-            op.signal.throwIfAborted();
-            await this.extractMemory();
-            op.signal.throwIfAborted();
-            await this.plan.refresh({
-              occurrenceId: `refresh-${digest(action.key)}`,
-              assistantId: this.assistantId,
-              localDate: new Intl.DateTimeFormat("en-CA", {
-                timeZone: action.timezone,
-                year: "numeric",
-                month: "2-digit",
-                day: "2-digit",
-              }).format(new Date(this.now())),
-              timezone: action.timezone,
-              dueAt: this.now(),
-              late: false,
-              signal: op.signal,
+          await this.extractMemory();
+          op.signal.throwIfAborted();
+          await this.plan.refresh({
+            occurrenceId: `refresh-${digest(action.key)}`,
+            assistantId: this.assistantId,
+            localDate: new Intl.DateTimeFormat("en-CA", {
+              timeZone: action.timezone,
+              year: "numeric",
+              month: "2-digit",
+              day: "2-digit",
+            }).format(new Date(this.now())),
+            timezone: action.timezone,
+            dueAt: this.now(),
+            late: false,
+            signal: op.signal,
+          });
+        } else if (action.type === "importCall") {
+          for (const [key, selected] of this.adapters) {
+            if (selected.sourceKind !== "call") continue;
+            selected.revoke?.();
+            this.apply({
+              version: 1,
+              key: action.key,
+              type: "source",
+              sourceKind: "call",
+              accountId: selected.accountId,
+              enabled: false,
+              purge: false,
             });
-          } else if (action.type === "importCall") {
-            for (const [key, selected] of this.adapters) {
-              if (selected.sourceKind !== "call") continue;
-              selected.revoke?.();
-              this.apply({
-                version: 1,
-                key: action.key,
-                type: "source",
-                sourceKind: "call",
-                accountId: selected.accountId,
-                enabled: false,
-                purge: false,
-              });
-              this.adapters.delete(key);
-            }
-            const adapter = createAuthorizedCallSource({
-              selectedPath: action.selectedPath,
-              accountId: `owner-selected-call-${digest(action.documentId).slice(0, 32)}`,
-              documentId: action.documentId,
-              meetingId: action.documentId,
-              format: action.format,
-              readAndAnalyze: true,
-              synthetic: false,
-            });
-            const old = this.adapters.get(accountKey("call", adapter.accountId));
-            old?.revoke?.();
-            this.adapters.delete(accountKey("call", adapter.accountId));
-            this.scopes.splice(
-              0,
-              this.scopes.length,
-              ...this.scopes.filter(
-                (s) => !(s.sourceKind === "call" && s.accountId === adapter.accountId),
-              ),
-            );
-            this.register(adapter);
-            this.threadScopes[JSON.stringify(["call", adapter.accountId, action.documentId])] =
-              `owner-call:${action.documentId}`;
-            this.store.putServiceState(accountKey("call", adapter.accountId), {
-              enabled: true,
-              scope: adapter.scope,
-              nextPollAt: 0,
-            });
-            await this.poll(op.signal, true);
-            op.signal.throwIfAborted();
-            await this.memory.runPending(10);
-          } else {
-            const result = this.store.transaction(() => {
-              this.apply(action);
-              this.store.putServiceState(key, { digest: hash, state: "done" });
-              return { ...this.snapshot(), requestState: "done" };
-            });
-            // A (re-)enabled source reads now, not at the next 60s tick.
-            if (action.type === "source" && action.enabled && this.started) this.pollSoon();
-            return result;
+            this.adapters.delete(key);
           }
-          this.store.putServiceState(key, { digest: hash, state: "done" });
-          if (action.type === "message") this.extractMemorySoon();
-          return { ...this.snapshot(), requestState: "done" };
-        } catch (error) {
-          // The client only gets a generic 409; keep the cause where the owner can find it.
-          console.error(`assistant ${action.type} failed:`, error);
-          if (this.store.serviceState(key, receiptSchema))
-            this.store.putServiceState(key, { digest: hash, state: "interrupted" });
-          if (error instanceof ContextRefused && error.coverage?.section === "mandatory")
-            throw new MessageTooLong();
-          throw new Error("Assistant request failed; reload for persisted state and recovery");
-        } finally {
-          op.finish();
+          const adapter = createAuthorizedCallSource({
+            selectedPath: action.selectedPath,
+            accountId: `owner-selected-call-${digest(action.documentId).slice(0, 32)}`,
+            documentId: action.documentId,
+            meetingId: action.documentId,
+            format: action.format,
+            readAndAnalyze: true,
+            synthetic: false,
+          });
+          const old = this.adapters.get(accountKey("call", adapter.accountId));
+          old?.revoke?.();
+          this.adapters.delete(accountKey("call", adapter.accountId));
+          this.scopes.splice(
+            0,
+            this.scopes.length,
+            ...this.scopes.filter(
+              (s) => !(s.sourceKind === "call" && s.accountId === adapter.accountId),
+            ),
+          );
+          this.register(adapter);
+          this.threadScopes[JSON.stringify(["call", adapter.accountId, action.documentId])] =
+            `owner-call:${action.documentId}`;
+          this.store.putServiceState(accountKey("call", adapter.accountId), {
+            enabled: true,
+            scope: adapter.scope,
+            nextPollAt: 0,
+          });
+          await this.poll(op.signal, true);
+          op.signal.throwIfAborted();
+          await this.memory.runPending(10);
+        } else {
+          const result = this.store.transaction(() => {
+            this.apply(action);
+            this.store.putServiceState(key, { digest: hash, state: "done" });
+            return { ...this.snapshot(), requestState: "done" };
+          });
+          // A (re-)enabled source reads now, not at the next 60s tick.
+          if (action.type === "source" && action.enabled && this.started) this.pollSoon();
+          return result;
         }
-      },
-      chatLane ? "chatQueue" : "queue",
-    );
+        this.store.putServiceState(key, { digest: hash, state: "done" });
+        return { ...this.snapshot(), requestState: "done" };
+      } catch (error) {
+        // The client only gets a generic 409; keep the cause where the owner can find it.
+        console.error(`assistant ${action.type} failed:`, error);
+        if (this.store.serviceState(key, receiptSchema))
+          this.store.putServiceState(key, { digest: hash, state: "interrupted" });
+        throw new Error("Assistant request failed; reload for persisted state and recovery");
+      } finally {
+        op.finish();
+      }
+    });
   }
   private validate(action: AssistantMutation) {
-    if (
-      ["message", "refresh", "importCall"].includes(action.type) &&
-      !this.enabled("chat", "owner")
-    )
+    if (["refresh", "importCall"].includes(action.type) && !this.enabled("chat", "owner"))
       throw new Error("Analysis consent required");
-    if (
-      (action.type === "message" || action.type === "reconcile") &&
-      action.conversationId !== this.conversationId
-    )
-      throw new Error("Unknown conversation");
-    if (action.type === "message" && this.store.generationState(action.conversationId).actionKey)
-      throw new Error("Conversation requires reconciliation");
     if (
       (action.type === "correct" || action.type === "forget") &&
       this.store.getMemory(action.memoryId)?.assistantId !== this.assistantId
@@ -1435,9 +1311,6 @@ export class AssistantService {
         break;
       case "forget":
         this.memory.forget(action.memoryId);
-        break;
-      case "reconcile":
-        this.context.reconcileTurn(action.conversationId, action.turnId);
         break;
       case "schedule":
         this.scheduler.configure(action.schedule);

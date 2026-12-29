@@ -13,8 +13,6 @@ import {
   checkpointSchema,
   pendingQuestionSchema,
   type PendingQuestion,
-  generationStateSchema,
-  type GenerationState,
   coverageSchema,
   itemSchema,
   memorySchema,
@@ -135,9 +133,6 @@ export class AssistantStore {
       // Outside the version-0 block: v1 databases made before this table existed need it too.
       this.db.exec("CREATE TABLE IF NOT EXISTS cleared_items (id TEXT PRIMARY KEY);");
       this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_questions (
-        id TEXT PRIMARY KEY REFERENCES conversations(id), body TEXT NOT NULL
-      );`);
-      this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_generations (
         id TEXT PRIMARY KEY REFERENCES conversations(id), body TEXT NOT NULL
       );`);
       this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_service_state (
@@ -385,20 +380,6 @@ export class AssistantStore {
       conversationId,
     );
   }
-  /** Independent history remains visible, but pre-correction/forget turns are excluded from generation. */
-  contextMessages(conversationId: string): AssistantMessage[] {
-    return this.messages(conversationId).filter(
-      (message) =>
-        !this.db
-          .prepare("SELECT id FROM forgotten_keys WHERE id=?")
-          .get(this.messageSuppressionKey(message.id)),
-    );
-  }
-  private messageSuppressionKey(id: string): string {
-    return createHash("sha256")
-      .update(JSON.stringify(["message", id]))
-      .digest("hex");
-  }
   putSource(input: SourceRecord): SourceRecord {
     const source = sourceRecordSchema.parse(input);
     return this.transaction(() => {
@@ -636,14 +617,10 @@ export class AssistantStore {
           text: q.unscoped ? null : q.text,
         })),
       );
-      this.invalidateConversationHistory(conversation);
+      this.deleteCheckpoint(conversation);
     }
   }
-  private invalidateConversationHistory(conversationId: string): void {
-    for (const message of this.messages(conversationId))
-      this.db
-        .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
-        .run(this.messageSuppressionKey(message.id));
+  private deleteCheckpoint(conversationId: string): void {
     this.db.prepare("DELETE FROM checkpoints WHERE id=?").run(conversationId);
   }
   private invalidateDerived(assistantId: string): void {
@@ -1005,6 +982,8 @@ export class AssistantStore {
       assistantId,
     );
   }
+  // The deleted tool-free chat wrote checkpoints and pending questions. Stored ones stay, so
+  // corrections, forgets and disconnects must keep erasing the private text they hold.
   putCheckpoint(input: Checkpoint): void {
     const checkpoint = checkpointSchema.parse(input);
     const message = this.read(
@@ -1131,7 +1110,7 @@ export class AssistantStore {
       if (changed) {
         this.putPendingQuestions(id, questions);
         // Restoring access later must not restore an already-revoked paraphrase.
-        this.invalidateConversationHistory(id);
+        this.deleteCheckpoint(id);
       }
     }
   }
@@ -1152,32 +1131,6 @@ export class AssistantStore {
       ON CONFLICT(id) DO UPDATE SET body=excluded.body`,
       )
       .run(conversationId, JSON.stringify(body));
-  }
-  generationState(conversationId: string): GenerationState {
-    return (
-      this.read(
-        "SELECT body FROM assistant_generations WHERE id=?",
-        generationStateSchema,
-        conversationId,
-      ) ?? {
-        conversationId,
-        generationId: null,
-        turnId: null,
-        actionKey: null,
-        lastTurnAt: null,
-        contextTokens: 0,
-        actualTokens: null,
-        fingerprint: null,
-      }
-    );
-  }
-  putGenerationState(input: GenerationState): void {
-    const state = generationStateSchema.parse(input);
-    this.db
-      .prepare(
-        "INSERT INTO assistant_generations(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-      )
-      .run(state.conversationId, JSON.stringify(state));
   }
   actions(assistantId: string): ActionConfirmation[] {
     return this.list(

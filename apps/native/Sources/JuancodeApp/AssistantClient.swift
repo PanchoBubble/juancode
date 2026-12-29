@@ -200,7 +200,6 @@ enum AssistantAction: Equatable {
     case correct(memoryId: String, value: String)
     case forget(memoryId: String)
     case reviewDispatch(itemId: String)
-    case message(conversationId: String, text: String)
 }
 
 @MainActor protocol AssistantService {
@@ -252,14 +251,6 @@ extension AssistantService {
         switch action {
         case .refresh: return snapshot
         case .markRead, .notification, .source, .schedule, .quietHours, .importCall: throw AssistantFailure.invalidAction
-        case let .message(conversationId, text):
-            guard conversationId == snapshot.conversationId, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AssistantFailure.invalidAction
-            }
-            snapshot.messages.append(.init(id: UUID().uuidString, conversationId: conversationId,
-                role: "user", text: text, createdAt: Self.instant()))
-            snapshot.messages.append(.init(id: UUID().uuidString, conversationId: conversationId,
-                role: "assistant", text: "Fixture: your message is saved locally. Live assistant generation is not connected.", createdAt: Self.instant()))
         case let .correct(id, value):
             guard let index = snapshot.memories?.firstIndex(where: { $0.id == id && $0.state != "forgotten" }),
                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AssistantFailure.invalidAction }
@@ -343,12 +334,7 @@ extension AssistantService {
 
 enum AssistantFailure: LocalizedError {
     case invalidAction
-    /// The sidecar refused with a reason meant for the owner (HTTP 413: message too long).
-    case refused(String)
-    var errorDescription: String? {
-        if case let .refused(reason) = self { return reason }
-        return "That didn't work. Try again."
-    }
+    var errorDescription: String? { "That didn't work. Try again." }
 }
 
 
@@ -403,7 +389,6 @@ enum AssistantFailure: LocalizedError {
             payload["ids"] = ids
         case let .notification(id, action, until):
             payload.merge(["type": "notification", "notificationId": id, "action": action]) { _, new in new }; payload["until"] = until
-        case let .message(id, text): payload.merge(["type": "message", "conversationId": id, "text": text]) { _, new in new }
         case let .refresh(zone): payload.merge(["type": "refresh", "timezone": zone]) { _, new in new }
         case let .correct(id, value): payload.merge(["type": "correct", "memoryId": id, "value": value]) { _, new in new }
         case let .forget(id): payload.merge(["type": "forget", "memoryId": id]) { _, new in new }
@@ -433,18 +418,11 @@ enum AssistantFailure: LocalizedError {
         let canonical = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         let fingerprint = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
         let receipt = "assistant.request.v1.\(fingerprint)"
-        let stored = defaults.string(forKey: receipt)
-        let key = stored ?? UUID().uuidString
+        let key = defaults.string(forKey: receipt) ?? UUID().uuidString
         defaults.set(key, forKey: receipt)
         payload["key"] = key
         let result: AssistantSnapshot = try await Self.decode(try await requestData(path: "mutate", body: JSONSerialization.data(withJSONObject: payload)))
-        if result.requestState == "done" {
-            defaults.removeObject(forKey: receipt)
-        } else if result.requestState == "interrupted" {
-            defaults.removeObject(forKey: receipt)
-            // The key belongs to an older failed message with the same text: send this one as new.
-            if stored != nil, case .message = action { return try await perform(action) }
-        }
+        if ["done", "interrupted"].contains(result.requestState) { defaults.removeObject(forKey: receipt) }
         return result
     }
     func resolveApproval(id: String, decision: String) async throws {
@@ -508,10 +486,6 @@ enum AssistantFailure: LocalizedError {
         var request = try ownerRequest(path: path, body: body, query: query)
         request.timeoutInterval = 180
         let (data, response) = try await send(request)
-        if response.statusCode == 413,
-           let body = try? JSONDecoder().decode([String: String].self, from: data), let reason = body["error"] {
-            throw AssistantFailure.refused(reason)
-        }
         guard response.statusCode == 200 else { throw AssistantFailure.invalidAction }
         return data
     }

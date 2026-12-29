@@ -3,12 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AssistantStore } from "./assistant-store.ts";
-import {
-  AssistantService,
-  MessageTooLong,
-  type AssistantAdapter,
-  type OwnerNotify,
-} from "./assistant-service.ts";
+import { AssistantService, type AssistantAdapter, type OwnerNotify } from "./assistant-service.ts";
 import { createFixtureSourceAdapter } from "./assistant-sources.ts";
 import type { SourceRecord } from "./assistant-types.ts";
 import { z } from "zod";
@@ -82,18 +77,6 @@ function generator(store: AssistantStore): typeof generateAssistant {
         ],
       });
     }
-    if (request.task.startsWith("Return JSON"))
-      return schema.parse({
-        version: 1,
-        reply: "Saved preference for risk review.",
-        checkpoint: {
-          intent: "Risk review",
-          decisions: [],
-          openQuestions: [],
-          memoryIds: [],
-          evidenceIds: [],
-        },
-      });
     const memory = store.memories("owner").find((m) => m.state === "active");
     return schema.parse({
       version: 1,
@@ -131,13 +114,26 @@ const enable = (s: AssistantService, key = "consent") =>
     enabled: true,
     disclosure: "analysis-v1",
   });
-const chat = (key = "message") => ({
-  version: 1,
-  key,
-  type: "message",
-  conversationId: "owner-assistant-chat",
-  text,
-});
+/** What the deleted chat left in existing stores: an owner message, its source record, a reply. */
+const seedChat = ({ store, conversationId }: AssistantService) => {
+  const message = { version: 1 as const, conversationId, createdAt: time };
+  store.appendMessage({ ...message, id: "chat-1", role: "user", text });
+  store.appendMessage({
+    ...message,
+    id: "chat-2",
+    role: "assistant",
+    text: "Saved preference for risk review.",
+  });
+  store.putSource({
+    ...source,
+    sourceKind: "chat",
+    accountId: "owner",
+    externalId: "chat-1",
+    threadId: conversationId,
+    authorId: "owner",
+    uri: "juancode://assistant/chat/chat-1",
+  });
+};
 const refresh = (key = "refresh") => ({
   version: 1,
   key,
@@ -146,12 +142,7 @@ const refresh = (key = "refresh") => ({
 });
 
 describe("owner-local assistant composition", () => {
-  it("refuses a user turn that cannot fit the context budget with a reason the app shows", async () => {
-    const s = setup();
-    await enable(s);
-    await expect(s.mutate({ ...chat(), text: "€".repeat(1600) })).rejects.toThrow(MessageTooLong);
-  });
-  it("persists owner chat before generation, deduplicates retries, extracts memory, plans and survives restart", async () => {
+  it("extracts memory from stored chat, plans and survives restart with the old messages", async () => {
     const path = join(directory(), "synthetic.sqlite");
     const store = storeAt(path);
     const generate = vi.fn(generator(store));
@@ -177,15 +168,13 @@ describe("owner-local assistant composition", () => {
         ...Array(5).fill("unavailable"), // gmail, slack, call, github, beads
       ].sort(),
     );
-    await expect(s.mutate(chat())).rejects.toThrow();
-    expect(store.messages(s.conversationId)).toHaveLength(0);
+    await expect(s.mutate(refresh("no-consent"))).rejects.toThrow();
     await enable(s);
     expect(s.snapshot().coverage.find((c) => c.sourceKind === "chat")?.status).toBe("ok");
-    const reply = await s.mutate(chat());
-    expect(reply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
-    await vi.waitFor(() => expect(s.memories().memories[0]?.value).toBe(text));
-    await s.mutate(chat());
-    expect(generate).toHaveBeenCalledTimes(2);
+    seedChat(s);
+    await s.memory.runPending();
+    expect(s.memories().memories[0]?.value).toBe(text);
+    expect(generate).toHaveBeenCalledTimes(1);
     await s.mutate({
       version: 1,
       key: "fixture-slack",
@@ -216,7 +205,6 @@ describe("owner-local assistant composition", () => {
       "fixture",
     );
     expect(reopened.snapshot().messages).toHaveLength(3);
-    expect((await reopened.mutate(chat())).messages).toHaveLength(3);
     expect(reopened.snapshot().brief?.id).toBe(plan.brief?.id);
     expect(reopened.memories().memories[0]?.value).toBe(text);
   });
@@ -271,7 +259,7 @@ describe("owner-local assistant composition", () => {
       },
     });
     await enable(s);
-    await s.mutate(chat());
+    seedChat(s);
     await s.mutate(refresh());
     const card = s.snapshot().items.find((i) => i.kind === "suggestion" && i.state === "proposed")!;
     hold = true;
@@ -297,7 +285,7 @@ describe("owner-local assistant composition", () => {
   it("'→ Task' moves a card out of the inbox, keeps its state, and survives a refresh", async () => {
     const s = setup();
     await enable(s);
-    await s.mutate(chat());
+    seedChat(s);
     await s.mutate(refresh());
     const card = s.snapshot().items.find((i) => i.kind === "suggestion" && i.state === "proposed")!;
     expect(card.triagedAt).toBeUndefined();
@@ -318,7 +306,7 @@ describe("owner-local assistant composition", () => {
   it("round trips correction, forget, snooze/done/dismiss, schedule and idempotency conflict without resurrection", async () => {
     const s = setup();
     await enable(s);
-    await s.mutate(chat());
+    seedChat(s);
     await s.mutate(refresh());
     const memory = s.memories().memories[0]!;
     await s.mutate({
@@ -388,10 +376,6 @@ describe("owner-local assistant composition", () => {
     expect(s.snapshot().items.filter((i) => i.state === "proposed")).toEqual([]);
     expect(s.snapshot().sources).toEqual([]);
     expect(s.memories().sources).toEqual([]);
-    // Only the brief written after the forget is still context.
-    expect(s.store.contextMessages(s.conversationId).map((m) => m.id)).toEqual([
-      expect.stringMatching(/^brief:refresh-/),
-    ]);
     expect(s.snapshot().messages.filter((m) => !m.id.startsWith("brief:"))).toHaveLength(2);
   });
 
@@ -474,7 +458,7 @@ describe("owner-local assistant composition", () => {
     expect(s.store.sources().every((r) => r.text === "")).toBe(true);
   });
 
-  it("interrupts generation on consent withdrawal, keeps one recoverable message and fences late results", async () => {
+  it("interrupts generation on consent withdrawal, keeps stored messages and fences late results", async () => {
     let entered!: () => void;
     const ready = new Promise<void>((r) => {
       entered = r;
@@ -494,11 +478,11 @@ describe("owner-local assistant composition", () => {
       },
     });
     await enable(s);
-    const turn = s.mutate(chat());
+    seedChat(s);
+    const turn = s.mutate(refresh());
     const refused = expect(turn).rejects.toThrow();
     await ready;
-    expect(s.snapshot().messages).toHaveLength(1);
-    const queued = s.mutate({ ...chat("queued"), text: "Must not be analyzed after withdrawal" });
+    const queued = s.mutate(refresh("queued"));
     const queuedRefused = expect(queued).rejects.toThrow();
     const disconnect = s.mutate({
       version: 1,
@@ -513,10 +497,8 @@ describe("owner-local assistant composition", () => {
     await refused;
     await queuedRefused;
     await disconnect;
-    expect(s.snapshot().messages).toHaveLength(1);
-    expect(s.snapshot().recovery).toBeNull();
-    await expect(s.mutate(chat())).rejects.toThrow();
-    expect(s.snapshot().messages).toHaveLength(1);
+    await expect(s.mutate(refresh("withdrawn"))).rejects.toThrow();
+    expect(s.snapshot().messages).toHaveLength(2);
     expect(s.memories().memories).toEqual([]);
   });
 
@@ -843,8 +825,7 @@ describe("owner-local assistant composition", () => {
     const s = setup(store, {
       generate: async (input, schema, options) => {
         const task = (input as { task: string }).task;
-        if (task.startsWith("Extract") || task.startsWith("Return JSON"))
-          return normal(input, schema, options);
+        if (task.startsWith("Extract")) return normal(input, schema, options);
         entered();
         return new Promise<never>((_resolve, reject) => {
           options!.signal!.addEventListener(
@@ -859,7 +840,7 @@ describe("owner-local assistant composition", () => {
       },
     });
     await enable(s);
-    await s.mutate(chat());
+    seedChat(s);
     await s.mutate({
       version: 1,
       key: "daily",
@@ -952,7 +933,7 @@ describe("owner-local assistant composition", () => {
       // The live planner took 33 s on the owner's data.
       generate: async (input, schema, options) => {
         const task = (input as { task: string }).task;
-        if (!task.startsWith("Extract") && !task.startsWith("Return JSON")) await wait(33_000);
+        if (!task.startsWith("Extract")) await wait(33_000);
         return normal(input, schema, options);
       },
     });
@@ -993,8 +974,9 @@ describe("owner-local assistant composition", () => {
     });
     await enable(s);
     for (let i = 0; i < 40; i++) s.store.putSource({ ...source, externalId: `denied-${i}` });
-    await s.mutate(chat());
-    await vi.waitFor(() => expect(s.memories().memories).toHaveLength(1));
+    seedChat(s);
+    expect(await s.memory.runPending(1)).toBe(1);
+    expect(s.memories().memories).toHaveLength(1);
     expect(s.memories().memories[0]?.sourceRefs[0]?.sourceKind).toBe("chat");
     await s.mutate({
       version: 1,
@@ -1762,335 +1744,28 @@ it("continues to later sources after an earlier source exhausts its poll deadlin
   }
 });
 
-it("can retry a saved preflight failure without duplicating its message", async () => {
+it("an aborted refresh leaves no receipt and the next one still runs", async () => {
   const s = setup();
   await enable(s);
-  for (let i = 0; i < 80; i++)
-    s.store.putItem({
-      version: 1,
-      id: "work-" + i,
-      assistantId: "owner",
-      state: "accepted",
-      kind: "reminder",
-      whyNow: "test",
-      sourceRefs: [],
-      dueAt: null,
-    });
-  await expect(s.mutate(chat())).rejects.toThrow();
-  expect(s.snapshot().recovery).toBeNull();
-  for (const item of s.store.items("owner")) s.store.putItem({ ...item, state: "completed" });
-  expect((await s.mutate(chat())).requestState).toBe("done");
-  await s.mutate(chat());
-  expect(s.snapshot().messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  await expect(s.mutate(refresh("aborted"), AbortSignal.abort())).rejects.toThrow();
+  expect(s.store.serviceState("receipt:aborted", z.unknown())).toBeUndefined();
+  expect((await s.mutate(refresh("next"))).requestState).toBe("done");
 });
 
-it("answers the next message after a failed turn, and retries only the newest message in place", async () => {
-  const store = storeAt();
-  const base = generator(store);
-  let broken = true;
-  const s = setup(store, {
-    generate: async (request, schema, options) => {
-      if ((request as { task: string }).task.startsWith("Return JSON") && broken)
-        throw new Error("synthetic failure");
-      return base(request, schema, options);
-    },
-  });
-  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-  try {
-    await enable(s);
-    await expect(s.mutate(chat("first"))).rejects.toThrow();
-    expect(s.snapshot().recovery).toBeNull();
-    await expect(s.mutate({ ...chat("second"), text: "Second" })).rejects.toThrow();
-    broken = false;
-    // A restart mid-turn leaves the receipt pending; retrying it still answers, once.
-    const receipt = z.object({ digest: z.string(), state: z.string() });
-    store.putServiceState("receipt:second", {
-      ...store.serviceState("receipt:second", receipt)!,
-      state: "pending",
-    });
-    expect((await s.mutate({ ...chat("second"), text: "Second" })).requestState).toBe("done");
-    expect((await s.mutate({ ...chat("second"), text: "Second" })).requestState).toBe("done");
-    expect((await s.mutate(chat("first"))).requestState).toBe("interrupted");
-    expect(s.snapshot().messages.map((m) => [m.role, m.role === "user" ? m.text : ""])).toEqual([
-      ["user", text],
-      ["user", "Second"],
-      ["assistant", ""],
-    ]);
-  } finally {
-    errorSpy.mockRestore();
-  }
-});
-
-it("rejects already-aborted and queued-aborted chat messages without mutating DB or wedging turnId", async () => {
-  const store = storeAt();
-  let enteredFirstChat!: () => void;
-  const firstChatEntered = new Promise<void>((r) => {
-    enteredFirstChat = r;
-  });
-  let releaseFirstChat!: () => void;
-  const firstChatGate = new Promise<void>((r) => {
-    releaseFirstChat = r;
-  });
-  let blockNextChat = false;
-  const base = generator(store);
-  const generate = vi.fn(
-    async (request: unknown, schema: z.ZodTypeAny, options?: { signal?: AbortSignal }) => {
-      const task = (request as { task: string }).task;
-      if (task.startsWith("Return JSON") && blockNextChat) {
-        blockNextChat = false;
-        enteredFirstChat();
-        await firstChatGate;
-      }
-      return base(request, schema, options);
-    },
-  );
-  const s = setup(store, {
-    generate: async (request, schema, options) =>
-      schema.parse(await generate(request, schema, options)),
-  });
+it("refuses the deleted chat mutations and still shows the messages it stored", async () => {
+  const s = setup();
   await enable(s);
-
-  await expect(s.mutate(chat("already-aborted"), AbortSignal.abort())).rejects.toThrow();
-  expect(store.messages(s.conversationId)).toEqual([]);
-  expect(store.serviceState("receipt:already-aborted", z.unknown())).toBeUndefined();
-  expect(store.generationState(s.conversationId).turnId).toBeNull();
-  expect(generate).not.toHaveBeenCalled();
-
-  blockNextChat = true;
-  const slowChat = s.mutate(chat("blocking-chat"));
-  await firstChatEntered;
-  const controller = new AbortController();
-  const queued = s.mutate(chat("queued-aborted"), controller.signal);
-  const queuedRejection = expect(queued).rejects.toThrow();
-  controller.abort();
-  releaseFirstChat();
-  await slowChat;
-  await queuedRejection;
-
-  expect(store.messages(s.conversationId).filter((m) => m.role === "user")).toHaveLength(1);
-  expect(store.serviceState("receipt:queued-aborted", z.unknown())).toBeUndefined();
-  expect(store.generationState(s.conversationId).turnId).toBeNull();
-
-  const reply = await s.mutate(chat("after-abort"));
-  expect(reply.requestState).toBe("done");
-  expect(reply.messages.filter((m) => m.role === "user")).toHaveLength(2);
+  seedChat(s);
+  const before = s.snapshot().messages;
+  const base = { version: 1, key: "old-app", conversationId: s.conversationId };
+  await expect(s.mutate({ ...base, type: "message", text })).rejects.toThrow(z.ZodError);
+  await expect(s.mutate({ ...base, type: "reconcile", turnId: "t" })).rejects.toThrow(z.ZodError);
+  expect(s.snapshot().messages).toEqual(before);
+  expect(before.map((m) => m.text)).toEqual([text, "Saved preference for risk review."]);
 });
 
-it("takes over a turn a restart cut off, but refuses chat while an action is fenced", async () => {
+it("aborts the in-flight background tick immediately on owner revocation/correction", async () => {
   const store = storeAt();
-  const s = setup(store);
-  await enable(s);
-  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-  try {
-    store.putGenerationState({
-      ...store.generationState(s.conversationId),
-      turnId: "stuck-turn",
-    });
-    expect((await s.mutate(chat("fenced-turn"))).requestState).toBe("done");
-    expect(store.messages(s.conversationId)).toHaveLength(2);
-    expect(store.generationState(s.conversationId).turnId).toBeNull();
-
-    store.putGenerationState({
-      ...store.generationState(s.conversationId),
-      turnId: null,
-      actionKey: "pending-action",
-    });
-    await expect(s.mutate(chat("fenced-action"))).rejects.toThrow();
-    expect(store.messages(s.conversationId)).toHaveLength(2);
-    expect(store.serviceState("receipt:fenced-action", z.unknown())).toBeUndefined();
-    expect(store.generationState(s.conversationId).actionKey).toBe("pending-action");
-  } finally {
-    errorSpy.mockRestore();
-  }
-});
-
-it("returns done immediately for chat replies even when memory extraction fails or is slow", async () => {
-  const receiptState = z.object({ state: z.string() });
-
-  const failingStore = storeAt();
-  const failingBase = generator(failingStore);
-  let extractFailures = 0;
-  const failingService = setup(failingStore, {
-    generate: async (request, schema, options) => {
-      if ((request as { task: string }).task.startsWith("Extract")) {
-        extractFailures++;
-        throw new Error("invalid output: not JSON");
-      }
-      return failingBase(request, schema, options);
-    },
-  });
-  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-  try {
-    await enable(failingService);
-    const failingReply = await failingService.mutate(chat("failing-extract"));
-    expect(failingReply.requestState).toBe("done");
-    expect(failingReply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
-    await vi.waitFor(() => expect(extractFailures).toBe(1));
-    expect(failingStore.serviceState("receipt:failing-extract", receiptState)?.state).toBe("done");
-    expect(failingStore.generationState(failingService.conversationId).turnId).toBeNull();
-  } finally {
-    errorSpy.mockRestore();
-  }
-
-  const slowStore = storeAt();
-  const slowBase = generator(slowStore);
-  let releaseExtract!: () => void;
-  let extractResolved = false;
-  const extractGate = new Promise<void>((r) => {
-    releaseExtract = r;
-  });
-  const slowService = setup(slowStore, {
-    generate: async (request, schema, options) => {
-      if ((request as { task: string }).task.startsWith("Extract")) {
-        await new Promise<void>((resolve, reject) => {
-          const onAbort = () => reject(options?.signal?.reason ?? new Error("Aborted"));
-          if (options?.signal?.aborted) return onAbort();
-          options?.signal?.addEventListener("abort", onAbort, { once: true });
-          void extractGate.then(() => {
-            options?.signal?.removeEventListener("abort", onAbort);
-            resolve();
-          });
-        });
-        extractResolved = true;
-      }
-      return slowBase(request, schema, options);
-    },
-  });
-  await enable(slowService);
-  const slowReply = await slowService.mutate(chat("slow-extract"));
-  expect(extractResolved).toBe(false);
-  expect(slowReply.requestState).toBe("done");
-  expect(slowReply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
-  expect(slowStore.serviceState("receipt:slow-extract", receiptState)?.state).toBe("done");
-  releaseExtract();
-  await vi.waitFor(() => expect(slowService.memories().memories[0]?.value).toBe(text));
-});
-
-it("completes chat messages while a slow background tick poll and memory extraction are in flight without clobbering signals", async () => {
-  const store = storeAt();
-  const base = generator(store);
-  const fixture = createFixtureSourceAdapter({ version: 1, coverage, records: [source] });
-  const waitGate = (gate: Promise<void>, signal?: AbortSignal) =>
-    new Promise<void>((resolve, reject) => {
-      const onAbort = () => reject(signal?.reason ?? new Error("Aborted"));
-      if (signal?.aborted) return onAbort();
-      signal?.addEventListener("abort", onAbort, { once: true });
-      void gate.then(() => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      });
-    });
-
-  let pollEntered!: () => void;
-  const pollStarted = new Promise<void>((r) => {
-    pollEntered = r;
-  });
-  let releasePoll!: () => void;
-  const pollGate = new Promise<void>((r) => {
-    releasePoll = r;
-  });
-  let pollSignal: AbortSignal | undefined;
-
-  let extractEntered!: () => void;
-  const extractStarted = new Promise<void>((r) => {
-    extractEntered = r;
-  });
-  let releaseExtract!: () => void;
-  const extractGate = new Promise<void>((r) => {
-    releaseExtract = r;
-  });
-  let extractSignal: AbortSignal | undefined;
-  let holdFirstExtract = true;
-
-  let holdCancelledChat = false;
-  let cancelledChatEntered!: () => void;
-  const cancelledChatStarted = new Promise<void>((r) => {
-    cancelledChatEntered = r;
-  });
-
-  const s = setup(store, {
-    sources: () => [
-      {
-        ...fixture,
-        readPage: async (request) => {
-          pollSignal = request?.signal;
-          pollEntered();
-          await waitGate(pollGate, request?.signal);
-          return fixture.readPage(request);
-        },
-      },
-    ],
-    identities: { '["slack","synthetic","owner"]': "owner:owner" },
-    threadScopes: { '["slack","synthetic","t1"]': "owner-assistant" },
-    generate: async (request, schema, options) => {
-      const task = (request as { task: string }).task;
-      if (task.startsWith("Extract") && holdFirstExtract) {
-        holdFirstExtract = false;
-        extractSignal = options?.signal;
-        extractEntered();
-        await waitGate(extractGate, options?.signal);
-      } else if (task.startsWith("Return JSON") && holdCancelledChat) {
-        holdCancelledChat = false;
-        cancelledChatEntered();
-        await waitGate(new Promise<void>(() => {}), options?.signal);
-      }
-      return base(request, schema, options);
-    },
-  });
-
-  await enable(s);
-  await s.mutate({
-    version: 1,
-    key: "slack-consent",
-    type: "source",
-    sourceKind: "slack",
-    accountId: "synthetic",
-    enabled: true,
-    disclosure: "analysis-v1",
-  });
-
-  s.start();
-  await pollStarted;
-
-  const duringPoll = await s.mutate(chat("during-poll"));
-  expect(duringPoll.requestState).toBe("done");
-  expect(duringPoll.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
-  expect(pollSignal?.aborted).toBe(false);
-
-  // Caller aborting an interactive chat turn must not abort the in-flight background poll,
-  // and the next message must complete on the chat queue while poll is still blocked.
-  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-  try {
-    holdCancelledChat = true;
-    const caller = new AbortController();
-    const abortedTurn = s.mutate(chat("caller-cancelled"), caller.signal);
-    const abortedExpectation = expect(abortedTurn).rejects.toThrow();
-    await cancelledChatStarted;
-    caller.abort();
-    await abortedExpectation;
-    expect(pollSignal?.aborted).toBe(false);
-    expect(s.snapshot().recovery).toBeNull();
-    expect((await s.mutate(chat("after-cancel"))).requestState).toBe("done");
-    expect(pollSignal?.aborted).toBe(false);
-  } finally {
-    errorSpy.mockRestore();
-  }
-
-  releasePoll();
-  await extractStarted;
-
-  const duringExtract = await s.mutate(chat("during-extract"));
-  expect(duringExtract.requestState).toBe("done");
-  expect(extractSignal?.aborted).toBe(false);
-
-  releaseExtract();
-  await vi.waitFor(() => expect(s.memories().memories[0]?.value).toBe(text));
-  await s.stop();
-});
-
-it("aborts both in-flight background tick and in-flight chat message immediately on owner revocation/correction", async () => {
-  const store = storeAt();
-  const base = generator(store);
   const fixture = createFixtureSourceAdapter({ version: 1, coverage, records: [source] });
   const waitAbort = (signal?: AbortSignal) =>
     new Promise<never>((_resolve, reject) => {
@@ -2105,13 +1780,6 @@ it("aborts both in-flight background tick and in-flight chat message immediately
   });
   let pollSignal: AbortSignal | undefined;
   let holdPoll = false;
-
-  let chatEntered!: () => void;
-  const chatStarted = new Promise<void>((r) => {
-    chatEntered = r;
-  });
-  let chatSignal: AbortSignal | undefined;
-  let holdChat = false;
 
   const s = setup(store, {
     sources: () => [
@@ -2130,21 +1798,11 @@ it("aborts both in-flight background tick and in-flight chat message immediately
     ],
     identities: { '["slack","synthetic","owner"]': "owner:owner" },
     threadScopes: { '["slack","synthetic","t1"]': "owner-assistant" },
-    generate: async (request, schema, options) => {
-      const task = (request as { task: string }).task;
-      if (task.startsWith("Return JSON") && holdChat) {
-        holdChat = false;
-        chatSignal = options?.signal;
-        chatEntered();
-        await waitAbort(options?.signal);
-      }
-      return base(request, schema, options);
-    },
   });
 
   await enable(s);
-  await s.mutate(chat("seed"));
-  await vi.waitFor(() => expect(s.memories().memories).toHaveLength(1));
+  seedChat(s);
+  await s.memory.runPending();
   const memoryId = s.memories().memories[0]!.id;
 
   await s.mutate({
@@ -2163,13 +1821,7 @@ it("aborts both in-flight background tick and in-flight chat message immediately
     s.start();
     await pollStarted;
 
-    holdChat = true;
-    const inFlightChat = s.mutate(chat("revoked-turn"));
-    const chatRejected = expect(inFlightChat).rejects.toThrow();
-    await chatStarted;
-
     expect(pollSignal?.aborted).toBe(false);
-    expect(chatSignal?.aborted).toBe(false);
 
     await s.mutate({
       version: 1,
@@ -2180,118 +1832,10 @@ it("aborts both in-flight background tick and in-flight chat message immediately
     });
 
     expect(pollSignal?.aborted).toBe(true);
-    expect(chatSignal?.aborted).toBe(true);
-    await chatRejected;
-
-    expect(s.snapshot().recovery).toBeNull();
-    const after = await s.mutate(chat("after-correct"));
+    const after = await s.mutate(refresh("after-correct"));
     expect(after.requestState).toBe("done");
     await s.stop();
   } finally {
     errorSpy.mockRestore();
   }
-});
-
-it("chat sync request force-reads just the asked enabled sources, then answers again from the fresh record (juancode-g5ej.3)", async () => {
-  const store = storeAt();
-  const calendarCoverage = { ...coverage, sourceKind: "calendar" as const };
-  const event = {
-    ...source,
-    sourceKind: "calendar" as const,
-    ownerAuthored: false,
-    externalId: "standup",
-    threadId: "standup",
-    text: "Standup moved to 16:00",
-  };
-  let reads = 0;
-  const readCalendar = vi.fn<AssistantAdapter["readPage"]>(async () => ({
-    version: 1,
-    // The first (refresh) read finds nothing; the chat-requested sync brings the moved meeting.
-    records: reads++ ? [event] : [],
-    nextCursor: null,
-    coverage: calendarCoverage,
-  }));
-  const readSlack = vi.fn<AssistantAdapter["readPage"]>();
-  const tasks: string[] = [];
-  const base = generator(store);
-  const s = setup(store, {
-    sources: () => [
-      {
-        sourceKind: "calendar",
-        accountId: "synthetic",
-        scope: coverage.scope,
-        readPage: readCalendar,
-      },
-      { sourceKind: "slack", accountId: "synthetic", scope: coverage.scope, readPage: readSlack },
-    ],
-    generate: async (input, schema, options) => {
-      const { task } = input as { task: string };
-      if (!task.startsWith("Return JSON")) return base(input, schema, options);
-      tasks.push(task);
-      const seed = JSON.parse(task.slice(task.indexOf("\n{"))) as {
-        syncResult?: { sourceKind: string; status: string }[];
-        evidence: { excerpt: string }[];
-      };
-      const checkpoint = {
-        intent: "",
-        decisions: [],
-        openQuestions: [],
-        memoryIds: [],
-        evidenceIds: [],
-      };
-      return schema.parse(
-        seed.syncResult
-          ? {
-              version: 1,
-              reply: [
-                ...seed.evidence.map((e) => e.excerpt).filter((e) => e.includes("Standup")),
-                ...seed.syncResult.map((r) => `${r.sourceKind} ${r.status}`),
-              ].join("; "),
-              checkpoint,
-              // Ignored: one sync per owner message.
-              sync: ["calendar"],
-            }
-          : {
-              version: 1,
-              reply: "Syncing calendar and Slack.",
-              checkpoint,
-              sync: ["calendar", "slack"],
-            },
-      );
-    },
-  });
-  await enable(s);
-  await s.mutate({
-    version: 1,
-    key: "enable-calendar",
-    type: "source",
-    sourceKind: "calendar",
-    accountId: "synthetic",
-    enabled: true,
-    disclosure: "analysis-v1",
-  });
-  await s.mutate(refresh());
-  expect(readCalendar).toHaveBeenCalledOnce();
-  expect(
-    store.serviceState(
-      `source:${JSON.stringify(["calendar", "synthetic"])}`,
-      z.object({ nextPollAt: z.number() }),
-    )?.nextPollAt,
-  ).toBeGreaterThan(Date.parse(time));
-
-  await s.mutate({ ...chat("sync"), text: "Can you refresh my calendar and Slack?" });
-
-  // nextPollAt is in the future, yet the requested sync read the calendar; Slack stays unread.
-  expect(readCalendar).toHaveBeenCalledTimes(2);
-  expect(readSlack).not.toHaveBeenCalled();
-  expect(tasks).toHaveLength(2);
-  expect(tasks[0]).toContain('"sources":[');
-  const replies = store
-    .messages("owner-assistant-chat")
-    .filter((m) => m.role === "assistant")
-    .map((m) => m.text);
-  expect(replies.slice(-2)).toEqual([
-    "Syncing calendar and Slack.",
-    "Standup moved to 16:00; calendar fixture; slack disabled",
-  ]);
 });

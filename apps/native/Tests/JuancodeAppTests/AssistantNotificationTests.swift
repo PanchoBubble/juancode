@@ -79,7 +79,6 @@ import UserNotifications
         let sink = Sink(), service = Service()
         service.fail = true
         let model = AssistantModel(service: service)
-        model.draft = "Owner typing"
         await model.reconcileNotifications(using: sink.notifier(defaults)) { Issue.record("Delivery stole focus") }
         let request = try #require(sink.requests.first)
         #expect(request.identifier == "juancode.assistant.synthetic-receipt")
@@ -94,7 +93,6 @@ import UserNotifications
         await restored.reconcileNotifications(using: sink.notifier(defaults)) { Issue.record("Retry stole focus") }
         #expect(sink.requests.count == 1)
         #expect(service.value.notifications?.first?.state == "submitted")
-        #expect(model.draft == "Owner typing")
     }
 
     @Test func deniedAndSuppressedDeliveryKeepInboxAndErrorsRetry() async throws {

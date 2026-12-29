@@ -3,7 +3,7 @@ import Observation
 import JuancodeCore
 
 @MainActor @Observable final class AssistantModel {
-    private(set) var snapshot: AssistantSnapshot? { didSet { snapshotTag = nil; settleUnsent() } }
+    private(set) var snapshot: AssistantSnapshot? { didSet { snapshotTag = nil } }
     /// The sidecar's ETag for `snapshot`, kept only while `snapshot` is exactly what that load
     /// returned; any other write clears it, so the next poll fetches in full.
     @ObservationIgnored private var snapshotTag: String?
@@ -15,7 +15,6 @@ import JuancodeCore
     @ObservationIgnored private var pollOwnedError = false
     /// True only inside `refresh()`: `busy` also flips on every background reload and would flicker a spinner.
     private(set) var refreshing = false
-    var draft = ""
     /// nil until Settings > Assistant has loaded them.
     private(set) var memoryList: AssistantMemories?
     private(set) var memoriesError: String?
@@ -24,12 +23,7 @@ import JuancodeCore
     var briefSection = BriefSection.chat
     /// The sidecar did not answer the last read. Without it the Assistant has no tools to act with.
     private(set) var sidecarDown = false
-    private(set) var failedMessage: String?
-    private(set) var sendingText: String?
     private(set) var inboxUpdating = false
-    private(set) var sendError: String?
-    /// The text of a send that failed, and the messages that were already in the chat before it.
-    @ObservationIgnored private var unsent: (text: String, known: Set<String>)?
     var openedItemId: String?
     var reviewingItemId: String?
     @ObservationIgnored private var service: any AssistantService
@@ -332,10 +326,7 @@ import JuancodeCore
     }
     var fixtureMode = false
     func selectFixture(_ fixture: Bool) async {
-        guard !busy, sendingText == nil, !inboxUpdating else { return }
-        sendError = nil
-        failedMessage = nil
-        unsent = nil
+        guard !busy, !inboxUpdating else { return }
         selectProject(nil)
         projects = []
         projectsError = nil
@@ -343,7 +334,7 @@ import JuancodeCore
         projectsLoading = false
         fixtureMode = fixture
         service = fixture ? FixtureAssistantClient() : NativeAssistantClient()
-        snapshot = nil; error = nil; draft = ""
+        snapshot = nil; error = nil
         memoryList = nil; memoriesError = nil; memoriesGeneration = UUID()
         await load()
     }
@@ -379,25 +370,6 @@ import JuancodeCore
     var nextDue: (item: AssistantItem, at: Date)? {
         tasks.compactMap { item in Self.date(item.dueAt).map { (item, $0) } }
             .filter { $0.1 > .now }.min { $0.1 < $1.1 }
-    }
-    /// The Brief starts fresh each morning: only this conversation's messages since the brief landed.
-    var briefMessages: [AssistantMessage] {
-        guard let snapshot else { return [] }
-        return Self.briefMessages(snapshot.messages, conversationId: snapshot.conversationId,
-                                  since: Self.date(snapshot.brief?.generatedAt))
-    }
-    static func briefMessages(_ messages: [AssistantMessage], conversationId: String, since: Date?,
-                              now: Date = .now, calendar: Calendar = .current) -> [AssistantMessage] {
-        // Never before today, so a stale brief's `since` can't show yesterday's chat.
-        let startOfDay = calendar.startOfDay(for: now)
-        let start = max(since ?? startOfDay, startOfDay)
-        return messages.filter { m in
-            m.conversationId == conversationId && (date(m.createdAt).map { $0 >= start } ?? false)
-        }
-    }
-    /// A chip: sends its words as if typed, keeping whatever is in the composer.
-    func say(_ text: String) async {
-        await submit(text, fromDraft: false)
     }
     var activeItems: [AssistantItem] {
         snapshot?.items.filter { !["dismissed", "completed"].contains($0.state) } ?? []
@@ -499,66 +471,6 @@ import JuancodeCore
         } catch {
             guard generation == memoriesGeneration else { return }
             memoriesError = "Couldn't load memories."
-        }
-    }
-
-    /// The owner's last message when nothing answered it and no send is under way.
-    var unansweredUserMessage: AssistantMessage? {
-        guard sendingText == nil, let snapshot,
-              let last = snapshot.messages.last(where: { $0.conversationId == snapshot.conversationId }),
-              last.role == "user" else { return nil }
-        return last
-    }
-
-    /// A failed message waits in the composer only until a snapshot shows the sidecar saved it;
-    /// from then on it lives in the chat, with Retry.
-    private func settleUnsent() {
-        guard let unsent, let snapshot, snapshot.messages.contains(where: {
-            $0.conversationId == snapshot.conversationId && $0.role == "user"
-                && $0.text == unsent.text && !unsent.known.contains($0.id)
-        }) else { return }
-        self.unsent = nil
-        if draft == unsent.text { draft = "" }
-        failedMessage = unsent.text
-    }
-
-    func send() async { await submit(draft, fromDraft: true) }
-
-    private func submit(_ raw: String, fromDraft: Bool) async {
-        // The sidecar saves it trimmed.
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id = snapshot?.conversationId, sendingText == nil, !text.isEmpty else { return }
-        guard text.utf16.count <= 1600 else {
-            sendError = "Shorten this message to 1,600 characters."
-            failedMessage = nil
-            return
-        }
-        var known = Set(snapshot?.messages.map(\.id) ?? [])
-        // Sending the unanswered message again retries it in place.
-        if let last = unansweredUserMessage, last.text == text { known.remove(last.id) }
-        unsent = nil
-        sendingText = text
-        sendError = nil
-        failedMessage = nil
-        error = nil
-        if fromDraft { draft = "" }
-        defer { sendingText = nil }
-        do {
-            let updated = try await service.perform(.message(conversationId: id, text: text))
-            mutationEpoch += 1
-            snapshot = updated
-            guard updated.requestState == nil || updated.requestState == "done" else {
-                throw AssistantFailure.invalidAction
-            }
-        } catch {
-            try? await reloadUnlessMutated()
-            if fromDraft && draft.isEmpty { draft = text }
-            else { failedMessage = text }
-            if case let AssistantFailure.refused(reason) = error { sendError = reason }
-            else { sendError = "No reply confirmed. Try again." }
-            unsent = (text, known)
-            settleUnsent()
-            self.error = error.localizedDescription
         }
     }
 

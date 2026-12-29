@@ -339,7 +339,6 @@ it("owner correction wins over fresh extraction and forget erases cached and der
   expect(store.sources().every((s) => s.text === "")).toBe(true);
   expect(store.getMemory(original.id)?.provenance).toEqual([]);
   expect(store.messages(conversationId)[0]?.text).toBe(source.text);
-  expect(store.contextMessages(conversationId)).toEqual([]);
   close(store);
   store = open(file);
   service = worker(store);

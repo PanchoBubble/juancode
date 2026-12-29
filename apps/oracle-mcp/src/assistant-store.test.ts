@@ -438,6 +438,55 @@ describe("assistant SQLite contract", () => {
     ).toThrow();
   });
 
+  it.each(["correction", "forget", "permission", "delete"])(
+    "%s erases the private question text the deleted chat left, and keeps the rest",
+    (change) => {
+      const store = make();
+      seed(store);
+      checkpoint(store);
+      const question = (id: string, sourceRefs: (typeof ref)[]) => ({
+        id,
+        text: `${id}?`,
+        textHash: id,
+        sourceRefs,
+        memories: [],
+      });
+      store.putPendingQuestions("conversation", [question("safe", []), question("private", [ref])]);
+      if (change === "correction") store.correctMemory(memory.id, "evening", later);
+      if (change === "forget") store.forgetMemory(memory.id);
+      if (change === "permission") store.putCoverage({ ...coverage, status: "unauthorized" });
+      if (change === "delete")
+        store.putSource({ ...source, revision: "r2", fetchedAt: later, deleted: true, text: "" });
+      expect(store.pendingQuestions("conversation").map((q) => [q.id, q.text])).toEqual([
+        ["safe", "safe?"],
+        ["private", null],
+      ]);
+      expect(store.getCheckpoint("conversation")).toBeUndefined();
+      expect(store.messages("conversation").map((m) => m.text)).toEqual(["hello"]);
+    },
+  );
+
+  it("opens a store the deleted chat used without touching its messages or turn state", () => {
+    const file = path();
+    const old = make(file);
+    checkpoint(old);
+    close(old);
+    const rows = (db: DatabaseSync) =>
+      ["messages", "assistant_generations"].map((t) => db.prepare(`SELECT * FROM ${t}`).all());
+    const db = new DatabaseSync(file);
+    db.exec(`CREATE TABLE assistant_generations (
+      id TEXT PRIMARY KEY REFERENCES conversations(id), body TEXT NOT NULL
+    ); INSERT INTO assistant_generations VALUES ('conversation','{"turnId":"cut-off"}');`);
+    const before = rows(db);
+    db.close();
+    const store = make(file);
+    expect(store.messages("conversation").map((m) => m.text)).toEqual(["hello"]);
+    close(store);
+    const after = new DatabaseSync(file);
+    expect(rows(after)).toEqual(before);
+    after.close();
+  });
+
   it("keeps owner corrections across restart and invalidates derived context atomically", () => {
     const file = path();
     let store = make(file);

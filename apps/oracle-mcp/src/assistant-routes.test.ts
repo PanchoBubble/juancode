@@ -143,13 +143,6 @@ describe("scoped assistant HTTP boundary", () => {
     for (const body of [
       { ...action, send: true },
       { ...action, disclosure: undefined },
-      {
-        version: 1,
-        key: "empty",
-        type: "message",
-        conversationId: service.conversationId,
-        text: " ",
-      },
       { ...action, sourceKind: "shell" },
     ]) {
       const response = await fetch(`${url}/mutate`, {
@@ -238,10 +231,28 @@ describe("scoped assistant HTTP boundary", () => {
     }
   });
 
+  it("refuses the deleted chat from an older app at once, without storing it", async () => {
+    const { url, service } = await server();
+    const base = { version: 1, key: "old-app", conversationId: service.conversationId };
+    for (const action of [
+      { ...base, type: "message", text: "synthetic" },
+      { ...base, type: "reconcile", turnId: "synthetic" },
+    ]) {
+      const response = await fetch(`${url}/mutate`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(action),
+        signal: AbortSignal.timeout(2_000),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toHaveProperty("error");
+    }
+    expect(service.snapshot().messages).toEqual([]);
+  });
+
   it("rejects foreign owner targets and dispatch/send fields without creating conversation or executing", async () => {
     const { url, service } = await server();
     for (const action of [
-      { type: "message", conversationId: "someone-else", text: "synthetic" },
       { type: "forget", memoryId: "foreign" },
       { type: "item", itemId: "foreign", action: "done" },
       { type: "dispatch", itemId: "foreign", confirmed: true },

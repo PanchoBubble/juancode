@@ -25,17 +25,17 @@ import Testing
         let log = AssistantRequestLog(data: try JSONEncoder().encode(snapshot))
         log.failNext()
         let first = client(log, defaults: defaults)
-        await #expect(throws: (any Error).self) { _ = try await first.perform(.message(conversationId: "synthetic-conversation", text: "Synthetic preference")) }
+        await #expect(throws: (any Error).self) { _ = try await first.perform(.refresh(timezone: "UTC")) }
         // A newly constructed client uses persisted retry identity after lost response/restart.
         let second = client(log, defaults: defaults)
-        _ = try await second.perform(.message(conversationId: "synthetic-conversation", text: "Synthetic preference"))
+        _ = try await second.perform(.refresh(timezone: "UTC"))
         let requests = log.requests()
         #expect(requests.count == 2)
         let bodies = try requests.map(decodeBody)
         #expect(bodies[0]["key"] as? String == bodies[1]["key"] as? String)
-        #expect(bodies[1]["type"] as? String == "message")
+        #expect(bodies[1]["type"] as? String == "refresh")
         #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-owner-token" && $0.value(forHTTPHeaderField: "X-Juancode-Assistant") == "1" && $0.url?.path == "/api/assistant/mutate" })
-        _ = try await second.perform(.message(conversationId: "synthetic-conversation", text: "Synthetic preference"))
+        _ = try await second.perform(.refresh(timezone: "UTC"))
         let last = try #require(log.requests().last)
         let next = try decodeBody(last)
         #expect(next["key"] as? String != bodies[1]["key"] as? String)
@@ -157,41 +157,14 @@ import Testing
         await #expect(throws: AssistantFailure.self) { _ = try await transport.load() }
     }
 
-    @Test func retryReusesTheMessageKeyUntilTheSidecarSaysItIsSpent() async throws {
+    @Test func anInterruptedActionSpendsItsKey() async throws {
         let suite = "AssistantTransportTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-
         var snapshot = FixtureAssistantClient.seed
-        snapshot.requestState = "done"
-        let log = AssistantRequestLog(data: try JSONEncoder().encode(snapshot))
-        let transport = client(log, defaults: defaults)
-
-        func lastKey() throws -> String {
-            let last = try #require(log.requests().last)
-            return try #require(try decodeBody(last)["key"] as? String)
-        }
-
-        // A failed message keeps its key, so a retry cannot be processed twice.
-        log.failNext()
-        await #expect(throws: (any Error).self) {
-            _ = try await transport.perform(.message(conversationId: snapshot.conversationId, text: "Check my calendar"))
-        }
-        let firstKey = try lastKey()
-        log.failNext()
-        await #expect(throws: (any Error).self) {
-            _ = try await transport.perform(.message(conversationId: snapshot.conversationId, text: "Check my calendar"))
-        }
-        #expect(try lastKey() == firstKey)
-
-        // A newer message followed: the sidecar answers "interrupted" and the text goes out once more as new.
-        var interrupted = snapshot
-        interrupted.requestState = "interrupted"
-        log.setData(try JSONEncoder().encode(interrupted))
-        _ = try await transport.perform(.message(conversationId: snapshot.conversationId, text: "Check my calendar"))
-        let keys = try log.requests().map { try decodeBody($0)["key"] as? String }
-        #expect(keys.count == 4)
-        #expect(keys[2] == firstKey && keys[3] != firstKey)
+        snapshot.requestState = "interrupted"
+        let transport = client(AssistantRequestLog(data: try JSONEncoder().encode(snapshot)), defaults: defaults)
+        _ = try await transport.perform(.refresh(timezone: "UTC"))
         #expect(defaults.dictionaryRepresentation().keys.allSatisfy { !$0.hasPrefix("assistant.request.v1.") })
     }
 }
@@ -203,10 +176,9 @@ private final class AssistantRequestLog: @unchecked Sendable {
     nonisolated(unsafe) var missing: String?
     private var values: [URLRequest] = []
     private var failure = false
-    private var responseData: Data
+    private let responseData: Data
     var data: Data { lock.lock(); defer { lock.unlock() }; return responseData }
     init(data: Data) { self.responseData = data }
-    func setData(_ data: Data) { lock.lock(); defer { lock.unlock() }; responseData = data }
     func failNext() { lock.lock(); defer { lock.unlock() }; failure = true }
     func append(_ request: URLRequest) -> Bool {
         lock.lock(); defer { lock.unlock() }

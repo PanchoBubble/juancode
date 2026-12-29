@@ -174,32 +174,6 @@ import JuancodeWire
         #expect(AssistantChatView.adding([shot, notes], to: once) == [shot, notes])
     }
 
-    /// A fixed "now" and an explicit UTC calendar, so neither the real clock nor the host time zone matters.
-    private static let now = AssistantModel.date("2026-12-08T10:00:00Z")!
-    private static var utc: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }
-    private static func message(_ id: String, _ at: String, conversation: String = "c") -> AssistantMessage {
-        AssistantMessage(id: id, conversationId: conversation, role: "user", text: id, createdAt: at)
-    }
-
-    @Test func briefChatStartsFreshEachMorning() {
-        let all = [Self.message("yesterday", "2026-12-07T18:00:00Z"), Self.message("today", "2026-12-08T09:00:00Z"),
-                   Self.message("other", "2026-12-08T09:30:00Z", conversation: "x")]
-        let brief = AssistantModel.date("2026-12-08T08:02:00Z")
-        #expect(AssistantModel.briefMessages(all, conversationId: "c", since: brief, now: Self.now, calendar: Self.utc)
-            .map(\.id) == ["today"])
-    }
-
-    @Test func staleBriefDoesNotReopenYesterdaysChat() {
-        let all = [Self.message("yesterday", "2026-12-07T23:00:00Z"), Self.message("today", "2026-12-08T00:01:00Z")]
-        let stale = AssistantModel.date("2026-12-07T08:00:00Z")
-        #expect(AssistantModel.briefMessages(all, conversationId: "c", since: stale, now: Self.now, calendar: Self.utc)
-            .map(\.id) == ["today"])
-    }
-
     /// oracle-6pt: block markdown in a reply renders as blocks, not raw `##`, `- ` or `|` text.
     @Test func chatRepliesParseBlockMarkdown() {
         let reply = """
@@ -282,12 +256,11 @@ import JuancodeWire
         let seed = try await client.load()
         #expect(seed.brief?.itemIds == ["fixture-mail", "fixture-review", "fixture-dispatch", "fixture-done"])
         #expect(seed.brief?.coverage.map(\.status) == Array(repeating: "fixture", count: 4))
-        _ = try await client.perform(.message(conversationId: seed.conversationId, text: "Keep this conversation"))
         _ = try await client.perform(.correct(memoryId: "fixture-memory", value: "December 8"))
         var restored = try await FixtureAssistantClient(defaults: defaults).load()
         #expect(restored.assistantId == seed.assistantId)
         #expect(restored.conversationId == seed.conversationId)
-        #expect(restored.messages.contains { $0.text == "Keep this conversation" })
+        #expect(restored.messages.map(\.text) == seed.messages.map(\.text))
         #expect(restored.memories?.first?.value == "December 8")
         #expect(restored.memories?.first?.ownerOverride == true)
         _ = try await client.perform(.open(itemId: "fixture-dispatch"))
@@ -329,8 +302,7 @@ import JuancodeWire
         for action in [AssistantAction.correct(memoryId: "fixture-memory", value: "  "),
                        .correct(memoryId: "missing", value: "new"),
                        .done(itemId: "missing"),
-                       .snooze(itemId: "fixture-review", until: "not a date"),
-                       .message(conversationId: "wrong-conversation", text: "lost")] {
+                       .snooze(itemId: "fixture-review", until: "not a date")] {
             await #expect(throws: AssistantFailure.self) { _ = try await client.perform(action) }
         }
         let restored = try await client.load()
@@ -339,27 +311,7 @@ import JuancodeWire
         #expect(restored.messages.count == 1)
     }
 
-    @Test func backgroundReloadDoesNotDropOrDuplicateChatAndANewDraftSurvives() async {
-        let service = RecordingAssistantService()
-        let model = AssistantModel(service: service)
-        await model.load()
-        model.draft = "Original"
-        service.onLoad = {
-            await model.send()
-        }
-        service.onPerform = {
-            #expect(model.draft.isEmpty)
-            #expect(model.sendingText == "Original")
-            model.draft = "Next"
-            await model.send()
-        }
-        await model.load()
-        #expect(service.actions == [.message(conversationId: "fixture-conversation", text: "Original")])
-        #expect(model.draft == "Next")
-        #expect(model.sendingText == nil)
-    }
-
-    @Test func routesStableIDsAndEditedValuesAndKeepsFailedDraft() async {
+    @Test func routesStableIDsAndEditedValues() async {
         let service = RecordingAssistantService()
         let model = AssistantModel(service: service)
         await model.load()
@@ -369,69 +321,9 @@ import JuancodeWire
         #expect(model.reviewingItemId == "fixture-dispatch")
         await model.perform(.open(itemId: "fixture-review"))
         #expect(model.openedItemId == "fixture-review")
-        model.draft = "Do not lose this"
-        service.fail = true
-        await model.send()
-        #expect(model.draft == "Do not lose this")
-        #expect(model.error != nil)
-        #expect(service.actions.last == .message(conversationId: "fixture-conversation", text: "Do not lose this"))
-        service.fail = false
-        await model.send()
-        #expect(model.draft.isEmpty)
-        #expect(model.error == nil)
     }
 
-    @Test func failedMessageIsInOnePlaceAndNeverBlocksTheNextOne() async {
-        let service = RecoveryAssistantService()
-        let model = AssistantModel(service: service)
-        await model.load()
-        let id = service.snapshot.conversationId
-        func say(_ role: String, _ text: String) {
-            service.snapshot.messages.append(.init(id: UUID().uuidString, conversationId: id, role: role, text: text,
-                                                   createdAt: FixtureAssistantClient.instant()))
-        }
-
-        // Saved by the sidecar, then the turn failed: it stays in the chat with Retry, not in the composer.
-        service.performHandler = { _ in say("user", "Check my calendar"); throw AssistantFailure.invalidAction }
-        model.draft = "Check my calendar\n"
-        await model.send()
-        #expect(model.unansweredUserMessage?.text == "Check my calendar")
-        #expect(model.draft.isEmpty)
-        #expect(model.failedMessage == "Check my calendar")
-        #expect(model.sendError != nil)
-
-        // A failed retry of the saved message still leaves it only in the chat.
-        service.performHandler = { _ in throw AssistantFailure.invalidAction }
-        model.draft = "Check my calendar"
-        await model.send()
-        #expect(model.draft.isEmpty)
-
-        // The next message goes straight out, with no resume step.
-        service.actions.removeAll()
-        service.performHandler = { _ in
-            say("user", "Next"); say("assistant", "Answered.")
-            service.snapshot.requestState = "done"
-            return service.snapshot
-        }
-        model.draft = "Next"
-        await model.send()
-        #expect(service.actions == [.message(conversationId: id, text: "Next")])
-        #expect(model.unansweredUserMessage == nil)
-        #expect(model.sendError == nil && model.failedMessage == nil && model.error == nil)
-
-        // Never reached the sidecar as far as we know: back in the composer, until a poll shows it was saved.
-        service.performHandler = { _ in service.failNextLoad = true; throw AssistantFailure.invalidAction }
-        model.draft = "Lost connection"
-        await model.send()
-        #expect(model.draft == "Lost connection")
-        #expect(model.failedMessage == nil)
-        say("user", "Lost connection")
-        await model.load()
-        #expect(model.draft.isEmpty)
-        #expect(model.unansweredUserMessage?.text == "Lost connection")
-    }
-
-    @Test func backgroundNotificationPollDoesNotClearActiveSendError() async throws {
+    @Test func backgroundNotificationPollDoesNotClearAnActionError() async throws {
         let suite = "AssistantTests.poll.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -441,22 +333,12 @@ import JuancodeWire
         let model = AssistantModel(service: service)
         await model.load()
 
-        // A failed send leaves active sendError and error.
-        service.performHandler = { action in
-            if case let .message(id, text) = action {
-                service.snapshot.messages.append(.init(id: "u-err", conversationId: id, role: "user", text: text,
-                                                       createdAt: FixtureAssistantClient.instant()))
-            }
-            throw AssistantFailure.invalidAction
-        }
-        model.draft = "Check my calendar"
-        await model.send()
-        #expect(model.sendError != nil)
+        service.performHandler = { _ in throw AssistantFailure.invalidAction }
+        await model.perform(.open(itemId: "fixture-review"))
         #expect(model.error != nil)
 
-        // A succeeding 15 s background poll must not clear them.
+        // A succeeding 15 s background poll must not clear it.
         await model.reconcileNotifications(using: notifier) {}
-        #expect(model.sendError != nil)
         #expect(model.error != nil)
 
         // Poll-owned errors still clear once the next background poll succeeds.
@@ -558,17 +440,13 @@ import JuancodeWire
 @MainActor private final class RecordingAssistantService: AssistantService {
     var actions: [AssistantAction] = []
     var fail = false
-    var onLoad: (() async -> Void)?
-    var onPerform: (() async -> Void)?
     var value = FixtureAssistantClient.seed
     func load() async throws -> AssistantSnapshot {
         if fail { throw AssistantFailure.invalidAction }
-        await onLoad?()
         return value
     }
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
         actions.append(action)
-        await onPerform?()
         if fail { throw AssistantFailure.invalidAction }
         return FixtureAssistantClient.seed
     }
