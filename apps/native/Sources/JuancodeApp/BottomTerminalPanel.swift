@@ -19,6 +19,8 @@ struct BottomTerminalPanel: View {
     /// keep-alive toggle, juancode-it1). Threaded into each pane's terminal wrapper,
     /// which freezes pty sizing and pauses surface rendering until re-shown.
     var hidden: Bool = false
+    /// On Agents at work: adds the folder menu and the hide button.
+    var onMap = false
 
     private var panel: TerminalPanelModel { model.terminalPanel(cwd) }
 
@@ -74,10 +76,35 @@ struct BottomTerminalPanel: View {
             }
             .buttonStyle(.borderless)
             .help("New terminal")
-            .padding(.trailing, 6)
+            .padding(.trailing, onMap ? 0 : 6)
             .clickCursor()
+            if onMap { mapControls }
         }
         .frame(height: 30)
+    }
+
+    @ViewBuilder private var mapControls: some View {
+        let folders = model.mapShellFolders
+        if folders.contains(where: { $0 != cwd }) {
+            Menu {
+                ForEach(folders, id: \.self) { folder in
+                    Button("\((folder as NSString).abbreviatingWithTildeInPath) (\(model.terminalPanel(folder).tabs.count))") {
+                        model.showMapShell(folder: folder)
+                    }
+                }
+            } label: {
+                Label((cwd as NSString).lastPathComponent, systemImage: "folder").font(.system(size: 11))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Terminals in \(cwd). Pick another folder with open terminals.")
+        }
+        Button { model.toggleBottomTerminal() } label: { Image(systemName: "chevron.down") }
+            .buttonStyle(.borderless)
+            .help("Hide the terminals; they keep running (⌃T)")
+            .accessibilityLabel("Hide terminals")
+            .padding(.trailing, 6)
+            .clickCursor()
     }
 
     private var splitDisabled: Bool {
@@ -140,9 +167,13 @@ struct BottomTerminalPanel: View {
             VStack(spacing: 0) {
                 ProgramStatusBadge(feed: pty.programStatus, source: pty.id)
                 if TerminalBackend.shared.useGhostty {
-                    GhosttyEphemeral(pty: pty, hidden: hidden, isEditor: false, onExit: {})
+                    GhosttyEphemeral(pty: pty, hidden: hidden, focusToken: focusToken,
+                                     focusOnAppear: model.shellFocusPending, isEditor: false,
+                                     onFocused: { model.shellFocusPending = false }, onExit: {})
                 } else {
-                    SwiftTermEphemeral(pty: pty, hidden: hidden, focusToken: focusToken, isEditor: false, onExit: {})
+                    SwiftTermEphemeral(pty: pty, hidden: hidden, focusToken: focusToken,
+                                       focusOnAppear: model.shellFocusPending, isEditor: false,
+                                       onFocused: { model.shellFocusPending = false }, onExit: {})
                 }
             }
             .background(Color.black)
@@ -154,5 +185,48 @@ struct BottomTerminalPanel: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .id(pane)
         }
+    }
+}
+
+/// The shell area on Agents at work: the open session's folder's terminals under `content`.
+struct AgentMapShellStack<Content: View>: View {
+    @Environment(AppModel.self) private var model
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if model.bottomTerminalShown, let cwd = model.mapShellCwd {
+                    AgentMapShellArea(cwd: cwd, available: geo.size.height)
+                }
+            }
+        }
+    }
+}
+
+struct AgentMapShellArea: View {
+    /// The height the terminal view's panel uses too.
+    @AppStorage("session.bottomPanel.height") private var stored = 240.0
+    let cwd: String
+    let available: Double
+
+    /// Leaves the agent's terminal (or the list) at least 160 points.
+    static func height(_ stored: Double, available: Double) -> Double {
+        min(max(stored, 120), max(120, available - 160))
+    }
+
+    var body: some View {
+        let height = Self.height(stored, available: available)
+        VStack(spacing: 0) {
+            DragResizeHandle(axis: .horizontal,
+                             value: Binding(get: { height }, set: {
+                                 LayoutTransitionGate.shared.begin()
+                                 stored = $0
+                             }),
+                             min: 120, max: max(120, available - 160), previewOnly: true)
+            BottomTerminalPanel(cwd: cwd, onMap: true)
+        }
+        .frame(height: height)
     }
 }

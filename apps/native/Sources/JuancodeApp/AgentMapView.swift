@@ -239,6 +239,7 @@ struct AgentMapView: View {
     /// Live pebbles' latest tools for tucked-session handles (AgentMapLiveActivity.swift).
     @State private var live = AgentMapLiveActions()
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
+    @AppStorage("session.bottomPanel.height") private var shellHeight = 240.0
 
     /// Height reserved for bottom map chrome (used by `AgentMapQuestionCard.offset`).
     nonisolated static let bottomChromeHeight: CGFloat = 146
@@ -326,6 +327,10 @@ struct AgentMapView: View {
             let panelResizing = !reduceMotion && panelMotion.sessionOpen
                 && (panelResizeSettling || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion))
             let panelHeight = max(0, outer.size.height - (compact ? 32 : 0))
+            // With no session open, a project's shells sit under the list.
+            let soloShell = pebble == nil && design == nil && model.bottomTerminalShown && visibleMapWidth > 1
+                ? model.mapShellCwd : nil
+            let soloShellHeight = soloShell == nil ? 0 : AgentMapShellArea.height(shellHeight, available: panelHeight)
             VStack(spacing: 0) {
                 if compact {
                     HStack(spacing: 8) {
@@ -355,7 +360,7 @@ struct AgentMapView: View {
                                               backgroundTap: mapBackgroundTap,
                                               action: { live.action($0, live: true) })
                                 .padding(.trailing, mapTrailingInset)
-                                .frame(width: stableMapWidth, height: panelHeight)
+                                .frame(width: stableMapWidth, height: max(0, panelHeight - soloShellHeight))
                                 .clipped()
                                 .disabled(mapCovered)
                                 .focusable().focused($focused).focusEffectDisabled()
@@ -374,6 +379,13 @@ struct AgentMapView: View {
                         .allowsHitTesting(pw < total)
                         .accessibilityHidden(pw >= total)
                         .zIndex(0)
+                    }
+                    if let soloShell {
+                        AgentMapShellArea(cwd: soloShell, available: panelHeight)
+                            .frame(width: visibleMapWidth)
+                            .frame(width: outer.size.width, height: panelHeight, alignment: .bottomLeading)
+                            .onDisappear { if model.agentMapLastSession == nil { focused = true } }
+                            .zIndex(0.5)
                     }
                     if let pebble, sw > 0 {
                         Group {
@@ -495,7 +507,7 @@ struct AgentMapView: View {
                 }
                 .onChange(of: compactInboxOpen) { _, open in
                     inboxToggleFocused = open
-                    if !open && tab == nil { model.focusTerminal() }
+                    if !open && tab == nil, !model.shellFocusPending { model.focusTerminal() }
                 }
                 .onChange(of: panel) { _, tab in
                     compactInboxOpen = false
@@ -665,7 +677,7 @@ struct AgentMapView: View {
                 questionStore.reconcile(openIds: ids)
             }
             // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
-            .onChange(of: model.showingDiffReview) { _, on in if !on, model.diffReviewSessionId == nil { focused = true } }
+            .onChange(of: model.showingDiffReview) { _, on in if !on, model.diffReviewSessionId == nil, !model.shellFocusPending { focused = true } }
             // The chain view covers the map: its terminal gives up the keyboard, and
             // takes it back when the chain view uncovers it.
             .onChange(of: model.chainCoversMap, initial: true) { was, covered in
@@ -674,7 +686,7 @@ struct AgentMapView: View {
                     if let window = model.hostWindow, window.firstResponder is JuancodeTerminalResponder {
                         window.makeFirstResponder(nil)
                     }
-                } else if was {
+                } else if was, !model.shellFocusPending {
                     if selected != nil { model.focusTerminal() } else { focused = true }
                 }
             }
@@ -1178,6 +1190,13 @@ struct AgentMapView: View {
         case let .ticket(key): ticketDetail = key
         case let .terminal(sessionId):
             model.openOnAgentMap(sessionId)
+        case .showShell:
+            // PRs sit beside the shells in a wide window; everything else covers them.
+            compactInboxOpen = false
+            model.savedOutputId = nil
+            model.designs.shown = nil
+            if panel != .prs || latest.containerWidth < 1080 { panel = nil }
+            focused = false
         case .designs:
             // Open: back to the map. Else the Designs tab, with the last design reopened over the
             // map (juancode-l4im.24 draws it as one canvas); with none yet, the tab lists docs to pick.
@@ -1330,4 +1349,6 @@ enum AgentMapCommand: Equatable {
     case compose(addTask: Bool)
     /// A session's terminal at work width (juancode-l4im.43: the PR review's 'From Agents at work' card).
     case terminal(String)
+    /// Uncover the shell area `AppModel.showMapShell` just opened.
+    case showShell
 }

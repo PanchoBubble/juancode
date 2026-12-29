@@ -215,6 +215,7 @@ struct FixedShortcut {
     static let all: [FixedShortcut] = [
         FixedShortcut(binding: KeyBinding(key: "e", command: true), title: "Open Editor in Terminal (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "e", control: true), title: "Open Editor (built-in)"),
+        FixedShortcut(binding: KeyBinding(key: "t", command: true), title: "New Terminal Tab (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "1", command: true), title: "Agent Tab (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "2", command: true), title: "Editor Tab (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "n", control: true), title: "New Oracle in Dock (built-in)"),

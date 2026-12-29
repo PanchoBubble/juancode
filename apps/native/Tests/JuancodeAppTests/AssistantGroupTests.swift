@@ -452,7 +452,13 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
         editorRoots.withLock { $0.append(cwd) }
         throw Refused()
     }
-    func openTerminalPty(cwd: String, cols: Int, rows: Int) throws -> EphemeralPty { throw Refused() }
+    /// Shells opened so far; nil until a test turns them on, which refuses them.
+    let shells = OSAllocatedUnfairLock<[FakeShell]?>(initialState: nil)
+    func openTerminalPty(cwd: String, cols: Int, rows: Int) throws -> EphemeralPty {
+        let shell = FakeShell(cwd: cwd)
+        guard shells.withLock({ $0?.append(shell) }) != nil else { throw Refused() }
+        return EphemeralPty(id: UUID().uuidString, backend: shell)
+    }
     func trackedPrs() async -> [TrackedPr] { [] }
     func trackPr(_ pr: PullRequest, cwd: String, cols: Int, rows: Int,
                  adoptSessionId: String?) async -> TrackedPr? { nil }
@@ -471,4 +477,16 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
     func setReaperProtectedIds(_ ids: Set<String>) async { reaperProtected.withLock { $0 = ids } }
     func shutdown() {}
     func shutdownGracefully(timeout: TimeInterval) {}
+}
+
+final class FakeShell: EphemeralPtyBackend, Sendable {
+    let cwd: String
+    let written = OSAllocatedUnfairLock<[UInt8]>(initialState: [])
+    let grids = OSAllocatedUnfairLock<[[Int]]>(initialState: [])
+    let killed = OSAllocatedUnfairLock<Bool>(initialState: false)
+    init(cwd: String) { self.cwd = cwd }
+    var typed: String { String(decoding: written.withLock { $0 }, as: UTF8.self) }
+    func write(_ bytes: [UInt8]) { written.withLock { $0 += bytes } }
+    func resize(cols: Int, rows: Int) -> Bool { grids.withLock { $0.append([cols, rows]) }; return true }
+    func kill() { killed.withLock { $0 = true } }
 }

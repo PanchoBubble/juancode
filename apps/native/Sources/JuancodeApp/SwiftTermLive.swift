@@ -481,6 +481,12 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             performShortcut(.openEditor, model: model, oracle: oracle)
             return true
         }
+        // ⌘T: a new shell tab on Agents at work (the terminal view's toolbar has its own).
+        if model.showingAgentMap, mods == .command, event.charactersIgnoringModifiers == "t",
+           shortcuts.action(matching: event) == nil {
+            if !event.isARepeat { model.newMapShellTab() }
+            return true
+        }
         // The map's session panel keys, from its terminal or the map; a text field keeps them.
         if model.showingAgentMap, !model.chainCoversMap, !model.showingDiffReview, model.agentMapActivePanel != .assistant, let keys = model.agentMapPanelKeys, !(window.firstResponder is NSTextView),
            let key = AgentMapPanelKey(event) {

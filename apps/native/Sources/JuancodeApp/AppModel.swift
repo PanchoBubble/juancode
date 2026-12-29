@@ -229,10 +229,14 @@ final class AppModel {
     /// it; never the covered `selection`.
     var currentSessionId: String? {
         guard showingAgentMap else { return selection }
-        guard savedOutputId == nil, !chainCoversMap else { return nil }
-        switch agentMapActivePanel {
-        case .assistant, .tickets, .designs: return nil
-        case .prs, nil: return mapPanelSessionId
+        return mapPanelCovered ? nil : mapPanelSessionId
+    }
+
+    private var mapPanelCovered: Bool {
+        guard savedOutputId == nil, !chainCoversMap else { return true }
+        return switch agentMapActivePanel {
+        case .assistant, .tickets, .designs: true
+        case .prs, nil: false
         }
     }
 
@@ -1587,6 +1591,7 @@ final class AppModel {
         consumedPanelFocusSerial = panelFocusRequest?.serial
         panelNavigation.end()
         suppressTerminalAutoFocus = false
+        shellFocusPending = false
         // The map can host a different PTY from the covered Sessions destination.
         if showingAgentMap {
             if !chainCoversMap { agentMapPanelKeys?.handle(.focusTerminal) }
@@ -5987,6 +5992,14 @@ final class AppModel {
     /// shell pane. First open focuses on spawn; a keep-alive re-show has no new view
     /// to auto-focus, so the pane watches this token and grabs focus instead (juancode).
     var shellFocusToken: Int = 0
+    /// True from an explicit ask for a shell until one has the keyboard, so a pane that mounts
+    /// for any other reason (a session switch) leaves it with the agent.
+    @ObservationIgnored var shellFocusPending = false
+
+    private func requestShellFocus() {
+        shellFocusPending = true
+        shellFocusToken &+= 1
+    }
 
     /// Toggle the bottom terminal panel. The window is NOT resized: the session
     /// terminal translates UP by the panel's height and the panel slides in over the
@@ -5996,16 +6009,68 @@ final class AppModel {
     /// slides everything back into place. Seeding the folder's first shell is handled
     /// by the panel itself (`ensureTerminal`), covering relaunch + folder switches.
     func toggleBottomTerminal() {
+        if showingAgentMap { toggleMapShell(); return }
         let willShow = !bottomTerminalShown
         if willShow { LocalAnalytics.track("panel.bottomTerminal") }
         withAnimation(.easeInOut(duration: 0.22)) { bottomTerminalShown = willShow }
         if willShow {
-            shellFocusToken &+= 1
+            requestShellFocus()
         } else {
             // The collapsed shell must not keep first-responder status (it would
             // type into an off-screen terminal) — hand focus to the main terminal.
             focusTerminal()
         }
+    }
+
+    /// The folder whose shells Agents at work shows instead of the open session's: a project's Run,
+    /// a pick from the folder menu, or a shell with no session open. Opening another session clears it.
+    private(set) var mapShellFolder: String?
+
+    /// The folder of the shell area on Agents at work; nil with no session open and none asked for.
+    var mapShellCwd: String? {
+        mapShellFolder ?? mapPanelSessionId.flatMap { storedSession($0)?.cwd }
+    }
+
+    /// Every folder with shells, plus the open session's: how a shell whose session is gone is reached.
+    var mapShellFolders: [String] {
+        let own = mapPanelSessionId.flatMap { storedSession($0)?.cwd }
+        return Set(terminalPanels.filter { !$0.value.isEmpty }.keys).union([own].compactMap { $0 }).sorted()
+    }
+
+    /// Where a shell opens on Agents at work when no session and no folder says so.
+    private var mapShellDefault: String {
+        mapShellCwd ?? agentMapSidebarProject ?? agentMapProject ?? mapShellFolders.first ?? NSHomeDirectory()
+    }
+
+    private func toggleMapShell() {
+        guard bottomTerminalShown, mapShellCwd != nil, !mapPanelCovered, !showingDiffReview else {
+            LocalAnalytics.track("panel.bottomTerminal")
+            showMapShell(folder: mapShellDefault)
+            return
+        }
+        LayoutTransitionGate.shared.begin()
+        bottomTerminalShown = false
+        shellFocusPending = false
+        // Only onto an agent terminal that is there: on Transcript the tab stays.
+        if agentMapTerminalHost != nil { focusTerminal() }
+    }
+
+    /// Show `folder`'s shells on Agents at work, uncovered, with the keyboard. The gate makes the
+    /// agent's terminal take its new height in one resize.
+    func showMapShell(folder: String) {
+        LayoutTransitionGate.shared.begin()
+        if showingDiffReview { showingDiffReview = false }
+        mapShellFolder = folder
+        bottomTerminalShown = true
+        requestShellFocus()
+        agentMap(.showShell)
+    }
+
+    /// ⌘T on Agents at work.
+    func newMapShellTab() {
+        let folder = mapShellDefault
+        openTerminalTab(cwd: folder)
+        showMapShell(folder: folder)
     }
 
     /// Ensure `cwd` has at least one shell terminal, opening one if the panel is
@@ -6015,7 +6080,7 @@ final class AppModel {
     /// empty "No terminal" panel (juancode).
     func ensureTerminal(cwd: String) {
         guard terminalPanel(cwd).isEmpty else { return }
-        openTerminalTab(cwd: cwd)
+        openTerminalTab(cwd: cwd, focus: false)
     }
 
     /// The terminal panel model for `cwd` (empty if none opened yet).
@@ -6026,10 +6091,11 @@ final class AppModel {
 
     /// Open a new shell terminal tab in `cwd`. Spawns the user's `$SHELL` (default
     /// zsh, `-i`) in that folder via the ephemeral-pty service and makes it active.
-    func openTerminalTab(cwd: String) {
+    func openTerminalTab(cwd: String, focus: Bool = true) {
         var panel = terminalPanel(cwd)
         let pane = panel.addTab()
         if spawnShell(for: pane, cwd: cwd) {
+            if focus { requestShellFocus() }
             terminalPanels[cwd] = panel
         }
     }
@@ -6040,6 +6106,7 @@ final class AppModel {
         var panel = terminalPanel(cwd)
         guard let pane = panel.splitActiveTab() else { return }
         if spawnShell(for: pane, cwd: cwd) {
+            shellFocusPending = true // the new pane's, so no token: that is the first pane's
             terminalPanels[cwd] = panel
         }
     }
@@ -6048,12 +6115,14 @@ final class AppModel {
     func closeTerminalTab(cwd: String, tab: UUID) {
         var panel = terminalPanel(cwd)
         let orphaned = panel.closeTab(tab)
+        if !panel.isEmpty { requestShellFocus() }
         terminalPanels[cwd] = panel
         for pane in orphaned { killShell(pane) }
     }
 
     /// Make `tab` the active terminal in `cwd`.
     func selectTerminalTab(cwd: String, tab: UUID) {
+        requestShellFocus()
         var panel = terminalPanel(cwd)
         panel.selectTab(tab)
         terminalPanels[cwd] = panel
@@ -6062,8 +6131,16 @@ final class AppModel {
     /// Play on a project header: run its command in the main checkout. The tab opens
     /// in the panel you are looking at when the selected session is in this project
     /// (so the output is on screen), else in the panel of one of its sessions,
-    /// which gets selected.
+    /// which gets selected. On Agents at work it is the open session's panel when that session
+    /// is in this project, else the project's own.
     func runProject(_ project: String) {
+        if showingAgentMap {
+            guard let template = runCommands(forProject: project).main else { return }
+            let open = mapPanelSessionId.flatMap { storedSession($0) }
+            let host = open.flatMap { repoRoot(forSession: $0) == project ? $0.cwd : nil } ?? project
+            startRun(template, project: project, checkout: project, host: host)
+            return
+        }
         let selected = sessions.first { $0.id == selection }
         let host: String
         if let selected, repoRoot(forSession: selected) == project {
@@ -6082,7 +6159,7 @@ final class AppModel {
     /// that session's checkout, selecting the session so its panel is on screen.
     func runInSession(_ meta: SessionMeta) {
         guard let template = runCommand(forSession: meta) else { return }
-        selection = meta.id
+        if showingAgentMap { openOnAgentMap(meta.id) } else { selection = meta.id }
         startRun(template, project: repoRoot(forSession: meta), checkout: meta.cwd, host: meta.cwd)
     }
 
@@ -6117,7 +6194,8 @@ final class AppModel {
         guard spawnShell(for: pane, cwd: checkout) else { return }
         terminalPanels[host] = panel
         shellPtys[pane]?.write(line + "\n")
-        if !bottomTerminalShown { toggleBottomTerminal() } else { shellFocusToken &+= 1 }
+        if showingAgentMap { showMapShell(folder: host) }
+        else if !bottomTerminalShown { toggleBottomTerminal() } else { requestShellFocus() }
     }
 
     /// Spawn a shell pty for `pane` in `cwd`; returns false (and notes nothing) if
@@ -7273,7 +7351,11 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             endNavigationChange()
-            if agentMapLastSession != oldValue { rememberLastFocused(agentMapLastSession) }
+            if agentMapLastSession != oldValue {
+                rememberLastFocused(agentMapLastSession)
+                mapShellFolder = nil
+                shellFocusPending = false
+            }
             clearUnreadOnMap()
             applyReaperProtection()
         }

@@ -170,8 +170,10 @@ struct AgentMapSessionPanel: View {
             VStack(spacing: 0) {
                 header
                 tabs
-                content.padding(.horizontal, 16).padding(.bottom, 8)
-                    .overlay(alignment: .bottomTrailing) { if let meta { HandoffStatusCard(meta: meta) } }
+                AgentMapShellStack {
+                    content.padding(.horizontal, 16).padding(.bottom, 8)
+                        .overlay(alignment: .bottomTrailing) { if let meta { HandoffStatusCard(meta: meta) } }
+                }
                 footer
             }
         }
@@ -188,7 +190,7 @@ struct AgentMapSessionPanel: View {
             model.noteLivePaneVisible(session.id)
             model.agentMapPanelKeys = (session.id, handle)
             model.agentMapPanelKeysOwner = keysOwner
-            if tab == .terminal, !model.suppressTerminalAutoFocus { focusTerminal &+= 1 }
+            if tab == .terminal, !model.suppressTerminalAutoFocus, !model.shellFocusPending { focusTerminal &+= 1 }
         }
         .onDisappear { if model.agentMapPanelKeysOwner == keysOwner { model.agentMapPanelKeys = nil } }
         .onChange(of: tab) { _, new in
@@ -522,10 +524,11 @@ struct AgentMapTerminal: View {
         // Read while live too, so a kill or a revive redraws this pane.
         let _ = model.panePhase(sessionId)
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
-            // New sessions spawn at the settled panel's size, never at a split half's or a mid-slide one.
+            // New sessions spawn at the settled panel's size, never at a split half's, a mid-slide one
+            // or the shorter one above open shells.
             MapLiveTerminal(session: session, sessionId: sessionId, focusToken: focusToken,
-                        remembersSize: !split && !deferResize,
-                        autoFocusOnAppear: active && !model.suppressTerminalAutoFocus,
+                        remembersSize: !split && !deferResize && !model.bottomTerminalShown,
+                        autoFocusOnAppear: active && !model.suppressTerminalAutoFocus && !model.shellFocusPending,
                         deferResize: deferResize, passive: !active, onFocused: onFocused)
                 // A reactivation mints a new live session behind the same id: a new surface.
                 .id(ObjectIdentifier(session))
