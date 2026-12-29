@@ -98,8 +98,8 @@ observe sessions, get pinged when one needs input or finishes, and reply straigh
 into a session from Telegram.
 
 The sidecar also serves a small phone web console; expose it with a tunnel
-(Cloudflare Tunnel or Tailscale) and put Cloudflare Access / a token in front of
-it. See [apps/oracle-mcp/README.md](./apps/oracle-mcp/README.md) for the details.
+(Cloudflare Tunnel or Tailscale). Either way it asks for the pairing token from
+`~/.juancode/remote-token`: open `https://<host>/?token=<token>`. See [apps/oracle-mcp/README.md](./apps/oracle-mcp/README.md) for the details.
 
 ## Drive another Mac
 

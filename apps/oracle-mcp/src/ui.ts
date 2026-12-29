@@ -1,7 +1,7 @@
 // The Oracle phone web console — a single self-contained page served by the
-// sidecar at `/`, reached through the Cloudflare Tunnel + Access in a phone
-// browser. Mobile-first, no build step, calls the sidecar's same-origin `/api/*`
-// (Access cookie carries auth). Kept as a string so it ships with the package
+// sidecar at `/`, reached through a tunnel in a phone browser as `/?token=<pairing
+// token>`. Mobile-first, no build step, calls the sidecar's same-origin `/api/*`
+// with that same token. Kept as a string so it ships with the package
 // without static-path concerns under tsx.
 
 import { DISPATCH_PROVIDERS } from "./dispatch-model.ts";
@@ -750,6 +750,10 @@ export const consoleHtml = /* html */ `<!doctype html>
 
 <script>
 const $ = (s) => document.querySelector(s);
+// Opened through a tunnel as /?token=…; in the query because EventSource cannot send headers.
+const pairingToken = new URLSearchParams(location.search).get("token");
+const authed = (path) => pairingToken
+  ? path + (path.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(pairingToken) : path;
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 // fetch with a small backoff retry for *network* failures only — a phone lock or
 // backgrounded tab rejects fetch with a TypeError ("Failed to fetch") that resolves
@@ -763,7 +767,7 @@ const api = async (path, opts) => {
   for (let i = 0; i < attempts; i++) {
     let r;
     try {
-      r = await fetch(path, { headers: { "content-type": "application/json" }, ...opts });
+      r = await fetch(authed(path), { headers: { "content-type": "application/json" }, ...opts });
     } catch (err) {
       lastErr = err; // network error — fetch only rejects for these, not for 4xx/5xx
       if (i < attempts - 1) { await sleep(Math.min(300 * 2 ** i, 2000)); continue; }
@@ -1258,7 +1262,7 @@ function openLiveView(id, title){
   liveGrid = { cols: 0, rows: 0, els: [] };
   $("#live-view").hidden = false;
   setLiveStatus("connecting…");
-  liveEs = new EventSource("/api/sessions/" + encodeURIComponent(id) + "/screen");
+  liveEs = new EventSource(authed("/api/sessions/" + encodeURIComponent(id) + "/screen"));
   liveEs.addEventListener("screen", (e) => {
     let p; try { p = JSON.parse(e.data); } catch(_){ return; }
     applyScreenPatch(p);
@@ -1522,7 +1526,7 @@ function parseSseFrame(frame, handle){
 // ONLY when nothing was rendered yet; once any delta shows, later errors are annotated
 // in place instead (re-running the turn would duplicate the visible reply).
 async function streamTurn(text, typing){
-  const res = await fetch("/api/chat/stream", {
+  const res = await fetch(authed("/api/chat/stream"), {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ text, sessionId: currentSessionId }),
   });
@@ -1623,7 +1627,7 @@ async function uploadAttachment(file){
   if (file.size > MAX_UPLOAD){ att.status = "error"; att.error = "too large (max " + fmtSize(MAX_UPLOAD) + ")"; renderTray(); return; }
   renderTray();
   try {
-    const r = await fetch("/api/uploads?name=" + encodeURIComponent(att.name), {
+    const r = await fetch(authed("/api/uploads?name=" + encodeURIComponent(att.name)), {
       method: "POST", headers: { "content-type": file.type || "application/octet-stream" }, body: file });
     if (!r.ok) throw new Error((await r.text()) || ("HTTP " + r.status));
     const data = await r.json(); setConn(true);

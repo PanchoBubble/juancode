@@ -140,16 +140,18 @@ lists recent dispatches with their merged outcomes for the console.
 ## Two ways to reach it from a phone
 
 1. **Web console (no Claude plan requirement).** The sidecar serves a mobile-first
-   page at `/` plus a small REST API. Open `https://oracle.<your-domain>/` in a
-   phone browser, authenticate once via Cloudflare Access (browser cookie), and use
+   page at `/` plus a small REST API. Open `https://oracle.<your-domain>/?token=<token>`
+   in a phone browser, authenticate once via Cloudflare Access (browser cookie), and use
    the **Issues / Sessions / Chat** tabs. **Chat** runs a headless `claude -p` turn
    in the control dir (clean text, no TUI) with conversation continuity. This is the
    path to use when custom MCP connectors aren't available on your Claude plan.
 2. **MCP custom connector.** If your Claude plan supports custom connectors, add
-   `https://oracle.<your-domain>/mcp` directly (see step 4 below). Same capabilities,
-   exposed as MCP tools.
+   `https://oracle.<your-domain>/mcp?token=<token>` directly (see step 4 below). Same
+   capabilities, exposed as MCP tools.
 
-Both are gated by the same Cloudflare Access app.
+Both are gated by the same Cloudflare Access app **and** by the pairing token, the
+contents of `~/.juancode/remote-token`: the sidecar does not verify Access's header, so
+it does not trust it. The token stays in the URL, so treat that URL as a password.
 
 ### Headless chat auth (important)
 
@@ -424,7 +426,8 @@ This is what lets the phone authenticate. In **Zero Trust → Access → Applica
    **One-time PIN** identity provider needs no external IdP.
 4. Save. Access now intercepts unauthenticated requests to `oracle.<your-domain>`,
    runs the OAuth login, and injects a `Cf-Access-Jwt-Assertion` header before
-   traffic reaches the sidecar.
+   traffic reaches the sidecar. The sidecar ignores that header (anyone could forge
+   it) and still asks for the pairing token.
 
 > Note: Cloudflare's MCP-with-Access docs are written around Workers origins, but a
 > self-hosted Access app is just _a public hostname_ and the Tunnel provides exactly
@@ -773,12 +776,14 @@ For label triggers the repo webhook must also send `issues` (for plain issues);
 In the Claude mobile app → **Settings → Connectors → Add custom connector**, enter:
 
 ```
-https://oracle.<your-domain>/mcp
+https://oracle.<your-domain>/mcp?token=<contents of ~/.juancode/remote-token>
 ```
 
 You'll be sent through the Cloudflare Access browser login once (one-time PIN to
 your email). After that the Oracle tools appear in the app and you can drive the
-Oracle from your phone.
+Oracle from your phone. Not tested since the token became required here: if every call
+answers 401 `Ambiguous credentials`, Access is forwarding its own `Authorization` header
+next to the `?token=`, and the sidecar refuses two credentials at once.
 
 ## Security notes
 
@@ -804,12 +809,12 @@ and `X-Juancode-Assistant: 1`, without Origin or forwarding headers:
 
 Only token hashes are saved. Each mobile request uses `Authorization: Bearer
 jca1.<deviceId>.<secret>` over the trusted paired HTTPS transport. Such credentials
-are rejected on other Oracle routes, including loopback and Access requests.
+are rejected on other Oracle routes, including loopback and tunnel requests.
 The credential boundary runs before every route (including MCP and the webhook).
 Bearer scheme casing and whitespace share one parser for classification and
 authentication. Duplicate Authorization fields, comma-joined credentials, repeated
 or structured query tokens, and header-plus-query credentials are rejected before
-loopback/Access exceptions. Mobile authentication requires a single header bearer;
+the loopback exception. Mobile authentication requires a single header bearer;
 query tokens never authorize mobile routes.
 Device IDs and action keys are 1–128 ASCII letters, digits, `_` or `-`.
 All responses use `Cache-Control: no-store`.
@@ -837,9 +842,9 @@ pairing, TLS routing, notification presentation, sleep/offline catch-up and owne
 remain release checks for the native/integration tickets. No live credentials or
 source accounts were accessed or provisioned.
 
-The legacy remote APIs retain their shared pairing-token checks and their
-Cloudflare Access exception; that exception trusts the tunnel's Access gate and
-does not itself verify the JWT. It does not apply to either Assistant boundary.
+The legacy remote APIs require the shared pairing token from every proxied request,
+Cloudflare Tunnel included; `Cf-Access-Jwt-Assertion` is never trusted. A non-loopback
+`Host` without proxy headers (a DNS-rebound page) is refused with 403 before any route.
 Keep the sidecar bound to `127.0.0.1` behind trusted ingress; never expose port 4281
 directly to the internet.
 

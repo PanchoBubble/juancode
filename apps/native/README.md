@@ -232,7 +232,12 @@ and relaunch both to rotate it.
 The relay, the daemon and the sidecar also refuse (403) any request whose `Origin` is
 not exactly the address it was served on, so a web page cannot drive sessions. Native
 clients send no `Origin`. A new proxy in front of these ports must keep the public
-`Host` and set `X-Forwarded-Proto`, as `tailscale serve` and `cloudflared` do.
+`Host` and set `X-Forwarded-Proto` and `X-Forwarded-For`, as `tailscale serve` and
+`cloudflared` do.
+
+The daemon's TCP port and the sidecar also refuse (403) a `Host` that is not loopback,
+which is how a DNS-rebound page looks; the sidecar takes a public `Host` only with
+proxy headers, and then asks for the token. The daemon's Unix socket takes any `Host`.
 
 ## `JuancodeApp` — the SwiftUI shell (`juancode-u34.4`)
 

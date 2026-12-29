@@ -215,11 +215,11 @@ it("accepts unambiguous mobile bearer variants and rejects ambiguous mobile pres
   }
 });
 
-it("preserves ordinary loopback, Access, remote pairing and strict owner auth; rejects ambiguity before exceptions", async () => {
+it("preserves ordinary loopback, tunnel and remote pairing and strict owner auth; rejects ambiguity before exceptions", async () => {
   const h = await host();
   for (const [query, headers] of [
     ["", []],
-    ["", proxies[2]!],
+    [`?token=${owner}`, proxies[2]!],
     ...["Bearer ", "bearer ", "BEARER  ", "Bearer\t"].map((scheme) => [
       "",
       ["Authorization", scheme + owner, ...proxies[1]!],
@@ -231,6 +231,7 @@ it("preserves ordinary loopback, Access, remote pairing and strict owner auth; r
   }
   expect(h.noop).toHaveBeenCalledTimes(7);
   expect((await h.request("/mcp", proxies[1], rpc)).status).toBe(401);
+  expect((await h.request("/mcp", proxies[2], rpc)).status).toBe(401);
   expect((await h.request("/api/assistant/snapshot", h.ownerHeaders)).status).toBe(200);
   expect(
     (await h.request("/api/assistant/snapshot", [...h.ownerHeaders, ...proxies[2]!])).status,

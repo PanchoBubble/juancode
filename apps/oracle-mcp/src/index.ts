@@ -5,9 +5,9 @@
 // sessions, and ask the Oracle. The pty/agent work still happens on the Mac; this
 // only relays intent (file mailboxes) and reads (bd + the native app's HTTP API).
 //
-// Auth is intentionally NOT handled here: Cloudflare Access sits in front and only
-// forwards already-authenticated requests, so the sidecar binds to localhost and
-// trusts its caller. Never expose this port directly to the internet.
+// Local callers are trusted; anything through a proxy needs the pairing token
+// (remote-auth.ts), Cloudflare Access in front or not. Never expose this port directly
+// to the internet.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -884,8 +884,8 @@ app.get("/healthz", (_req: Request, res: Response) => {
 
 // ── Phone web console ────────────────────────────────────────────────────────
 // A browser UI (served at `/`) + REST endpoints, for clients that can't use a
-// custom MCP connector. Same surface as the MCP tools; auth is Cloudflare Access
-// (browser cookie), same as `/mcp`.
+// custom MCP connector. Same surface as the MCP tools; auth is remote-auth.ts,
+// same as `/mcp`.
 
 app.get("/", (_req: Request, res: Response) => {
   res.type("html").send(consoleHtml);
@@ -1562,7 +1562,7 @@ app.post("/api/chat", async (req: Request, res: Response) => {
 // reply as it streams (`event: delta`), then a terminal `event: done` carrying the
 // (possibly new) session id. The console falls back to the blocking /api/chat above
 // when SSE is unavailable (old browser, or a proxy that buffers the stream). Auth is
-// the same Cloudflare Access cookie as every other route.
+// the same as every other route.
 app.post("/api/chat/stream", async (req: Request, res: Response) => {
   const { text, sessionId, provider } = req.body ?? {};
   if (typeof text !== "string" || !text.trim()) {

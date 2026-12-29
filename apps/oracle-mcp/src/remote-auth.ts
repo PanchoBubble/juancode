@@ -33,13 +33,20 @@ function isRemote(req: Request): boolean {
   if (!LOOPBACK.has(req.socket.remoteAddress ?? "")) return true;
   const names = Object.keys(req.headers);
   if (names.some((n) => n.startsWith("tailscale-"))) return true;
-  // shortcut: a Cloudflare Access request (the documented tunnel path) is left to Access,
-  // since claude.ai's connector cannot send our token; drop this once that path is retired.
-  if (req.headers["cf-access-jwt-assertion"]) return false;
   return names.includes("x-forwarded-for") || names.includes("forwarded");
 }
 
 const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** A foreign name straight on loopback is DNS rebinding: that page is same-origin, so its GETs carry no Origin. */
+function hostAllowed(req: Request): boolean {
+  if (isRemote(req)) return true; // a proxy's public name; those requests need a credential
+  try {
+    return LOOPBACK_NAMES.has(new URL(`http://${req.headers.host}`).hostname);
+  } catch {
+    return false;
+  }
+}
 
 /** True without an Origin (native clients, curl) or with exactly the origin this request was served on. */
 function originAllowed(req: Request): boolean {
@@ -48,23 +55,19 @@ function originAllowed(req: Request): boolean {
   const proto = req.headers["x-forwarded-proto"] ?? "http";
   // Any other scheme has the opaque origin "null", which would match `Origin: null`.
   if (proto !== "http" && proto !== "https") return false;
-  let served: URL;
   try {
-    served = new URL(`${proto}://${req.headers.host}`);
+    return origin === new URL(`${proto}://${req.headers.host}`).origin;
   } catch {
     return false;
   }
-  if (origin !== served.origin) return false;
-  // A foreign name straight on loopback is DNS rebinding: its page matches its own Host.
-  return (
-    LOOPBACK_NAMES.has(served.hostname) ||
-    isRemote(req) ||
-    req.headers["cf-access-jwt-assertion"] !== undefined
-  );
 }
 
 /** Refuses other websites' requests (juancode-wq6i.1); register before every route. */
 export function originGuard(req: Request, res: Response, next: NextFunction) {
+  if (!hostAllowed(req)) {
+    res.status(403).json({ error: "requests for another host name are refused" });
+    return;
+  }
   if (!originAllowed(req)) {
     res.status(403).json({ error: "requests from another web origin are refused" });
     return;

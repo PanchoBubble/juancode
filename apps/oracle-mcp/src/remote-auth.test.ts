@@ -19,16 +19,13 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
 // Raw HTTP: fetch would not let the test choose Host or Origin.
-const post = (headers: Record<string, string>) =>
+const send = (headers: Record<string, string>, method = "POST", path = "/api/chat/reset") =>
   new Promise<number>((resolve, reject) => {
     const { port } = server.address() as { port: number };
-    httpRequest(
-      { host: "127.0.0.1", port, path: "/api/chat/reset", method: "POST", agent: false, headers },
-      (res) => {
-        res.resume();
-        resolve(res.statusCode!);
-      },
-    )
+    httpRequest({ host: "127.0.0.1", port, path, method, agent: false, headers }, (res) => {
+      res.resume();
+      resolve(res.statusCode!);
+    })
       .on("error", reject)
       .end();
   });
@@ -45,6 +42,7 @@ const tunnel = {
   "x-forwarded-proto": "https",
   "cf-access-jwt-assertion": "synthetic",
 };
+const tokenPath = "/api/chat/reset?token=secret";
 
 it.each([
   ["no Origin", { host: "127.0.0.1:4281" }],
@@ -52,9 +50,32 @@ it.each([
   ["the localhost console", { host: "localhost:4281", origin: "http://localhost:4281" }],
   ["tailscale without Origin", tailscale],
   ["the tailscale console", { ...tailscale, origin: "https://mac.tail.ts.net:8443" }],
-  ["the tunnel console", { ...tunnel, origin: "https://oracle.example.com" }],
+  ["IPv6 loopback", { host: "[::1]:4281" }],
+  [
+    "the tunnel with the token",
+    { ...tunnel, authorization: "Bearer secret", origin: "https://oracle.example.com" },
+  ],
 ])("serves %s", async (_name, headers) => {
-  expect(await post(headers)).toBe(200);
+  expect(await send(headers)).toBe(200);
+  expect(await send(headers, "GET")).toBe(200);
+});
+
+it("serves the tunnel console with the token in the URL", async () => {
+  expect(await send(tunnel, "GET", tokenPath)).toBe(200);
+  expect(await send({ ...tunnel, origin: "https://oracle.example.com" }, "POST", tokenPath)).toBe(
+    200,
+  );
+});
+
+it.each([
+  ["the tunnel without the token", tunnel],
+  ["the tunnel with a wrong token", { ...tunnel, authorization: "Bearer wrong" }],
+  ["tailscale without the token", { ...tailscale, authorization: "" }],
+  ["a rebound name with a forged proxy header", { host: "evil.example", "x-forwarded-for": "::1" }],
+])("asks %s for it", async (_name, headers) => {
+  handler.mockClear();
+  expect(await send(headers, "GET")).toBe(401);
+  expect(handler).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -67,12 +88,27 @@ it.each([
   ["another local port", { host: "127.0.0.1:4281", origin: "http://127.0.0.1:42810" }],
   ["a lookalike host", { host: "127.0.0.1:4281", origin: "http://127.0.0.1:4281.evil.example" }],
   ["a rebound name", { host: "evil.example:4281", origin: "http://evil.example:4281" }],
+  ["a rebound name without Origin", { host: "evil.example:4281" }],
+  ["a loopback lookalike Host", { host: "127.0.0.1.evil.example:4281" }],
+  [
+    "a rebound name with a forged Access header",
+    { host: "evil.example:4281", "cf-access-jwt-assertion": "forged" },
+  ],
+  [
+    "a rebound console with a forged Access header",
+    {
+      host: "evil.example:4281",
+      origin: "http://evil.example:4281",
+      "cf-access-jwt-assertion": "forged",
+    },
+  ],
   ["a foreign site with the token", { ...tailscale, origin: "https://evil.example" }],
   ["the wrong tailscale port", { ...tailscale, origin: "https://mac.tail.ts.net" }],
   ["the wrong scheme", { ...tunnel, origin: "http://oracle.example.com" }],
   ["a foreign site through the tunnel", { ...tunnel, origin: "https://evil.example" }],
 ])("refuses %s before any route", async (_name, headers) => {
   handler.mockClear();
-  expect(await post(headers)).toBe(403);
+  expect(await send(headers)).toBe(403);
+  expect(await send(headers, "GET")).toBe(403);
   expect(handler).not.toHaveBeenCalled();
 });

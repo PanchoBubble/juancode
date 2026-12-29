@@ -301,6 +301,40 @@ pub(crate) fn router(handles: CoreHandles) -> Router {
         .layer(axum::middleware::from_fn(refuse_foreign_origin))
 }
 
+/// The router as the TCP port serves it. Nothing proxies to that port, so any other
+/// `Host` is a DNS rebind, whose page is same-origin and sends no `Origin` on a GET.
+/// Not on the Unix socket: no page reaches it, and its `Host` is arbitrary.
+fn tcp_router(app: Router) -> Router {
+    app.layer(axum::middleware::from_fn(refuse_foreign_host))
+}
+
+async fn refuse_foreign_host(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if host_is_loopback(request.headers()) {
+        return next.run(request).await;
+    }
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({ "error": "requests for another host name are refused" })),
+    )
+        .into_response()
+}
+
+fn host_is_loopback(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.parse::<axum::http::uri::Authority>().ok())
+        .is_some_and(|a| {
+            matches!(
+                a.host().to_ascii_lowercase().as_str(),
+                "127.0.0.1" | "localhost" | "[::1]"
+            )
+        })
+}
+
 /// Any web page can open a socket to loopback, so refuse one before its upgrade
 /// (juancode-wq6i.1). Native clients send no `Origin`; `/health` on a tab is same-origin.
 async fn refuse_foreign_origin(
@@ -317,8 +351,7 @@ async fn refuse_foreign_origin(
         .into_response()
 }
 
-/// No `Origin`, or exactly the one this daemon was reached on. Only loopback names
-/// count: nothing proxies to this port, so any other `Host` is a DNS rebind.
+/// No `Origin`, or exactly the loopback one this daemon was reached on.
 fn origin_allowed(headers: &axum::http::HeaderMap) -> bool {
     use axum::http::header::{HOST, ORIGIN};
     let mut origins = headers.get_all(ORIGIN).iter();
@@ -328,9 +361,8 @@ fn origin_allowed(headers: &axum::http::HeaderMap) -> bool {
     let Some(host) = headers.get(HOST).and_then(|h| h.to_str().ok()) else {
         return false;
     };
-    let name = host.rsplit_once(':').map_or(host, |(name, _port)| name);
     origins.next().is_none()
-        && matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+        && host_is_loopback(headers)
         && origin.as_bytes()
             == format!("http://{}", host.strip_suffix(":80").unwrap_or(host)).as_bytes()
 }
@@ -484,7 +516,7 @@ pub async fn serve(handles: CoreHandles, config: ServeConfig) -> Result<()> {
 
     let uds_app = app.clone();
     let uds_task = tokio::spawn(async move { axum::serve(uds, uds_app).await });
-    let tcp_task = tokio::spawn(async move { axum::serve(tcp, app).await });
+    let tcp_task = tokio::spawn(async move { axum::serve(tcp, tcp_router(app)).await });
 
     let outcome: Result<()> = tokio::select! {
         r = uds_task => r?.context("unix listener stopped"),
@@ -578,6 +610,64 @@ mod tests {
         let rebound = handshake(Some("http://evil.example".into()), Some("evil.example"));
         assert_eq!(rebound.await, 403);
         server.abort();
+    }
+
+    /// A rebound page's GET carries no `Origin`, only its own `Host`. Over real
+    /// listeners, because the TCP port and the Unix socket answer it differently.
+    #[tokio::test]
+    async fn a_foreign_host_is_refused_on_tcp_but_not_on_the_unix_socket() {
+        use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+        async fn get(mut stream: impl AsyncRead + AsyncWrite + Unpin, headers: &str) -> String {
+            let request = format!("GET /api/health HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            reply.split(' ').nth(1).unwrap().to_string()
+        }
+
+        let app = router(crate::testing::handles());
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap();
+        let path = std::env::temp_dir().join(format!("jcd-host-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let uds = tokio::net::UnixListener::bind(&path).unwrap();
+        let uds_app = app.clone();
+        let uds_server = tokio::spawn(async move { axum::serve(uds, uds_app).await });
+        let tcp_server = tokio::spawn(async move { axum::serve(tcp, tcp_router(app)).await });
+
+        for (headers, expected) in [
+            (format!("Host: {addr}\r\n"), "200"),
+            ("Host: localhost:4290\r\n".into(), "200"),
+            ("Host: LOCALHOST\r\n".into(), "200"),
+            ("Host: [::1]:4290\r\n".into(), "200"),
+            (format!("Host: {addr}\r\nOrigin: http://{addr}\r\n"), "200"),
+            ("Host: evil.example:4290\r\n".into(), "403"),
+            ("Host: 127.0.0.1.evil.example\r\n".into(), "403"),
+            (
+                "Host: evil.example\r\nOrigin: http://evil.example\r\n".into(),
+                "403",
+            ),
+            (
+                "Host: evil.example\r\nX-Forwarded-For: 127.0.0.1\r\n".into(),
+                "403",
+            ),
+            (
+                "Host: evil.example\r\nCf-Access-Jwt-Assertion: x\r\n".into(),
+                "403",
+            ),
+            (String::new(), "403"),
+        ] {
+            let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            assert_eq!(get(stream, &headers).await, expected, "{headers}");
+        }
+        for headers in ["Host: juancoded\r\n", "Host: localhost\r\n"] {
+            let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+            assert_eq!(get(stream, headers).await, "200", "{headers}");
+        }
+        uds_server.abort();
+        tcp_server.abort();
+        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
