@@ -44,6 +44,7 @@ use juancoded_core::model::{
     SessionStatus,
 };
 use juancoded_core::preset::PresetStore;
+use juancoded_core::pricing;
 use juancoded_core::provider::{resolve_provider_bin, IdSource, Providers, SpawnOptions};
 use juancoded_core::pty::{AdoptSpec, PtyEvent, PtyHandle, SpawnSpec};
 use juancoded_core::usage::UsageFold;
@@ -791,7 +792,8 @@ impl SessionRegistry {
             // A revive does not re-apply the model or the preset, which is what the
             // Swift core's revive does too: both are per-spawn knobs, and a resume
             // carries the conversation's own model. The row still records what the
-            // session was created with (`meta.preset` / `meta.pinned_model`).
+            // session was created with (`meta.preset` / `meta.pinned_model`). The one
+            // exception is an Assistant chat's model: see `wake_model`.
             let opts = SpawnOptions {
                 skip_permissions: meta.skip_permissions,
                 model: None,
@@ -1313,7 +1315,8 @@ impl SessionRegistry {
         let id = meta.id.clone();
         let opts = SpawnOptions {
             skip_permissions: meta.skip_permissions,
-            ..Default::default()
+            model: wake_model(&meta),
+            preset: None,
         };
         let (program, args) = self.program_for(
             meta.provider,
@@ -2520,7 +2523,14 @@ impl SessionRegistry {
             rows,
         } = revival;
         let since_ms = now_ms();
-        let opts = live.opts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let model = wake_model(&live.meta.lock().unwrap_or_else(|e| e.into_inner()));
+        let opts = {
+            let mut opts = live.opts.lock().unwrap_or_else(|e| e.into_inner());
+            if model.is_some() {
+                opts.model = model;
+            }
+            opts.clone()
+        };
         let (program, args) =
             self.program_for(provider, &cwd, &start_id, &opts, resume.as_deref())?;
         // Retire whatever pty the session is still holding, or the spawn below
@@ -3482,4 +3492,136 @@ fn in_assistant_folder(cwd: &str) -> bool {
         });
     let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     dir.is_some_and(|d| real(std::path::Path::new(cwd)).starts_with(real(&d)))
+}
+
+/// The model an Assistant chat started with a picked model comes back on: the one it
+/// last ran, so the pick survives a daemon restart and an in-chat `/model` switch is
+/// not undone (juancode-epp0). `None` for every other session, whose CLI decides.
+///
+/// The transcript's name is not always one `--model` takes. OpenCode records the model
+/// without its provider, so only the pick can be passed back; a chat with no billed
+/// request has no name at all. Both fall back to the pick.
+fn wake_model(meta: &SessionMeta) -> Option<String> {
+    let picked = meta.pinned_model.as_deref()?;
+    if !in_assistant_folder(&meta.cwd) {
+        return None;
+    }
+    let usage = meta.usage.as_ref();
+    let last = usage
+        .and_then(|u| u.model.as_deref())
+        .filter(|m| !m.is_empty() && (meta.provider != ProviderId::Opencode || m.contains('/')));
+    let Some(last) = last else {
+        info!(
+            session = meta.id,
+            picked, "last-run model not known; waking on the picked one"
+        );
+        return Some(picked.to_string());
+    };
+    // Claude never writes the `[1m]` that selects the long window, and a conversation
+    // past the short one cannot be resumed without it.
+    let long = meta.provider == ProviderId::Claude
+        && !last.ends_with("[1m]")
+        && (picked
+            .strip_suffix("[1m]")
+            .is_some_and(|base| last.contains(base))
+            || usage
+                .and_then(|u| u.context_tokens)
+                .zip(pricing::context_window(last))
+                .is_some_and(|(held, window)| held > window));
+    Some(format!("{last}{}", if long { "[1m]" } else { "" }))
+}
+
+#[cfg(test)]
+mod wake_model_tests {
+    use super::*;
+    use juancoded_core::model::SessionUsage;
+
+    #[test]
+    fn an_assistant_chat_wakes_on_the_model_it_last_ran() {
+        let assistant = std::env::var("JUANCODE_ORACLE_DIR")
+            .unwrap_or_else(|_| format!("{}/.juancode/oracle", std::env::var("HOME").unwrap()));
+        let wake = |provider, cwd: &str, picked: Option<&str>, last: Option<&str>, held| {
+            let mut meta = SessionMeta::new("s".into(), provider, cwd.into(), "t".into(), 0, false);
+            meta.pinned_model = picked.map(Into::into);
+            meta.usage = last.map(|model| SessionUsage {
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                total_tokens: 0,
+                cost_usd: None,
+                context_tokens: Some(held),
+                context_window: None,
+                model: Some(model.into()),
+            });
+            wake_model(&meta)
+        };
+        let claude =
+            |picked, last, held| wake(ProviderId::Claude, &assistant, Some(picked), last, held);
+        let is = |m: &str| Some(m.to_string());
+
+        assert_eq!(
+            claude("sonnet", None, 0),
+            is("sonnet"),
+            "never ran: the pick"
+        );
+        assert_eq!(
+            claude("opus", Some("claude-haiku-5-5"), 10),
+            is("claude-haiku-5-5"),
+            "an in-chat switch stands"
+        );
+        assert_eq!(
+            claude("opus[1m]", Some("claude-opus-5-6"), 10),
+            is("claude-opus-5-6[1m]"),
+            "the transcript drops the long window; the wake must not"
+        );
+        assert_eq!(
+            claude("opus[1m]", Some("claude-haiku-5-5"), 10),
+            is("claude-haiku-5-5"),
+            "nor carry it onto another model"
+        );
+        assert_eq!(
+            claude("sonnet", Some("claude-opus-5-6"), 300_000),
+            is("claude-opus-5-6[1m]"),
+            "it holds more than the short window"
+        );
+        assert_eq!(
+            wake(
+                ProviderId::Opencode,
+                &assistant,
+                Some("anthropic/claude-opus-5-6"),
+                Some("other-model"),
+                10
+            ),
+            is("anthropic/claude-opus-5-6"),
+            "a name with no provider cannot be passed back"
+        );
+        assert_eq!(
+            wake(ProviderId::Codex, &assistant, Some("a"), Some("b"), 10),
+            is("b")
+        );
+
+        assert_eq!(
+            wake(
+                ProviderId::Claude,
+                &assistant,
+                None,
+                Some("claude-opus-5-6"),
+                10
+            ),
+            None,
+            "no pick: the CLI's own default"
+        );
+        assert_eq!(
+            wake(
+                ProviderId::Claude,
+                "/tmp",
+                Some("opus"),
+                Some("claude-opus-5-6"),
+                10
+            ),
+            None,
+            "not an Assistant chat"
+        );
+    }
 }

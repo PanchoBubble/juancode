@@ -96,6 +96,7 @@ impl Rig {
             cmd.env("JUANCODED_PORT", port.to_string())
                 .env("JUANCODED_SOCKET", dir.join("d.sock"))
                 .env("JUANCODED_DATA_DIR", dir.join("data"))
+                .env("JUANCODE_ORACLE_DIR", dir.join("oracle"))
                 .env("JUANCODE_CLAUDE_BIN", dir.join("fake-claude"))
                 .env("JUANCODE_OWNER_GRACE_SECONDS", "0")
                 .env_remove("JUANCODE_OWNER_PID")
@@ -529,6 +530,58 @@ async fn a_crash_mid_delivery_reports_that_message_and_types_only_the_one_behind
     let typed = typed(&rig);
     assert_eq!(typed.len(), 1, "{typed:?}");
     assert!(typed[0].contains("still waiting"), "{typed:?}");
+}
+
+/// juancode-epp0: the daemon forgot an Assistant chat's picked model with its memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_assistant_chat_keeps_its_picked_model_across_a_restart() {
+    let mut rig = boot_tagged("model", false);
+    let argv = rig.dir.join("typed.log");
+    std::fs::write(
+        rig.dir.join("fake-claude"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nprintf 'FAKE-CLI-READY\\r\\n'\nexec sleep 300\n",
+            argv.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(rig.dir.join("oracle")).unwrap();
+
+    let mut ws = connect(rig.port).await;
+    let mut seen = String::new();
+    let mut ids = Vec::new();
+    for cwd in [rig.dir.join("oracle"), rig.dir.clone()] {
+        send(
+            &mut ws,
+            json!({ "type": "create", "provider": "claude", "cwd": cwd, "model": "sonnet",
+                    "cols": 100, "rows": 30 }),
+        )
+        .await;
+        let created = until(&mut ws, &mut seen, |v, _| v["type"] == "created").await;
+        ids.push(created["session"]["id"].as_str().unwrap().to_string());
+    }
+    drop(ws);
+    rig.crash_and_restart();
+    std::fs::write(&argv, "").unwrap();
+
+    let mut ws = connect(rig.port).await;
+    for (id, model) in ids.iter().zip([true, false]) {
+        send(
+            &mut ws,
+            json!({ "type": "reactivate", "sessionId": id, "cols": 100, "rows": 30 }),
+        )
+        .await;
+        let deadline = Instant::now() + PATIENCE;
+        let line = loop {
+            if let Some(line) = typed(&rig).into_iter().find(|l| l.contains(id.as_str())) {
+                break line;
+            }
+            assert!(Instant::now() < deadline, "the CLI never started");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(line.contains("--resume"), "{line}");
+        assert_eq!(line.contains("--model sonnet"), model, "{line}");
+    }
 }
 
 /// juancode-wz3m: `juancode.sh watch` started a persistent daemon inside the watcher's
