@@ -98,34 +98,71 @@ struct WorkFactsLine: View {
     }
 }
 
-/// A card's split glyph; while its session is one of two open panes it is that pane's L or R.
-struct SplitButton: View {
-    let session: String?
+struct CardPaneBadge: View {
+    let card: DenseMapList.Card
     let panes: [String]
-    let contains: (String) -> Bool
-    let split: (String) -> Void
-
-    init(session: String?, panes: [String], contains: @escaping (String?) -> Bool, split: @escaping (String) -> Void) {
-        self.session = session
-        self.panes = panes
-        self.contains = { contains($0) }
-        self.split = split
-    }
 
     var body: some View {
-        if panes.count == 2, let side = panes.firstIndex(where: contains) {
+        if panes.count == 2, let side = panes.firstIndex(where: card.contains) {
             PaneBadge(first: side == 0)
-        } else if let session, TerminalBackend.shared.useGhostty {
-            Button { split(session) } label: {
-                Image(systemName: "rectangle.split.2x1.fill").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                    .frame(width: 22, height: 20).background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).clickCursor()
-            .disabled(panes.contains(where: contains))
-            .help(panes.isEmpty ? "Open it; the next one you split opens beside it" : "Open beside the open session")
-            .accessibilityLabel("Open in split")
         }
+    }
+}
+
+// Catch Control-click before AppKit routes it to the context menu.
+struct SecondaryClick: NSViewRepresentable {
+    let controlOnly: Bool
+    let action: (() -> Void)?
+
+    init(id: String?, split: @escaping (String) -> Void) {
+        controlOnly = true
+        action = id.map { id in { split(id) } }
+    }
+
+    init(action: @escaping () -> Void) {
+        controlOnly = false
+        self.action = action
+    }
+
+    func makeNSView(context: Context) -> Catcher { Catcher() }
+    func updateNSView(_ view: Catcher, context: Context) {
+        view.action = action
+        view.controlOnly = controlOnly
+    }
+
+    final class Catcher: NSView {
+        var controlOnly = true
+        var action: (() -> Void)?
+        private var monitor: Any?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                let right = event.type == .rightMouseDown
+                guard right || event.modifierFlags.contains(.control) else { return event }
+                let point = event.locationInWindow, number = event.windowNumber
+                let handled = MainActor.assumeIsolated {
+                    guard let self, let action = self.action, !right || !self.controlOnly,
+                          self.window?.windowNumber == number,
+                          !self.isHiddenOrHasHiddenAncestor, self.visibleRect.contains(self.convert(point, from: nil)) else { return false }
+                    action()
+                    return true
+                }
+                return handled ? nil : event
+            }
+        }
+    }
+}
+
+extension View {
+    func pastWorkSplit(_ id: String?, split: @escaping (String) -> Void) -> some View {
+        contextMenu {
+            if let id { Button("Open in Split") { split(id) } }
+        }
+        .overlay { SecondaryClick(id: id, split: split) }
     }
 }
 

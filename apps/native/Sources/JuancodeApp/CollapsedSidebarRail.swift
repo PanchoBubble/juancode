@@ -40,8 +40,8 @@ extension AppModel {
 
 /// The projects sidebar collapsed to a 56pt icon rail (juancode-jx9m.13,
 /// designs/sidebar-collapsed-history-status.fig "Collapsed sidebar / A"): open and
-/// working totals, a tile per open project with the header's two counts as corner
-/// badges, then Assistant, Oracle and My tasks. Any tile brings the sidebar back.
+/// working totals, a tile per open project with the header's two counts below
+/// it, then Assistant, Oracle and My tasks. Any tile brings the sidebar back.
 struct CollapsedSidebarRail: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -107,46 +107,19 @@ struct CollapsedSidebarRail: View {
     }
 
     private func projectTile(_ tile: CollapsedRail.Tile) -> some View {
-        let current = currentProject == tile.project
-        return Button {
+        ProjectIcon(tile: tile, current: currentProject == tile.project) {
             model.projectsSidebarVisible = true
             _ = model.pickOnAgentMap(.project(tile.project))
-        } label: {
-            Text(tile.initials)
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(SidebarStyle.projectName)
-                .frame(width: 40, height: 40)
-                .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    if current {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(SidebarStyle.projectName, lineWidth: 1)
-                    }
-                }
-                .frame(width: 56, height: 50)
-                .overlay(alignment: .topTrailing) {
-                    if tile.open > 0 { badge(tile.open, fill: WorkspaceTheme.accent, ink: AgentMapStyle.badgeInk) }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if tile.working > 0 {
-                        badge(tile.working, fill: SidebarStyle.workingPill, ink: SidebarStyle.working,
-                              stroke: SidebarStyle.working)
-                    }
-                }
-                .contentShape(Rectangle())
         }
-        .help("\(tile.name) · \(tile.open) open · \(tile.working) working")
-        .accessibilityLabel("\(tile.name), \(tile.open) open, \(tile.working) working")
     }
 
-    private func badge(_ count: Int, fill: Color, ink: Color, stroke: Color? = nil) -> some View {
+    private func badge(_ count: Int, fill: Color, ink: Color) -> some View {
         Text("\(count)")
             .font(.system(size: 9, weight: .bold).monospacedDigit())
             .foregroundStyle(ink)
             .padding(.horizontal, 4)
             .frame(minWidth: 17, minHeight: 15)
             .background(fill, in: Capsule())
-            .overlay { if let stroke { Capsule().strokeBorder(stroke, lineWidth: 1) } }
             .fixedSize()
             .padding(.trailing, 2)
     }

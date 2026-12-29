@@ -191,13 +191,13 @@ import JuancodeWire
         let map = AgentMap.build(sessions: [row], activities: ["solo": .busy], chains: ChainBook([]),
                                  handoffs: [], trackedPrs: [], questionAskers: [])
         let groups = MapProjects.groups(map) { _ in row.cwd }
-        var opened: [String] = [], tucks = 0
+        var opened: [String] = [], splits: [String] = [], tucks = 0
         let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 432, height: 500),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: groups, selected: "solo",
                                                            openSession: { opened.append($0) },
-                                                           backgroundTap: { tucks += 1 }).environment(model))
+                                                           splitSession: { splits.append($0) }, backgroundTap: { tucks += 1 }).environment(model))
         window.contentView = host
         window.orderBack(nil)
         defer { window.close() }
@@ -220,6 +220,11 @@ import JuancodeWire
         #expect(opened.isEmpty)
         let card = try #require(HintRegistry.shared.targets(in: window).last)
         await click(CGPoint(x: card.frame.midX, y: card.frame.midY))
+        let control = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: CGPoint(x: card.frame.midX, y: card.frame.midY),
+            modifierFlags: .control, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        NSApp.sendEvent(control)
+        #expect(splits == ["solo"])
         #expect(opened == ["solo"])
         #expect(tucks == 1)
     }
@@ -350,7 +355,7 @@ import JuancodeWire
         #expect(active2[1].sessions.first?.status.state == .working)
     }
 
-    @Test func swarmBrowserKeepsLiveDoneSessionsVisibleUnderDefaultAllFilter() {
+    @Test func swarmBrowserShowsActiveThenEveryFinishedSession() {
         func pebble(_ id: String, _ state: MapState, gone: Bool, role: String? = nil) -> MapSession {
             MapSession(id: id, seatKey: id, title: id, role: role,
                        status: MapStatus(state: state, processGone: gone),
@@ -364,29 +369,24 @@ import JuancodeWire
                 pebble("exited-child", .done, gone: true),
             ]
         )
-        #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .all, expanded: false).map(\.id)
-                == ["working-child", "live-orch"])
-        #expect(AgentMapSwarmBrowser.collapsibleFinished(in: mixed).map(\.id) == ["exited-child"])
-        #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .all, expanded: true).map(\.id)
+        #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .all).map(\.id)
                 == ["working-child", "live-orch", "exited-child"])
-        #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .finished, expanded: false).map(\.id)
+        #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .finished).map(\.id)
                 == ["live-orch", "exited-child"])
 
-        // When only live .done + exited .done exist, default All still shows live .done and collapses exited .done.
         let doneOnlyWithLive = DenseMapList.Card(
             id: "swarm:l", title: "Live only", chain: "l",
             sessions: [pebble("live-orch", .done, gone: false), pebble("exited-child", .done, gone: true)]
         )
-        #expect(AgentMapSwarmBrowser.visibleSessions(in: doneOnlyWithLive, filter: .all, expanded: false).map(\.id)
-                == ["live-orch"])
-        #expect(AgentMapSwarmBrowser.collapsibleFinished(in: doneOnlyWithLive).map(\.id) == ["exited-child"])
+        #expect(AgentMapSwarmBrowser.visibleSessions(in: doneOnlyWithLive, filter: .all).map(\.id)
+                == ["live-orch", "exited-child"])
 
         // Fully exited card shows every session immediately under default All.
         let allExited = DenseMapList.Card(
             id: "swarm:e", title: "Exited", chain: "e",
             sessions: [pebble("a", .done, gone: true), pebble("b", .exited, gone: true)]
         )
-        #expect(AgentMapSwarmBrowser.visibleSessions(in: allExited, filter: .all, expanded: false).map(\.id)
+        #expect(AgentMapSwarmBrowser.visibleSessions(in: allExited, filter: .all).map(\.id)
                 == ["a", "b"])
     }
 }

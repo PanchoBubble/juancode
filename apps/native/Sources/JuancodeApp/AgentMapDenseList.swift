@@ -358,10 +358,12 @@ struct AgentMapDenseList: View {
             }
             .buttonStyle(.plain).clickCursor().help("Open its session again")
             .mapHintTarget(entry.id) { openCard(entry.card) }
+            CardPaneBadge(card: entry.card, panes: panes)
             addButton(entry, title: "+ Add")
         }
         .padding(.horizontal, 10).frame(height: 42).modifier(WorkCard(selected: isOpen(entry.card)))
         .contextMenu { cardMenu(entry.card, watched: watched) }
+        .overlay { SecondaryClick(id: entry.card.terminalSessionId ?? entry.card.sessions.first?.id, split: splitSession) }
     }
 
     private func addButton(_ entry: PastWorkEntry, title: String = "+ Add to it") -> some View {
@@ -379,9 +381,9 @@ struct AgentMapDenseList: View {
         }
         let rest = lanes.projects.filter { tile in !chips.contains { $0.id == tile.id } }
         return HStack(spacing: 7) {
-            projectChip(stacked ? "All" : "All projects", count: lanes.projects.reduce(0) { $0 + $1.open }, on: current == nil) { model.agentMapProject = nil }
+            filterChip(stacked ? "All" : "All projects", count: lanes.projects.reduce(0) { $0 + $1.open }, on: current == nil) { model.agentMapProject = nil }
             ForEach(chips) { tile in
-                projectChip(MapProjects.name(tile.id), count: tile.open, project: tile.id, on: current == tile.id) {
+                filterChip(MapProjects.name(tile.id), count: tile.open, project: tile.id, on: current == tile.id) {
                     model.agentMapProject = current == tile.id ? nil : tile.id
                 }
             }
@@ -404,21 +406,6 @@ struct AgentMapDenseList: View {
                 Text("= context used in that session").foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
             }
         }
-    }
-
-    private func projectChip(_ title: String, count: Int, project: String? = nil, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Text(title).font(.system(size: 12, weight: on || project != nil ? .semibold : .regular)).lineLimit(1)
-                    .foregroundStyle(project.map(AgentMapStyle.project) ?? AgentMapStyle.label)
-                if count > 0 { Text("\(count)").monospacedDigit().foregroundStyle(AgentMapStyle.labelDim) }
-            }
-            .padding(.horizontal, 9).frame(height: 26)
-            .background(on ? WorkStyle.selectedFill : WorkStyle.cardFill, in: RoundedRectangle(cornerRadius: 13, style: .circular))
-            .overlay(RoundedRectangle(cornerRadius: 13, style: .circular).strokeBorder(on ? WorkStyle.accentEdge : WorkStyle.cardEdge))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).clickCursor().accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func projectStrip(_ tiles: [ProjectTile], width: Double) -> some View {
@@ -502,8 +489,7 @@ struct AgentMapDenseList: View {
                 WorkspaceIconButton(label: "Stop watching \(card.title)", systemImage: "eye.fill", isSelected: true) { toggleWatch(card) }
             }
             Text(shortAge(lanes.updated[card.id] ?? 0)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
-            SplitButton(session: card.terminalSessionId ?? card.sessions.first?.id, panes: panes, contains: card.contains,
-                        split: splitSession)
+            CardPaneBadge(card: card, panes: panes)
         }
     }
 
@@ -519,8 +505,9 @@ struct AgentMapDenseList: View {
     /// Whose it is and where it stands, then one line: the question, or what is running.
     private func activeCard(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
         let needsYou = lanes.needsYou.contains(card.id)
+        let request = needsYou ? ask(card) : nil
         return VStack(alignment: .leading, spacing: 4) {
-            cardTop(card, lanes: lanes, needsYou: needsYou).frame(height: 18)
+            cardTop(card, lanes: lanes, request: request).frame(height: 20)
             HStack(spacing: 8) {
                 if let lead = card.sessions.first {
                     AgentMapListSessionIcon(session: lead, size: 20, open: { openSession(lead.id) })
@@ -534,20 +521,20 @@ struct AgentMapDenseList: View {
                 if lanes.watched.contains(card.id) {
                     WorkspaceIconButton(label: "Stop watching \(card.title)", systemImage: "eye.fill", isSelected: true) { toggleWatch(card) }
                 }
-                SplitButton(session: card.terminalSessionId ?? card.sessions.first?.id, panes: panes, contains: card.contains,
-                            split: splitSession)
+                CardPaneBadge(card: card, panes: panes)
             }.frame(height: 20)
             Group {
-                if needsYou { ask(card) } else { runningLine(card) }
+                if let request { askLine(request) } else { runningLine(card) }
             }.frame(maxWidth: .infinity, alignment: .leading).frame(height: 20)
             cardFooter(card)
         }
         .padding(.horizontal, 10).frame(height: Self.cardHeight)
         .modifier(WorkCard(selected: needsYou || isOpen(card)))
         .contextMenu { cardMenu(card, watched: lanes.watched.contains(card.id)) }
+        .overlay { SecondaryClick(id: card.terminalSessionId ?? card.sessions.first?.id, split: splitSession) }
     }
 
-    private func cardTop(_ card: DenseMapList.Card, lanes: Lanes, needsYou: Bool) -> some View {
+    private func cardTop(_ card: DenseMapList.Card, lanes: Lanes, request: Request?) -> some View {
         let project = lanes.projectOf[card.id]
         let others = project?.others ?? 0
         let working = card.sessions.first.map(DenseMapList.isWorking) == true
@@ -557,9 +544,10 @@ struct AgentMapDenseList: View {
             if others > 0 { Text("+\(others) project\(others == 1 ? "" : "s")").foregroundStyle(AgentMapStyle.labelDim) }
             Spacer(minLength: 4)
             Group {
-                if needsYou {
-                    Text("Needs you").fontWeight(.semibold).foregroundStyle(AgentMapStyle.ink)
-                        .padding(.horizontal, 7).frame(height: 18).background(WorkspaceTheme.accent, in: Capsule())
+                if let request {
+                    Button("Needs you", action: request.action)
+                        .buttonStyle(WorkButtonStyle(kind: .primary, height: 20))
+                        .help(request.help)
                 } else {
                     HStack(spacing: 5) {
                         Circle().strokeBorder(working ? AgentMapStyle.color(.working) : AgentMapStyle.label.opacity(0.75), lineWidth: working ? 3.5 : 1.5)
@@ -571,36 +559,46 @@ struct AgentMapDenseList: View {
         }.lineLimit(1)
     }
 
-    /// What it asks, cut to one line, and the one way to answer: options are sentences, too long
-    /// for buttons, so Answer opens the question with all of them.
-    @ViewBuilder private func ask(_ card: DenseMapList.Card) -> some View {
+    private struct Request {
+        let text: String
+        let help: String
+        let hint: String
+        var blocked: MapSession? = nil
+        let action: () -> Void
+    }
+
+    private func ask(_ card: DenseMapList.Card) -> Request? {
         if let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions) {
             let text = OutputInbox.preview(question.text)
-            askLine(text, help: text, hint: "question:\(question.id)", button: "Answer") { reply(question) }
-        } else if let terminal = card.sessions.first(where: { $0.status.state == .needsYou }) {
-            askLine("Asking in its terminal", help: terminal.title, hint: "terminal-prompt:\(terminal.id)", button: "Answer") { openSession(terminal.id) }
-        } else if let blocked = card.sessions.first(where: { ChainStatus.of($0).reason != nil }),
-                  let reason = ChainStatus.of(blocked).reason {
-            HStack(spacing: 4) {
-                askLine("Blocked · \(reason)", help: "\(blocked.title): \(reason)", hint: "blocked:\(blocked.id)", button: "Open") { openSession(blocked.id) }
-                // A failure with nothing to do folds into Done (juancode-jx9m.15).
+            return Request(text: text, help: text, hint: "question:\(question.id)") { reply(question) }
+        }
+        if let terminal = card.sessions.first(where: { $0.status.state == .needsYou }) {
+            return Request(text: "Asking in its terminal", help: terminal.title, hint: "terminal-prompt:\(terminal.id)") {
+                openSession(terminal.id)
+            }
+        }
+        guard let blocked = card.sessions.first(where: { ChainStatus.of($0).reason != nil }),
+              let reason = ChainStatus.of(blocked).reason else { return nil }
+        return Request(text: "Blocked · \(reason)", help: "\(blocked.title): \(reason)", hint: "blocked:\(blocked.id)",
+                       blocked: blocked) { openSession(blocked.id) }
+    }
+
+    private func askLine(_ request: Request) -> some View {
+        HStack(spacing: 8) {
+            Button(action: request.action) {
+                Text(request.text).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou)).help(request.help)
+            .mapHintTarget(request.hint, action: request.action)
+            if let blocked = request.blocked {
+                Button("Open", action: request.action).buttonStyle(WorkButtonStyle(kind: .primary, height: 20)).fixedSize()
                 if blocked.status.state == .failed {
                     WorkspaceIconButton(label: "Acknowledge: nothing to do", systemImage: "xmark") {
                         model.acknowledgeFailure(blocked.id)
                     }
                 }
             }
-        }
-    }
-
-    private func askLine(_ text: String, help: String, hint: String, button: String, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
-            Button(action: action) {
-                Text(text).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou)).help(help).mapHintTarget(hint, action: action)
-            Button(button, action: action).buttonStyle(WorkButtonStyle(kind: .primary, height: 20)).fixedSize()
         }
     }
 
@@ -656,6 +654,7 @@ struct AgentMapDenseList: View {
         }
         .padding(11).modifier(WorkCard(selected: isOpen(entry.card)))
         .contextMenu { cardMenu(entry.card, watched: lanes.watched.contains(entry.id)) }
+        .overlay { SecondaryClick(id: entry.card.terminalSessionId ?? entry.card.sessions.first?.id, split: splitSession) }
     }
 
     /// "Edit SidebarChainRow.swift" while a call runs, nil when the session is not working.
@@ -683,12 +682,9 @@ struct AgentMapDenseList: View {
 
     /// A session's right-click actions, as the deleted map pebble had them (sidebar row menu, tucked handle).
     @ViewBuilder private func sessionMenu(_ id: String) -> some View {
+        Button("Open in Split") { splitSession(id) }
+        Button("Open Terminal") { openSession(id) }
         if let meta = model.sessions.first(where: { $0.id == id }) {
-            Text(meta.title)
-            if !panes.isEmpty, !panes.contains(id) {
-                Button("Open in Split") { splitSession(id) }
-            }
-            Button("Open Terminal") { openSession(id) }
             if TerminalBackend.shared.useGhostty, model.liveSession(id) != nil,
                !model.sessionPopOuts.poppedOut.contains(id) {
                 Button("Pop Out") {
@@ -850,6 +846,21 @@ struct AgentMapListSessionIcon: View {
     }
 }
 
+@MainActor private func filterChip(_ title: String, count: Int, project: String? = nil, on: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        HStack(spacing: 5) {
+            Text(title).font(.system(size: 12, weight: on || project != nil ? .semibold : .regular)).lineLimit(1)
+                .foregroundStyle(project.map(AgentMapStyle.project) ?? AgentMapStyle.label)
+            if count > 0 { Text("\(count)").monospacedDigit().foregroundStyle(AgentMapStyle.labelDim) }
+        }
+        .padding(.horizontal, 9).frame(height: 26)
+        .background(on ? WorkStyle.selectedFill : WorkStyle.cardFill, in: RoundedRectangle(cornerRadius: 13, style: .circular))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .circular).strokeBorder(on ? WorkStyle.accentEdge : WorkStyle.cardEdge))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).clickCursor().accessibilityAddTraits(on ? .isSelected : [])
+}
+
 struct AgentMapSwarmBrowser: View {
     let card: DenseMapList.Card
     let projects: [String: String]
@@ -858,95 +869,78 @@ struct AgentMapSwarmBrowser: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var filter = Filter.all
-    @State private var expanded = false
 
     enum Filter: String, CaseIterable { case all = "All", needsYou = "Needs you", running = "Running", finished = "Done" }
 
-    static func collapsibleFinished(in card: DenseMapList.Card) -> [MapSession] {
-        card.sessions.filter { DenseMapList.isFinished($0) && $0.status.processGone }
-    }
-
-    static func visibleSessions(in card: DenseMapList.Card, filter: Filter, expanded: Bool) -> [MapSession] {
-        let showAll = expanded || DenseMapList.isCompleted(card)
-        func sortRank(_ session: MapSession) -> Int {
-            if !DenseMapList.isFinished(session) { return 0 }
-            return session.status.processGone ? 2 : 1
+    static func visibleSessions(in card: DenseMapList.Card, filter: Filter) -> [MapSession] {
+        switch filter {
+        case .all: card.sessions.filter { !DenseMapList.isFinished($0) } + card.finished
+        case .running: card.sessions.filter(DenseMapList.isWorking)
+        case .needsYou: card.sessions.filter { $0.status.state == .needsYou }
+        case .finished: card.finished
         }
-        return card.sessions.filter { session in
-            switch filter {
-            case .all: showAll || !DenseMapList.isFinished(session) || !session.status.processGone
-            case .running: session.status.state == .working || session.status.state == .starting
-            case .needsYou: session.status.state == .needsYou
-            case .finished: DenseMapList.isFinished(session)
-            }
-        }.sorted { sortRank($0) < sortRank($1) }
-    }
-
-    private var shown: [MapSession] {
-        Self.visibleSessions(in: card, filter: filter, expanded: expanded)
     }
 
     var body: some View {
+        let shown = Self.visibleSessions(in: card, filter: filter)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(card.title).font(.system(size: 16, weight: .semibold)).lineLimit(2)
                 Spacer()
-                Button { dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Close swarm sessions")
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).help("Close swarm sessions").keyboardShortcut(.cancelAction)
             }
-            Text("\(Set(card.sessions.compactMap { projects[$0.id] }).count) projects · \(card.sessions.count) sessions")
-                .foregroundStyle(AgentMapStyle.labelDim)
-            Picker("Status", selection: $filter) {
-                ForEach(Filter.allCases, id: \.self) { Text("\($0.rawValue) \(count($0))").tag($0) }
-            }.pickerStyle(.segmented)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    let byProject = Dictionary(grouping: shown) { projects[$0.id] ?? "" }
-                    ForEach(byProject.keys.sorted(), id: \.self) { project in
-                        HStack {
-                            Text(project.isEmpty ? "Oracle / other" : MapProjects.name(project)).fontWeight(.semibold)
-                            Spacer()
-                            let members = card.sessions.filter { (projects[$0.id] ?? "") == project }
-                            let done = members.filter { DenseMapList.isFinished($0) }.count
-                            Text("\(members.count - done) active · \(done) done").foregroundStyle(AgentMapStyle.labelDim).font(.system(size: 10))
-                        }.padding(.top, 4)
-                        ForEach(byProject[project] ?? []) { session in row(session) }
-                    }
-                    if shown.isEmpty { Text("No sessions match this filter").foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 16) }
-                    let collapsible = Self.collapsibleFinished(in: card)
-                    if filter == .all && !DenseMapList.isCompleted(card) && !collapsible.isEmpty {
-                        Button(expanded ? "Hide \(collapsible.count) finished sessions" : "Show \(collapsible.count) finished sessions") { expanded.toggle() }
-                            .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).padding(.vertical, 5)
-                    }
+            HStack(spacing: 6) {
+                ForEach(Filter.allCases, id: \.self) { choice in
+                    filterChip(choice.rawValue, count: Self.visibleSessions(in: card, filter: choice).count,
+                               on: choice == filter) { filter = choice }
                 }
             }
-            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    section("Active", shown.filter { !DenseMapList.isFinished($0) })
+                    section("Done", shown.filter(DenseMapList.isFinished))
+                    if shown.isEmpty { Text("No sessions match this filter").foregroundStyle(AgentMapStyle.labelDim) }
+                }
+            }
         }
-        .padding(16).frame(width: 432, height: 560)
+        .padding(16).frame(width: 600, height: 640)
         .font(.system(size: 11)).foregroundStyle(AgentMapStyle.label).background(WorkspaceTheme.panel)
     }
 
-    private func row(_ session: MapSession) -> some View {
-        let isSelected = selected != nil && (session.id == selected || session.predecessors.contains(selected!))
-        return Button { dismiss(); openSession(session.id) } label: {
-            HStack(spacing: 8) {
-                AgentMapListSessionIcon(session: session, interactive: false, open: {})
-                Text(session.title + (session.role == "orchestrator" ? " · Lead" : ""))
-                    .lineLimit(2).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-                Text(AgentMapStyle.name(session.status.state)).foregroundStyle(AgentMapStyle.color(session.status.state))
-                if let meta = model.sessions.first(where: { $0.id == session.id }) {
-                    Text(shortAge(meta.updatedAt)).foregroundStyle(AgentMapStyle.labelDim)
-                }
-            }.padding(8).background(.white.opacity(isSelected ? 0.09 : 0.04), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(isSelected ? AgentMapStyle.leadRing : .clear, lineWidth: 1.5))
-        }.buttonStyle(.plain).mapHintTarget("session:\(session.id)") { dismiss(); openSession(session.id) }
+    @ViewBuilder private func section(_ title: String, _ sessions: [MapSession]) -> some View {
+        if !sessions.isEmpty {
+            Text("\(title) \(sessions.count)").foregroundStyle(AgentMapStyle.labelDim)
+                .padding(.top, 6).accessibilityAddTraits(.isHeader)
+            ForEach(sessions) { row($0) }
+        }
     }
 
-    private func count(_ filter: Filter) -> Int {
-        switch filter {
-        case .all: card.sessions.count
-        case .running: card.sessions.filter { $0.status.state == .working || $0.status.state == .starting }.count
-        case .needsYou: card.sessions.filter { $0.status.state == .needsYou }.count
-        case .finished: card.finished.count
-        }
+    private func row(_ session: MapSession) -> some View {
+        let isSelected = selected.map { session.id == $0 || session.predecessors.contains($0) } ?? false
+        let active = !DenseMapList.isFinished(session)
+        let state = session.status.state
+        return Button { dismiss(); openSession(session.id) } label: {
+            HStack(spacing: 8) {
+                if active { Circle().fill(AgentMapStyle.color(state)).frame(width: 8, height: 8) }
+                Text(session.title).font(.system(size: 13, weight: active ? .semibold : .regular))
+                if session.role == "orchestrator" { Text("Lead").foregroundStyle(AgentMapStyle.labelDim) }
+                if let project = projects[session.id] {
+                    Text(MapProjects.name(project)).foregroundStyle(AgentMapStyle.project(project))
+                }
+                Spacer(minLength: 4)
+                if state == .needsYou {
+                    Text("Needs you").fontWeight(.semibold).foregroundStyle(AgentMapStyle.ink)
+                        .padding(.horizontal, 8).frame(height: 20).background(WorkspaceTheme.accent, in: RoundedRectangle(cornerRadius: 6))
+                } else {
+                    if active { Text(AgentMapStyle.name(state)) }
+                    if let meta = model.resultSessionsById[session.id] {
+                        Text(shortAge(meta.updatedAt)).foregroundStyle(AgentMapStyle.labelDim)
+                    }
+                }
+            }
+            .lineLimit(1).padding(.horizontal, 8).frame(height: 36).contentShape(Rectangle())
+            .background(.white.opacity(isSelected || state == .needsYou ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 6))
+        }.buttonStyle(.plain).mapHintTarget("session:\(session.id)") { dismiss(); openSession(session.id) }
     }
 }

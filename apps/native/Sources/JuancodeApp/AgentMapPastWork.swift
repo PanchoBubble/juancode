@@ -216,6 +216,7 @@ struct AgentMapPastWork: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { target = PastWorkTarget(card: entry.id) }
         .mapHintTarget("past:\(entry.id)") { target = PastWorkTarget(card: entry.id) }
+        .pastWorkSplit(entry.lead?.id, split: splitSession)
     }
 
     private func snippet(_ text: String) -> some View {
@@ -339,13 +340,14 @@ private struct PastWorkDetail: View {
                     }
                 }
                 Spacer(minLength: 4)
-                SplitButton(session: entry.lead?.id, panes: panes, contains: entry.card.contains, split: splitSession)
+                CardPaneBadge(card: entry.card, panes: panes)
             }
             HStack(spacing: 6) {
                 PastOutcomeLabel(outcome: entry.outcome)
                 Text("· \(finished)").foregroundStyle(AgentMapStyle.labelDim)
             }
         }
+        .pastWorkSplit(entry.lead?.id, split: splitSession)
     }
 
     private var finished: String {
@@ -405,6 +407,7 @@ private struct PastWorkDetail: View {
         }
         .buttonStyle(.plain).clickCursor().help("Open \(session.title)")
         .mapHintTarget("session:\(session.id)") { openSession(session.id) }
+        .pastWorkSplit(session.id, split: splitSession)
     }
 
     @ViewBuilder private func links(_ report: WorkReport?) -> some View {
