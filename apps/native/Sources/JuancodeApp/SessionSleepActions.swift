@@ -17,7 +17,7 @@ extension AppModel {
     func sleepSession(_ id: String) {
         guard let session = core.liveSession(id), session.isRunning else { return }
         session.markDormant(reason: .manual, audit: [:])
-        killSession(id)
+        stopSession(id)
     }
 
     /// Sleep every idle session in `cwd`'s project — the "I need my RAM back now"

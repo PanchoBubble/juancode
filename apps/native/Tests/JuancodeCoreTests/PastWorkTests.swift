@@ -75,10 +75,12 @@ import JuancodeWire
 
         // Kept across a lead handoff, replaced by the next move of the same card.
         let handedOff = DenseMapList.Card(id: "session:b", title: "b", sessions: [session("b", .done, predecessors: ["a"])])
-        let stored = LaneMove.decode(LaneMove.recording(idle, past: true, at: at, in: [], chains: ChainBook([])))
+        let stored = LaneMove.decode(LaneMove.encode(LaneMove.recording(idle, past: true, at: at, in: [], chains: ChainBook([]))))
         #expect(LaneMove.of(handedOff, in: stored, chains: ChainBook([])) == move)
-        let again = LaneMove.decode(LaneMove.recording(handedOff, past: false, at: late, in: stored, chains: ChainBook([])))
+        let again = LaneMove.recording(handedOff, past: false, at: late, in: stored, chains: ChainBook([]))
         #expect(again == [LaneMove(card: "session:b", at: late, past: false)])
+        // As older versions saved it.
+        #expect(LaneMove.decode(#"[{"card":"session:a","at":\#(at),"past":true}]"#) == [move])
     }
 
     @Test func factsSumTheLineageAndReadTheLeadsContext() {

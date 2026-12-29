@@ -151,6 +151,8 @@ final class AppModel {
                 if standing != acknowledgedFailures { acknowledgedFailures = standing }
             }
             followHandoff()
+            // Before the fold below: `resultSessionsById` still holds each row as it was.
+            noteStopsAndResumes(inPlacePatch.map { [$0] } ?? sessions)
             if inPlacePatch == nil { refreshDesignProjects() }
             refreshResultSessions()
         }
@@ -671,6 +673,7 @@ final class AppModel {
         self.needsYouDismissalsDefaults = dismissalsDefaults
         self.needsYouDismissals = NeedsYouDismissals.load(from: dismissalsDefaults)
         self.openedSessions = OpenedSessions.load(from: dismissalsDefaults, now: nowMs())
+        self.laneMoves = LaneMove.decode(dismissalsDefaults.string(forKey: Self.laneMovesKey) ?? "[]")
         // The GitHub panel reads the PR surface off the core over HTTP, so it needs the
         // route and — on a core that advertises no `github` — the sentence saying why
         // there is none. Handed over once: `core` never changes for the life of a run.
@@ -826,6 +829,16 @@ final class AppModel {
     /// sessions (handled by the dock) since they aren't selectable from the sidebar.
     var unreadSessionMetas: [SessionMeta] {
         sessions.filter { unreadSessions.contains($0.id) && $0.cwd != OraclePaths.controlDir }
+    }
+
+    static let laneMovesKey = "agentMap.laneMoves"
+    /// Cards the owner moved between Active and Past work, by hand or by closing them.
+    private(set) var laneMoves: [LaneMove] = [] {
+        didSet {
+            if laneMoves != oldValue {
+                needsYouDismissalsDefaults.set(LaneMove.encode(laneMoves), forKey: Self.laneMovesKey)
+            }
+        }
     }
 
     /// When the owner last had each session open; what keeps finished work nobody saw in Active.
@@ -4442,7 +4455,7 @@ final class AppModel {
     /// when running). Archiving is refused, on every path, while the session has an open question or an unacknowledged
     /// failure (`MapExit.archiveRefusal`, juancode-l4im.8); false when it was.
     @discardableResult
-    func setArchived(_ id: String, _ archived: Bool) -> Bool {
+    func setArchived(_ id: String, _ archived: Bool, closing: Bool = false) -> Bool {
         if archived, let refusal = archiveRefusal(id) {
             let title = sessions.first { $0.id == id }?.title ?? id
             errorMessage = "\(title) stays visible. \(refusal.reason)."
@@ -4452,6 +4465,14 @@ final class AppModel {
             s.setArchived(archived)
         } else {
             core.setArchived(id, archived: archived)
+        }
+        // Archiving on purpose hides the row; only a close leaves an archived one in Past work.
+        if archived, !closing {
+            laneMoves = laneMoves.map { move in
+                var move = move
+                move.sessions?.removeAll { $0 == id }
+                return move
+            }
         }
         refresh()
         return true
@@ -4510,11 +4531,13 @@ final class AppModel {
     /// The row's × and ⌘W.
     func closeKeepingHistory(_ id: String) {
         LocalAnalytics.track("sessionAction.closeKeepingHistory", sessionId: id)
-        killSession(id)
+        stopSession(id)
+        // Also for an agent that had already ended: closing it is what says it is done.
+        ownerClosed(id)
         // Closing it yourself acknowledges its failure, which the kill itself may have caused
         // (a killed chat exits -1); the archive refusal then only guards an open question.
         acknowledgedFailures.insert(id)
-        setArchived(id, true)
+        setArchived(id, true, closing: true)
     }
 
     // MARK: - Recurring tasks (juancode-dgp)
@@ -6873,6 +6896,56 @@ final class AppModel {
         // here would be this process racing the daemon for the same path.
     }
 
+    /// The owner closing a session. The app's own stops (sleep) call `stopSession`.
+    func killSession(_ id: String) {
+        guard isLive(id) else { return }
+        stopSession(id)
+        ownerClosed(id)
+    }
+
+    /// Moves `id`'s card to Past work when closing it leaves none of the card's sessions running.
+    private func ownerClosed(_ id: String) {
+        guard resultSessionsById[id]?.kind == .agent else { return }
+        let layout = DenseMapList.layout(map: agentMap, sessions: resultSessions, chains: chains,
+                                         selected: id, projectOf: \.cwd)
+        guard let card = (layout.watched + layout.live + layout.older).first(where: { $0.contains(sessionId: id) })
+        else { return }
+        let ids = card.sessions.flatMap { [$0.id] + $0.predecessors }
+        // A sibling closed a moment ago is still live until its exit lands.
+        guard !ids.contains(where: { $0 != id && isLive($0) && !stoppedPanes.contains($0) }) else { return }
+        moveCard(card, past: true)
+    }
+
+    func moveCard(_ card: DenseMapList.Card, past: Bool) {
+        laneMoves = LaneMove.recording(card, past: past, at: nowMs(), in: laneMoves, chains: chains,
+                                       sessions: card.sessions.flatMap { [$0.id] + $0.predecessors })
+    }
+
+    /// The two changes to a row that move a card, whoever made them: a remote client's close
+    /// (archive, then kill, straight to the daemon) and a resume from anywhere.
+    private func noteStopsAndResumes(_ rows: [SessionMeta]) {
+        func running(_ m: SessionMeta) -> Bool { m.status == .running && !m.dormant }
+        for meta in rows {
+            guard let old = resultSessionsById[meta.id], running(old) != running(meta) else { continue }
+            if !running(meta) {
+                // Ended, not slept: only a close both archives and ends a session.
+                if meta.archived, meta.status != .running { ownerClosed(meta.id) }
+                continue
+            }
+            stoppedPanes.remove(meta.id)
+            guard laneMoves.contains(where: { $0.past && $0.sessions?.contains(meta.id) == true }) else { continue }
+            laneMoves = laneMoves.map { move in
+                guard move.past, move.sessions?.contains(meta.id) == true else { return move }
+                var back = move
+                back.past = false
+                back.at = nowMs()
+                return back
+            }
+            // Or the resumed row would drop off the list: the map leaves archived sessions out.
+            if meta.archived { Task { setArchived(meta.id, false) } }
+        }
+    }
+
     /// Force-terminate a session's running agent (SIGTERM then SIGKILL via the
     /// pty) while KEEPING the session record, scrollback, and any worktree so it
     /// can be inspected afterwards — the non-destructive counterpart to
@@ -6882,7 +6955,7 @@ final class AppModel {
     /// through the normal `handleExit` path.
     /// The session panel keeps a killed session and shows its stopped card (`isStoppedPane`)
     /// rather than replaying a dead CLI's scrollback at the wrong grid size (juancode-x46x).
-    func killSession(_ id: String) {
+    func stopSession(_ id: String) {
         guard let session = core.liveSession(id) else { return }
         session.kill()
         stoppedPanes.insert(id)

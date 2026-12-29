@@ -1,4 +1,5 @@
 import Foundation
+import JuancodeWire
 
 /// The Lanes list of Agents at work (designs/list-view-split.fig, 'A · Lanes'): which lane a card
 /// is in, what its line of facts says, and what a finished piece of work reported.
@@ -33,17 +34,21 @@ public enum WorkLane: Equatable, Sendable {
     }
 }
 
-/// The owner moving one card between Active and Past work by hand.
+/// The owner moving one card between Active and Past work, by hand or by closing its sessions.
 public struct LaneMove: Codable, Equatable, Sendable {
     public var card: String
     public var at: Int
     /// To Past work; false is 'Move back to Active', which restarts the card's 24h.
     public var past: Bool
+    /// The card's sessions when moved: resuming one brings it back, and one a close archived still
+    /// shows. Nil in moves saved by older versions.
+    public var sessions: [String]?
 
-    public init(card: String, at: Int, past: Bool) {
+    public init(card: String, at: Int, past: Bool, sessions: [String]? = nil) {
         self.card = card
         self.at = at
         self.past = past
+        self.sessions = sessions
     }
 
     public static func decode(_ raw: String) -> [LaneMove] {
@@ -54,12 +59,28 @@ public struct LaneMove: Codable, Equatable, Sendable {
         moves.last { DenseMapList.names($0.card, card, chains: chains) }
     }
 
-    /// `moves` with `card`'s earlier move replaced, encoded for storage.
+    /// `sessions` with the ones a close archived shown again: they keep their row, in Past work.
+    public static func showing(_ sessions: [SessionMeta], keptBy moves: [LaneMove]) -> [SessionMeta] {
+        let kept = Set(moves.flatMap { $0.sessions ?? [] })
+        return sessions.map { meta in
+            guard meta.archived, kept.contains(meta.id) else { return meta }
+            var shown = meta
+            shown.archived = false
+            return shown
+        }
+    }
+
+    public static func encode(_ moves: [LaneMove]) -> String {
+        (try? JSONEncoder().encode(moves)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+    }
+
+    /// `moves` with `card`'s earlier move replaced; the earlier move's sessions carry over.
     public static func recording(_ card: DenseMapList.Card, past: Bool, at: Int, in moves: [LaneMove],
-                                 chains: ChainBook) -> String {
-        let kept = moves.filter { !DenseMapList.names($0.card, card, chains: chains) }
-        let data = try? JSONEncoder().encode(kept + [LaneMove(card: card.id, at: at, past: past)])
-        return data.map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+                                 chains: ChainBook, sessions: [String] = []) -> [LaneMove] {
+        let earlier = moves.filter { DenseMapList.names($0.card, card, chains: chains) }
+        let ids = Set(sessions).union(earlier.flatMap { $0.sessions ?? [] }).sorted()
+        return moves.filter { !DenseMapList.names($0.card, card, chains: chains) }
+            + [LaneMove(card: card.id, at: at, past: past, sessions: ids.isEmpty ? nil : ids)]
     }
 }
 

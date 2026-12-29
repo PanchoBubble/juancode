@@ -43,7 +43,6 @@ struct AgentMapDenseList: View {
 
     @Environment(AppModel.self) private var model
     @AppStorage(Self.watchedStorageKey) private var watchedRaw = "[]"
-    @AppStorage("agentMap.laneMoves") private var movesRaw = "[]"
     @State private var browser: DenseMapList.Card?
     @State private var replying: PendingReply?
     @State private var past: PastWorkTarget?
@@ -164,7 +163,8 @@ struct AgentMapDenseList: View {
     // MARK: Data
 
     private func lanes(unfiltered: Bool = false) -> Lanes {
-        let sessions = model.resultSessions
+        let moves = model.laneMoves
+        let sessions = LaneMove.showing(model.resultSessions, keptBy: moves)
         let control = OraclePaths.controlDir
         let roots = Dictionary(sessions.map { ($0.id, model.repoRoot(forSession: $0)) }, uniquingKeysWith: { a, _ in a })
         let layout = Self.settled(DenseMapList.layout(
@@ -193,7 +193,6 @@ struct AgentMapDenseList: View {
         // Saved results come newest first.
         let replies = Dictionary(model.savedResults.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
         let prs = Dictionary(model.trackedList.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
-        let moves = LaneMove.decode(movesRaw)
         var movedSessions: Set<String> = []
         for card in out.all {
             let activity = card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.activityAt }.max() ?? card.updatedAt
@@ -777,9 +776,7 @@ struct AgentMapDenseList: View {
         }
     }
 
-    private func move(_ card: DenseMapList.Card, past: Bool) {
-        movesRaw = LaneMove.recording(card, past: past, at: nowMs(), in: LaneMove.decode(movesRaw), chains: model.chains)
-    }
+    private func move(_ card: DenseMapList.Card, past: Bool) { model.moveCard(card, past: past) }
 
     /// A session's right-click actions, as the deleted map pebble had them (sidebar row menu, tucked handle).
     @ViewBuilder private func sessionMenu(_ id: String) -> some View {
