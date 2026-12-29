@@ -43,6 +43,7 @@ import os
         let app = AppModel(core: core)
         let oracle = OracleModel(app: app)
         oracle.conversation.echoGraceMs = 100
+        oracle.gateWarning = { _, _ in nil }
         await oracle.assistant.selectFixture(true)
         oracle.oracleSessionId = "c1"
         let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: width, height: height),
@@ -55,6 +56,18 @@ import os
         _ = await until { panel.chat.loaded }
         await Nap.ms(300)
         return panel
+    }
+
+    private func hosted(_ panel: Panel, _ view: some View) -> NSWindow {
+        let host = NSHostingView(rootView: view.background(WorkspaceTheme.panel)
+            .environment(panel.app).environment(panel.oracle).environment(\.colorScheme, .dark))
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10000, y: -10000), size: host.fittingSize),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        window.orderBack(nil)
+        return window
     }
 
     private func floating(_ panel: Panel) -> AssistantWindow {
@@ -302,6 +315,38 @@ import os
         }
     }
 
+    /// juancode-krvn.13: the picker's choice is what the CLI is launched with, and messages
+    /// typed in two new conversations never share one.
+    @Test func newConversationsStartWithTheirOwnChoiceAndKeepTheirMessages() async throws {
+        let core = FakeOracleCore([], capabilities: ["queue"])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        oracle.conversation.echoGraceMs = 100
+        let chat = oracle.conversation
+        defer { UserDefaults.standard.removeObject(forKey: "juancode.assistantChatProjects") }
+
+        oracle.startNewConversation()
+        oracle.setupChoice = ChatSetup(provider: .codex, model: "gpt-6-luna", project: "/work/luma")
+        async let first = chat.send("First ask")
+        await Nap.ms(1)
+        oracle.startNewConversation()
+        oracle.setupChoice = ChatSetup(provider: .claude)
+        async let second = chat.send("Second ask")
+        _ = await (first, second)
+
+        let created = core.created.withLock { $0 }
+        #expect(created.map(\.provider) == [.codex, .claude])
+        #expect(created.map(\.pinnedModel) == ["gpt-6-luna", nil])
+        #expect(core.initialInputs.withLock { $0 } == ["First ask\n\n[Project for this conversation: /work/luma]", "Second ask"])
+        #expect(oracle.oracleSessionId == "spawned-2")
+        #expect(chat.pending.map(\.text) == ["Second ask"])
+        #expect(oracle.chatProjects == ["spawned-1": "/work/luma"])
+        oracle.showConversation("spawned-1")
+        #expect(chat.pending.map(\.text) == ["First ask"])
+        #expect(AssistantConversation.echoes("First ask\n\n[Project for this conversation: /work/luma]", chat.pending[0]))
+        #expect(AssistantDraft.shown("First ask\n\n[Project for this conversation: /work/luma]").text == "First ask")
+    }
+
     /// JUANCODE_ASSISTANT_SNAPSHOTS=<dir>: the design's states, drawn from fakes.
     @Test func panelCaptures() async throws {
         guard let dir = ProcessInfo.processInfo.environment["JUANCODE_ASSISTANT_SNAPSHOTS"] else { return }
@@ -367,6 +412,18 @@ import os
         let brief = await open([ask, dispatch, reply])
         brief.oracle.assistant.briefSection = .brief
         try await shoot(brief, "brief")
+        let switching = await open([ask, dispatch, reply], extra: [
+            SessionMeta(id: "r", provider: .codex, cwd: OraclePaths.controlDir, title: "Release review", status: .running,
+                        exitCode: nil, createdAt: 0, updatedAt: 0, cliSessionId: nil, skipPermissions: true, worktreePath: nil, usage: nil),
+        ])
+        try await capture(hosted(switching, AssistantConversationList(assistant: switching.oracle.assistant, done: {}, onBrief: {})
+            .frame(width: 521, height: 522)), "conversations")
+        switching.oracle.startNewConversation()
+        switching.oracle.setupChoice = ChatSetup(provider: .codex)
+        switching.oracle.gateWarning = { _, _ in "Codex skips the send check until you trust it: open /hooks in a Codex chat here." }
+        try await capture(hosted(switching, AssistantSetupPicker()), "new-picker")
+        try await capture(floating(switching), "window-new-ungated")
+        switching.window.close()
         let wide = await open(history(6), width: 1000, height: 800)
         try await shoot(wide, "long-wide")
     }

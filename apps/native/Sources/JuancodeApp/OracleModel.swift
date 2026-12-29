@@ -7,6 +7,15 @@ import JuancodeCore
 import JuancodeDesktop
 import JuancodeServices
 
+/// What a new Assistant conversation starts with. Changing it later means a new conversation.
+struct ChatSetup: Equatable {
+    var provider: ProviderId
+    /// Nil keeps the CLI's own default.
+    var model: String?
+    /// Where "dispatch this" goes; the session itself stays in the Assistant folder.
+    var project: String?
+}
+
 /// Drives the global "Oracle" helper (juancode-wjg): bootstraps the control dir,
 /// owns the pinned Oracle agent session, keeps `state.json` fresh, tails the
 /// dispatch mailbox to spawn agents into projects, and exposes the global bd
@@ -128,10 +137,9 @@ final class OracleModel {
         self.app = app
         conversation = AssistantConversation(app: app)
         conversation.approvals = { [assistant] in assistant.approvals }
-        conversation.start = { [weak self] text in
-            guard let self else { return nil }
-            return await self.spawn(provider: self.oracleProvider, seed: text)
-        }
+        conversation.setup = { [weak self] in self?.setup ?? ChatSetup(provider: .claude) }
+        conversation.start = { [weak self] text, setup in await self?.spawn(setup, seed: text) }
+        conversation.adopt = { [weak self] id in self?.oracleSessionId = id }
         app.openAssistantChat = { [weak self] id in self?.openAssistantChat(id) }
     }
 
@@ -239,11 +247,74 @@ final class OracleModel {
     /// The CLIs an assistant chat can run on: the ones the daemon projects a transcript for.
     static let chatProviders: [ProviderId] = [.claude, .codex, .opencode]
 
+    /// The picker's choice for the next conversation; nil follows the chat in play.
+    var setupChoice: ChatSetup?
+    var setup: ChatSetup {
+        setupChoice ?? ChatSetup(provider: Self.chatProvider(oracleProvider))
+    }
+
+    static func chatProvider(_ provider: ProviderId) -> ProviderId {
+        chatProviders.contains(provider) ? provider : .claude
+    }
+
+    /// The project each conversation was started for, by session id.
+    private(set) var chatProjects = (UserDefaults.standard.dictionary(forKey: "juancode.assistantChatProjects") as? [String: String]) ?? [:] {
+        didSet { UserDefaults.standard.set(chatProjects, forKey: "juancode.assistantChatProjects") }
+    }
+
+    /// Closed conversations, newest first; their history is kept.
+    var closedChats: [SessionMeta] {
+        workspaceChats.filter(\.archived).sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// An empty conversation: the first message starts its session.
+    func startNewConversation() {
+        bootstrap()
+        setupChoice = nil
+        conversation.startNew()
+        oracleSessionId = nil
+        conversation.draft.focus()
+    }
+
+    /// Show a conversation here without opening its terminal; a closed one comes back to
+    /// the list. Sending to it wakes it.
+    func showConversation(_ id: String) {
+        if workspaceChats.first(where: { $0.id == id })?.archived == true { app.setArchived(id, false) }
+        oracleSessionId = id
+    }
+
+    /// Why sends would not be asked first, or nil when they are. Asks the CLI itself, so
+    /// only when a picker or a chat opens.
+    @ObservationIgnored var gateWarning: (ProviderId, SessionMeta?) async -> String? = OracleModel.sidecarGateWarning
+
+    static func gateURL(_ provider: ProviderId, chat: SessionMeta?) -> URL? {
+        var url = URLComponents(string: "\(SessionHandoff.sidecarBase)/api/assistant/gate-status/\(provider.rawValue)")
+        // shortcut: the session's creation stands for the CLI process start, which is not
+        // on the wire. A woken Codex chat can read "not gated" until its first checked call.
+        if let chat {
+            url?.queryItems = [URLQueryItem(name: "launchedAt", value: String(chat.createdAt))]
+                + (chat.cliSessionId.map { [URLQueryItem(name: "sessionId", value: $0)] } ?? [])
+        }
+        return url?.url
+    }
+
+    private static func sidecarGateWarning(_ provider: ProviderId, chat: SessionMeta?) async -> String? {
+        struct Status: Decodable { let gated: Bool; let reason: String }
+        guard chatProviders.contains(provider) else {
+            return "\(Providers.spec(for: provider).label) has no send check."
+        }
+        guard let url = gateURL(provider, chat: chat),
+              let (data, _) = try? await URLSession.shared.data(for: SessionHandoff.sidecarRequest(url)),
+              let status = try? JSONDecoder().decode(Status.self, from: data)
+        else { return "Could not confirm the send check: the sidecar did not answer." }
+        return status.gated ? nil : status.reason
+    }
+
     /// `open: false` only points the chat at it, for a chat shown outside the main pane (the map).
     func newAssistantChat(provider: ProviderId? = nil, open: Bool = true) {
         bootstrap()
         guard ready else { return }
-        spawnAgent(provider: provider ?? oracleProvider, open: open)
+        spawnAgent(provider: provider ?? Self.chatProvider(oracleProvider), open: open)
     }
 
     /// Close an assistant chat: stop its agent and hide the row, keeping its history
@@ -275,23 +346,25 @@ final class OracleModel {
         bootstrap()
         guard ready else { return }
         let target = id ?? oracleSessionId
-        let provider = target.flatMap { tid in oracleSessions.first { $0.id == tid }?.provider } ?? oracleProvider
+        let old = target.flatMap { tid in oracleSessions.first { $0.id == tid } }
+        let provider = Self.chatProvider(old?.provider ?? oracleProvider)
         if let target { app.liveSession(target)?.kill() }
         if oracleSessionId == target { oracleSessionId = nil }
-        spawnAgent(provider: provider, open: true)
+        spawnAgent(provider: provider, model: old?.provider == provider ? old?.pinnedModel : nil, open: true)
     }
 
-    private func spawnAgent(provider: ProviderId, seed: String = "", open: Bool = false) {
+    private func spawnAgent(provider: ProviderId, model: String? = nil, seed: String = "", open: Bool = false) {
         startingAgents += 1  // before the task runs, so a second tap already sees it
         Task {
             defer { startingAgents -= 1 }
-            let id = await spawn(provider: provider, seed: seed)
-            if open, let id { openAssistantChat(id) }
+            guard let id = await spawn(ChatSetup(provider: provider, model: model), seed: seed) else { return }
+            oracleSessionId = id
+            if open { openAssistantChat(id) }
         }
     }
 
-    /// Start a chat and make it the active one; nil when it could not start.
-    private func spawn(provider: ProviderId, seed: String) async -> String? {
+    /// Start a chat; nil when it could not start. Making it the active one is the caller's.
+    private func spawn(_ setup: ChatSetup, seed: String) async -> String? {
         // Counted so the chat shows "Starting Oracle…" rather than the start CTA
         // while the pty is coming up — a spawn costs real time here (fork+exec alone
         // is ~250ms), and a CTA over a booting agent invites a second spawn.
@@ -300,10 +373,11 @@ final class OracleModel {
         // Accept-all so Oracle can run bd + manage its mailbox without prompts;
         // it operates only in its own control dir. Don't steal the selection.
         let grid = dockGrid
-        let s = await app.create(provider: provider, cwd: controlDir, skipPermissions: true,
-                                 isolateWorktree: false, initialInput: seed,
-                                 select: false, cols: grid.cols, rows: grid.rows)
-        if let s { oracleSessionId = s.id }
+        let note = seed.isEmpty ? nil : setup.project.map(AssistantDraft.projectNote)
+        let s = await app.create(provider: setup.provider, cwd: controlDir, skipPermissions: true,
+                                 isolateWorktree: false, initialInput: seed + (note ?? ""),
+                                 select: false, cols: grid.cols, rows: grid.rows, model: setup.model)
+        if let s, note != nil { chatProjects[s.id] = setup.project }
         return s?.id
     }
 

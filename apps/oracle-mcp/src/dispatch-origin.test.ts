@@ -69,6 +69,16 @@ describe("resolveDispatchOrigin", () => {
     expect(await resolveDispatchOrigin(null, deps(list, { a: "idle", b: "busy" }))).toBe("b");
   });
 
+  it("links two busy conversations' dispatches to each, by the id each CLI gives", async () => {
+    const list = [
+      session("chat-a", { cliSessionId: "claude-cli" }),
+      session("chat-b", { provider: "codex", cliSessionId: "codex-thread" }),
+    ];
+    const busy = deps(list, { "chat-a": "busy", "chat-b": "busy" });
+    expect(await resolveDispatchOrigin("claude-cli", busy)).toBe("chat-a");
+    expect(await resolveDispatchOrigin("codex-thread", busy)).toBe("chat-b");
+  });
+
   it("names nobody when it cannot tell", async () => {
     const two = [session("a"), session("b")];
     // Two mid-turn Oracles: either could be the caller.

@@ -2,9 +2,9 @@
 // session's chain, starting one when it has none (`create.fromSessionId`, capability
 // `chainInherit`).
 //
-// The MCP server is one stateless HTTP endpoint every Oracle shares, so a tool call
-// does not say who made it, and an Oracle does not know its own juancode session id.
-// The answer is worked out here instead, in this order:
+// The MCP server is one stateless HTTP endpoint every Assistant chat shares, so a tool
+// call does not say who made it. The control dir's instructions ask each chat for its own
+// CLI session id; without it, two busy chats cannot be told apart. In this order:
 //
 //   1. The id the caller gave: a CLI session id first (a Claude Code session dispatching
 //      through the skill passes its own `$CLAUDE_CODE_SESSION_ID`), else resolved like

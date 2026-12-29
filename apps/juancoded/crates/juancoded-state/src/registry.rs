@@ -1111,7 +1111,7 @@ impl SessionRegistry {
             model: req.model.clone(),
             preset,
         };
-        let (program, args) = self.program_for(req.provider, &id, &opts, None)?;
+        let (program, args) = self.program_for(req.provider, &cwd, &id, &opts, None)?;
 
         // The tree's name, not its directory: a pooled tree is `slot-NN`.
         let title = match &worktree {
@@ -1309,8 +1309,13 @@ impl SessionRegistry {
             skip_permissions: meta.skip_permissions,
             ..Default::default()
         };
-        let (program, args) =
-            self.program_for(meta.provider, &id, &opts, meta.cli_session_id.as_deref())?;
+        let (program, args) = self.program_for(
+            meta.provider,
+            &meta.cwd,
+            &id,
+            &opts,
+            meta.cli_session_id.as_deref(),
+        )?;
         let live = Arc::new(LiveSession {
             usage: Mutex::new(UsageFold::resuming(meta.usage.as_ref())),
             meta: Mutex::new(meta.clone()),
@@ -2217,10 +2222,19 @@ impl SessionRegistry {
     fn program_for(
         &self,
         provider: ProviderId,
+        cwd: &str,
         id: &str,
         opts: &SpawnOptions,
         resume: Option<&str>,
     ) -> Result<(String, Vec<String>), StateError> {
+        // Every start and wake comes through here, whichever client asked (juancode-y7is).
+        if !has_send_check(provider) && in_assistant_folder(cwd) {
+            return Err(StateError::Spawn(format!(
+                "{} has no check that asks you before it sends, so it can't run in the \
+                 Assistant folder. Use Claude Code, Codex or OpenCode.",
+                Providers::spec(provider).label
+            )));
+        }
         let spec = Providers::spec(provider);
         let args = match resume {
             Some(cli_id) => (spec.resume_args)(cli_id, opts),
@@ -2484,7 +2498,8 @@ impl SessionRegistry {
         } = revival;
         let since_ms = now_ms();
         let opts = live.opts.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (program, args) = self.program_for(provider, &start_id, &opts, resume.as_deref())?;
+        let (program, args) =
+            self.program_for(provider, &cwd, &start_id, &opts, resume.as_deref())?;
         // Retire whatever pty the session is still holding, or the spawn below
         // refuses the session key as already taken.
         self.retire_pty(id, live);
@@ -3410,4 +3425,24 @@ mod status_glyph_tests {
             assert_eq!(strip_status_glyph(raw), raw);
         }
     }
+}
+
+/// The CLIs the Assistant's send check can hook (the sidecar's assistant-gate-status.ts).
+fn has_send_check(provider: ProviderId) -> bool {
+    matches!(
+        provider,
+        ProviderId::Claude | ProviderId::Codex | ProviderId::Opencode
+    )
+}
+
+/// `~/.juancode/oracle`, or `JUANCODE_ORACLE_DIR` as the app and sidecar read it.
+fn in_assistant_folder(cwd: &str) -> bool {
+    let dir = std::env::var_os("JUANCODE_ORACLE_DIR")
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".juancode/oracle"))
+        });
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    dir.is_some_and(|d| real(std::path::Path::new(cwd)).starts_with(real(&d)))
 }

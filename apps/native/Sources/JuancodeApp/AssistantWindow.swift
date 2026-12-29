@@ -81,20 +81,26 @@ private struct FloatingAssistant: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     @Environment(\.showJuancode) private var showJuancode
+    @State private var listing = false
 
     var body: some View {
         let chat = oracle.conversation
-        let compact = chat.sessionId == nil && chat.pending.isEmpty && chat.state != .waking
+        let compact = !listing && chat.sessionId == nil && chat.pending.isEmpty && chat.state != .waking
         VStack(spacing: 0) {
-            AssistantPanelHeader { panel?.cancelOperation(nil) }
+            AssistantPanelHeader(listing: $listing) { panel?.cancelOperation(nil) }
             Rectangle().fill(WorkspaceTheme.raised).frame(height: 1)
-            if compact {
+            if listing {
+                AssistantConversationList(assistant: oracle.assistant) { listing = false } onBrief: {
+                    listing = false
+                    showJuancode?(); oracle.showAssistant(.brief)
+                }
+            } else if compact {
                 Text("What can I help with?").font(.system(size: 20, weight: .semibold))
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 20)
             } else {
                 AssistantMessages().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            AssistantFooter()
+            if !listing { AssistantFooter() }
             if compact {
                 HStack {
                     Button("Daily brief  ›") { showJuancode?(); oracle.showAssistant(.brief) }

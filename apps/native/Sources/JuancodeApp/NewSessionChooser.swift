@@ -59,6 +59,9 @@ struct ProviderChooserView: View {
     let onStart: (ProviderId) -> Void
 
     @State private var provider: ProviderId
+    @State private var warningText: String?
+    /// The Assistant's chooser says when the highlighted CLI would send without asking.
+    private let warning: ((ProviderId) async -> String?)?
     /// Latched on the first ⏎ so a repeat before the sheet is gone can't spawn twice.
     @State private var started = false
     @FocusState private var focused: Bool
@@ -67,7 +70,9 @@ struct ProviderChooserView: View {
 
     init(title: String = "New Session", caption: String, initial: ProviderId,
          providers: [ProviderId] = ProviderId.pickable,
-         moreOptions: (() -> Void)? = nil, onStart: @escaping (ProviderId) -> Void) {
+         moreOptions: (() -> Void)? = nil, warning: ((ProviderId) async -> String?)? = nil,
+         onStart: @escaping (ProviderId) -> Void) {
+        self.warning = warning
         self.title = title
         self.providers = providers
         self.caption = caption
@@ -92,6 +97,7 @@ struct ProviderChooserView: View {
             .focusEffectDisabled()
             .onKeyPress(.upArrow) { move(-1) }
             .onKeyPress(.downArrow) { move(1) }
+            if let warningText { AssistantGateWarning(reason: warningText) }
             HStack {
                 if let moreOptions {
                     Button("More options…", action: moreOptions)
@@ -110,6 +116,11 @@ struct ProviderChooserView: View {
         .padding(16)
         .frame(width: 340)
         .onAppear { focused = true }
+        .task(id: provider) {
+            warningText = nil
+            let next = await warning?(provider)
+            if !Task.isCancelled { warningText = next }
+        }
     }
 
     private func row(_ p: ProviderId) -> some View {

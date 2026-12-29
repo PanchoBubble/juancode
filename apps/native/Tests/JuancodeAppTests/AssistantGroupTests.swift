@@ -324,7 +324,8 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
         let next = created.withLock { $0.count } + 1
         let meta = SessionMeta(id: "spawned-\(next)", provider: provider, cwd: cwd, title: "spawned-\(next)",
                                status: .running, exitCode: nil, createdAt: 1000 + next, updatedAt: 1000 + next,
-                               cliSessionId: nil, skipPermissions: opts.skipPermissions, worktreePath: nil, usage: nil)
+                               cliSessionId: nil, skipPermissions: opts.skipPermissions, worktreePath: nil, usage: nil,
+                               pinnedModel: opts.model)
         let killLog = self.liveKillIds
         let liveMap = self.live
         let s = FakeLiveSession(meta: meta) { id in

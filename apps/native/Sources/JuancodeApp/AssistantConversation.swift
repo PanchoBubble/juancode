@@ -40,6 +40,9 @@ final class AssistantConversation {
         fileprivate(set) var delivery: Delivery = .sending
         /// Newest transcript record when it was sent (-1: none); its echo comes after it.
         fileprivate var after: Int?
+        /// Which new conversation it was typed in, and what that one starts with.
+        fileprivate var number = 0
+        fileprivate var setup: ChatSetup?
 
         /// What the CLI gets: the files' paths, then the text.
         var body: String { files.map { shellQuote($0.path) + " " }.joined() + text }
@@ -56,13 +59,19 @@ final class AssistantConversation {
     private var outbox: [Outgoing] = []
     /// The newest rows, for the current tool.
     private var tail: [MapCurrentAction.Record] = []
-    private var starting = false
+    /// The message whose conversation is starting.
+    private var starting: Outgoing.ID?
+    /// Counts new conversations, so a message typed in one never joins another.
+    private var number = 0
 
     @ObservationIgnored private let app: AppModel
     /// Pending trust-gate approvals (`AssistantModel.approvals`).
     @ObservationIgnored var approvals: () -> [AssistantApproval] = { [] }
+    @ObservationIgnored var setup: () -> ChatSetup = { ChatSetup(provider: .claude) }
     /// Starts a conversation whose first message is the given text; nil when it could not.
-    @ObservationIgnored var start: (String) async -> String? = { _ in nil }
+    @ObservationIgnored var start: (String, ChatSetup) async -> String? = { _, _ in nil }
+    /// Makes a conversation just started the active one.
+    @ObservationIgnored var adopt: (String) -> Void = { _ in }
     /// How long a sent message may take to show in the transcript once the CLI is quiet.
     @ObservationIgnored var echoGraceMs = 30_000
 
@@ -85,6 +94,13 @@ final class AssistantConversation {
     }
 
     // MARK: - Read
+
+    /// Begin another empty conversation; one still starting keeps its own messages.
+    func startNew() {
+        number += 1
+        // A message no conversation was started for stays in view, with its Retry.
+        for i in outbox.indices where outbox[i].sessionId == nil && outbox[i].isFailed { outbox[i].number = number }
+    }
 
     /// Make `id` the active conversation. Unsent messages of the previous one are kept.
     func follow(_ id: String?) {
@@ -120,7 +136,9 @@ final class AssistantConversation {
     }
 
     /// This conversation's messages the transcript does not show yet, in sending order.
-    var pending: [Outgoing] { outbox.filter { $0.sessionId == sessionId } }
+    var pending: [Outgoing] {
+        outbox.filter { $0.sessionId == sessionId && (sessionId != nil || $0.number == number) }
+    }
 
     private func pushed(_ id: String, _ rows: [MapCurrentAction.Record]) {
         guard id == sessionId else { return }
@@ -198,7 +216,7 @@ final class AssistantConversation {
     // MARK: - State
 
     var state: State {
-        if starting { return .waking }
+        if let starting, pending.contains(where: { $0.id == starting }) { return .waking }
         guard let id = sessionId else { return .idle }
         // Neither the live handle nor its activity is observable; these change with them.
         _ = (app.sessions.count, app.activity(id))
@@ -244,7 +262,8 @@ final class AssistantConversation {
     /// False when it was not accepted: the text then stays in `pending`, marked failed.
     @discardableResult
     func send(_ text: String, files: [URL] = []) async -> Bool {
-        let item = Outgoing(sessionId: sessionId, text: text, files: files)
+        var item = Outgoing(sessionId: sessionId, text: text, files: files)
+        (item.number, item.setup) = (number, setup())
         guard !item.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         outbox.append(item)
         return await deliver(item.id)
@@ -305,13 +324,19 @@ final class AssistantConversation {
         func fail(_ reason: String) -> Bool { update(id) { $0.delivery = .failed(reason) }; return false }
         if let down = app.coreConnectionDown { return fail("Not connected to the juancode core: \(down)") }
 
-        guard let session = item.sessionId ?? sessionId, app.isLive(session) || app.core.session(session) != nil else {
-            starting = true
-            defer { starting = false }
-            guard let started = await start(item.body) else {
+        guard let session = item.sessionId, app.isLive(session) || app.core.session(session) != nil else {
+            starting = id
+            defer { starting = nil }
+            guard let started = await start(item.body, item.setup ?? setup()) else {
                 return fail(app.errorMessage ?? "A new conversation could not be started.")
             }
             update(id) { ($0.sessionId, $0.after, $0.delivery) = (started, -1, .sent) }
+            // Whatever else was typed while it started belongs to it.
+            for i in outbox.indices where outbox[i].sessionId == nil && outbox[i].number == item.number {
+                outbox[i].sessionId = started
+            }
+            // Only for someone still looking at it: never pull them back.
+            if item.sessionId == sessionId, item.number == number { adopt(started) }
             awaitEcho(id)
             return true
         }
@@ -404,6 +429,7 @@ final class AssistantConversation {
     /// and may wrap a long paste, so only a long text may match as a part.
     nonisolated static func echoes(_ said: String, _ item: Outgoing) -> Bool {
         func flat(_ s: String) -> String { s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let said = AssistantDraft.withoutProject(said)
         let heard = flat(said), text = flat(item.text)
         if heard == flat(item.body) { return true }
         if text.isEmpty { return said.contains("[Image") || item.files.contains { said.contains($0.lastPathComponent) } }

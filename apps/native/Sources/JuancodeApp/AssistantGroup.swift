@@ -179,7 +179,8 @@ struct AssistantGroup: View {
                 .popover(isPresented: $choosingProvider, arrowEdge: .bottom) {
                     ProviderChooserView(title: "New Chat", caption: "Assistant",
                                         initial: oracle.oracleProvider,
-                                        providers: OracleModel.chatProviders) { oracle.newAssistantChat(provider: $0) }
+                                        providers: OracleModel.chatProviders,
+                                        warning: { await oracle.gateWarning($0, nil) }) { oracle.newAssistantChat(provider: $0) }
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 3)

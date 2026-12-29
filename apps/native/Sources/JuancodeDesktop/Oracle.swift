@@ -702,7 +702,7 @@ absolute path (then it'll appear once a session exists there).
 To spin up an agent, use `oracle_dispatch` when available, or the sidecar HTTP API:
 
 ```sh
-curl -sS -X POST http://127.0.0.1:4281/api/dispatch -H 'Content-Type: application/json' -d '{"project":"/abs/path/from/state.json","prompt":"Work on ticket oracle-12: …","taskType":"feature"}'
+curl -sS -X POST http://127.0.0.1:4281/api/dispatch -H 'Content-Type: application/json' -d '{"project":"/abs/path/from/state.json","prompt":"Work on ticket oracle-12: …","taskType":"feature","fromSessionId":"<your session id>"}'
 ```
 
 Omit `provider` and `model` unless the user chose one: the sidecar picks them from
@@ -723,6 +723,16 @@ A queued response is accepted work that starts automatically. Never re-post it;
 use `oracle_dispatch_status` or `GET /api/dispatches` to check progress. If the
 sidecar is unavailable, report that failure rather than bypassing routing and
 duplicate guards by writing directly to `dispatch.jsonl`.
+
+**Always say which conversation you are.** Several chats run in this folder at once,
+and without your id a dispatch cannot be linked to yours. Read it from your shell
+once (Claude Code `echo $CLAUDE_CODE_SESSION_ID`, Codex `echo $CODEX_THREAD_ID`,
+OpenCode `echo $OPENCODE_SESSION_ID`) and pass it as `fromSessionId` on every
+`oracle_dispatch`, or in the JSON body of `/api/dispatch`.
+
+A message may end with `[Project for this conversation: /abs/path]`. That is the
+project this conversation is about: dispatch project work there without asking for
+the path, unless the owner names another.
 
 ## Tracking PRs in juancode
 

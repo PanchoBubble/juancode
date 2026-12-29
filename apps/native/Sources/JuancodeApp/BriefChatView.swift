@@ -11,12 +11,19 @@ struct BriefChatView: View {
     @Environment(OracleModel.self) private var oracle
     @State private var dropTargeted = false
     @State private var visited: Set<AssistantModel.BriefSection> = []
+    @State private var listing = false
 
     var body: some View {
         let section = assistant.briefSection
         VStack(spacing: 0) {
-            AssistantPanelHeader { if let close { close() } else { model.showingBrief = false } }
+            AssistantPanelHeader(listing: $listing) { if let close { close() } else { model.showingBrief = false } }
             Rectangle().fill(WorkspaceTheme.raised).frame(height: 1)
+            if listing {
+                AssistantConversationList(assistant: assistant) { listing = false } onBrief: {
+                    listing = false
+                    assistant.briefSection = .brief
+                }
+            } else {
             AssistantSectionBar(assistant: assistant)
             ZStack {
                 page(.chat, section) { AssistantMessages() }
@@ -35,6 +42,7 @@ struct BriefChatView: View {
             if section == .chat || section == .brief {
                 AssistantFooter { assistant.briefSection = .chat }
             }
+            }
         }
         .background(WorkspaceTheme.panel)
         .dropDestination(for: URL.self) { urls, _ in
@@ -48,7 +56,9 @@ struct BriefChatView: View {
         .overlay { if dropTargeted { AssistantChatView.dropOverlay() } }
         .task { if assistant.snapshot == nil { await assistant.load() } }
         .onChange(of: section, initial: true) { visited.insert(section) }
-        .onExitCommand { if let close { close() } else { model.showingBrief = false } }
+        .onExitCommand {
+            if listing { listing = false } else if let close { close() } else { model.showingBrief = false }
+        }
         .assistantItemSheet(assistant)
     }
 
@@ -62,6 +72,8 @@ struct BriefChatView: View {
 
 struct AssistantPanelHeader: View {
     @Environment(\.showJuancode) private var showJuancode
+    /// The conversation switcher is open.
+    @Binding var listing: Bool
     let close: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -70,11 +82,23 @@ struct AssistantPanelHeader: View {
         let id = oracle.conversation.sessionId
         HStack(spacing: 10) {
             Image(systemName: "waveform").font(.system(size: 18, weight: .semibold)).foregroundStyle(WorkspaceTheme.accent)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Conversation").font(.system(size: 12, weight: .medium)).foregroundStyle(WorkspaceTheme.secondary)
-                Text(id.flatMap { id in model.sessions.first { $0.id == id }?.title } ?? "New conversation")
-                    .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+            Button { listing.toggle() } label: {
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Conversations").font(.system(size: 12, weight: .medium)).foregroundStyle(WorkspaceTheme.secondary)
+                        Text(id.flatMap { id in model.sessions.first { $0.id == id }?.title } ?? "New conversation")
+                            .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    }
+                    Image(systemName: listing ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(WorkspaceTheme.focus)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(listing ? WorkspaceTheme.accent.opacity(0.18) : WorkspaceTheme.raised,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain).clickCursor()
+            .help("Switch, start, rename or close conversations")
             Spacer(minLength: 8)
             if let id {
                 Button { showJuancode?(); oracle.openAssistantChat(id) } label: { Label("Terminal", systemImage: "terminal") }

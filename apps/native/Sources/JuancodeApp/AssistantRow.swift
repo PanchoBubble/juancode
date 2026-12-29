@@ -97,9 +97,19 @@ struct AssistantRow: Identifiable, Equatable {
     var message: String { about.map { trimmed + "\n\n" + Self.marker + "\($0.title)]\n\($0.text)" } ?? trimmed }
 
     private static let marker = "[About the brief: "
+    private nonisolated static let projectMarker = "[Project for this conversation: "
+
+    /// Goes after a conversation's first message; the control dir's instructions name it.
+    static func projectNote(_ path: String) -> String { "\n\n" + projectMarker + path + "]" }
+
+    nonisolated static func withoutProject(_ message: String) -> String {
+        guard message.hasSuffix("]"), let mark = message.range(of: projectMarker, options: .backwards) else { return message }
+        return message[..<mark.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// A sent message without the brief that went along, and that brief's title.
     static func shown(_ message: String) -> (text: String, about: String?) {
+        let message = withoutProject(message)
         guard let mark = message.range(of: marker), let end = message[mark.upperBound...].firstIndex(of: "]") else { return (message, nil) }
         return (message[..<mark.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines), String(message[mark.upperBound..<end]))
     }

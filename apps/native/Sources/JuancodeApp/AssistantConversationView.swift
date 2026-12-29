@@ -588,6 +588,8 @@ private struct AssistantComposer: View {
     @FocusState private var focused: Bool
     @State private var pickingFiles = false
     @State private var pasteMonitor: Any?
+    @State private var choosing = false
+    @State private var gateWarning: String?
 
     var body: some View {
         @Bindable var draft = oracle.conversation.draft
@@ -615,6 +617,7 @@ private struct AssistantComposer: View {
                 .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.image, .item], allowsMultipleSelection: true) {
                     if case let .success(urls) = $0 { draft.files = AssistantChatView.adding(urls, to: draft.files) }
                 }
+                AssistantSetupLine(choosing: $choosing)
                 Spacer()
                 Button(action: send) {
                     Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
@@ -630,6 +633,15 @@ private struct AssistantComposer: View {
         .padding(.leading, 16).padding(.trailing, 11).padding(.top, 12).padding(.bottom, 10)
         .background(WorkspaceTheme.field, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(focused ? WorkspaceTheme.accent : WorkspaceTheme.border))
+        .popover(isPresented: $choosing, arrowEdge: .bottom) { AssistantSetupPicker() }
+        .safeAreaInset(edge: .bottom, spacing: 8) {
+            if let gateWarning { AssistantGateWarning(reason: gateWarning) }
+        }
+        .task(id: gateKey) {
+            gateWarning = nil
+            let warning = await oracle.gateWarning(provider, chat)
+            if !Task.isCancelled { gateWarning = warning }
+        }
         .onChange(of: draft.focusRequests) { if showJuancode == nil { focused = true } }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
             if showJuancode != nil, note.object is AssistantWindow { focused = true }
@@ -639,6 +651,14 @@ private struct AssistantComposer: View {
     }
 
     private var reachable: Bool { model.coreConnectionDown == nil && !oracle.assistant.sidecarDown }
+
+    private var chat: SessionMeta? {
+        oracle.conversation.sessionId.flatMap { id in oracle.workspaceChats.first { $0.id == id } }
+    }
+    private var provider: ProviderId { chat?.provider ?? oracle.setup.provider }
+    private var gateKey: String {
+        "\(provider.rawValue) \(chat?.id ?? "") \(chat.map { model.isLive($0.id) } ?? false)"
+    }
 
     private func send() {
         guard reachable, oracle.conversation.draft.canSend else { return }
