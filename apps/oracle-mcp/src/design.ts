@@ -416,7 +416,8 @@ export async function designToolSchema(name: string): Promise<unknown> {
   const t = (await designTools()).find((x) => x.name === name);
   if (!t) throw new DesignNotFound(`unknown design tool: ${name}`);
   const { toolJSONSchema, toolInputFor } = await import("@open-pencil/core/tools");
-  return toolJSONSchema(toolInputFor(t, "mcp"));
+  // Input mode: what the agent sends. Output mode cannot express core's numeric-string transforms.
+  return toolJSONSchema(toolInputFor(t, "mcp"), { typeMode: "input" });
 }
 
 /** Who made a call, carried on its change event (juancode-r9e3.1, .6). */

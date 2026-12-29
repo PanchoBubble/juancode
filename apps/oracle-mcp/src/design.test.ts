@@ -8,6 +8,8 @@ import {
   addFrameComment,
   callDesignTool,
   closeAllDesignDocs,
+  designTools,
+  designToolSchema,
   listFrameComments,
   listDesignDocs,
   listFrames,
@@ -218,6 +220,16 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
     }
     const node = await callDesignTool(fig, "get_node", { id: text.nodes[0]!.id });
     expect(JSON.stringify(node)).toContain("Kept past eviction");
+  });
+
+  it("describes the input of every offered tool", async () => {
+    for (const { name } of await designTools()) {
+      await expect(designToolSchema(name), name).resolves.toMatchObject({ type: "object" });
+    }
+    // A numeric argument also takes a numeric string: the input, not the transformed number.
+    await expect(designToolSchema("update_node")).resolves.toMatchObject({
+      properties: { x: { anyOf: [{ type: "number" }, { type: "string" }] } },
+    });
   });
 
   it("refuses paths that are not .fig", async () => {
