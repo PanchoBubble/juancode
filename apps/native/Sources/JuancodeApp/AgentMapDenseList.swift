@@ -24,6 +24,9 @@ struct AgentMapDenseList: View {
     @State private var showingPast = false
     @State private var showingProjects = false
     @State private var expanded: Set<String> = []
+    @AppStorage("agentMap.activeOrder") private var orderRaw = "[]"
+    @State private var dragging: String?
+    @State private var landing: String?
     @State private var hovered: String?
     @State private var editingRun: String?
 
@@ -148,17 +151,17 @@ struct AgentMapDenseList: View {
 
     // MARK: Data
 
-    private func lanes() -> Lanes {
+    private func lanes(unfiltered: Bool = false) -> Lanes {
         let sessions = model.resultSessions
         let control = OraclePaths.controlDir
         let roots = Dictionary(sessions.map { ($0.id, model.repoRoot(forSession: $0)) }, uniquingKeysWith: { a, _ in a })
         let layout = Self.settled(DenseMapList.layout(
-            map: map,
+            map: unfiltered ? model.agentMap : map,
             unfilteredMap: model.agentMap,
             sessions: sessions,
             chains: model.chains,
             activities: model.activities,
-            project: model.agentMapProject,
+            project: unfiltered ? nil : model.agentMapProject,
             selected: selected,
             watched: DenseMapList.decodeWatched(watchedRaw),
             olderLimit: .max,
@@ -212,7 +215,9 @@ struct AgentMapDenseList: View {
                     updatedAt: activity, replies: replies, prs: prs, status: Self.status(card)))
             }
         }
-        out.active = DenseMapList.activeOrder(out.active, watched: out.watched) { startedAt($0) ?? 0 }
+        out.active = DenseMapList.activeOrder(
+            out.active, watched: out.watched, order: DenseMapList.decodeWatched(orderRaw),
+            chains: model.chains) { startedAt($0) ?? 0 }
         for card in out.active {
             let own = card.sessions.compactMap { roots[$0.id] }.filter { !MapProjects.isControlPath($0, controlDir: control) }
             let lead = card.sessions.first?.id ?? ""
@@ -464,6 +469,49 @@ struct AgentMapDenseList: View {
 
     // MARK: Active rows
 
+    private func reorder(_ source: String, onto target: String, in shown: Lanes) {
+        let full = model.agentMapProject == nil ? shown : lanes(unfiltered: true)
+        let order = DenseMapList.movingActive(
+            source, onto: target, active: full.active, visible: Set(shown.active.map(\.id)),
+            watched: full.watched, order: DenseMapList.decodeWatched(orderRaw), chains: model.chains)
+        orderRaw = DenseMapList.encodeWatched(order)
+    }
+
+    @ViewBuilder private func moveActions(_ card: DenseMapList.Card, in lanes: Lanes) -> some View {
+        if let index = lanes.active.firstIndex(where: { $0.id == card.id }) {
+            let watched = lanes.watched.contains(card.id)
+            let above = lanes.active[..<index].last { lanes.watched.contains($0.id) == watched }
+            let below = lanes.active[(index + 1)...].first { lanes.watched.contains($0.id) == watched }
+            Button("Move up") { if let above { reorder(card.id, onto: above.id, in: lanes) } }.disabled(above == nil)
+            Button("Move down") { if let below { reorder(card.id, onto: below.id, in: lanes) } }.disabled(below == nil)
+        }
+    }
+
+    private struct RowDrop: DropDelegate {
+        static let type = "com.juancode.active-row"
+        let id: String
+        @Binding var dragging: String?
+        @Binding var landing: String?
+        let watched: Set<String>
+        let move: @MainActor (String) -> Void
+
+        func validateDrop(info: DropInfo) -> Bool {
+            guard let dragging, dragging != id else { return false }
+            return watched.contains(dragging) == watched.contains(id) && info.hasItemsConforming(to: [Self.type])
+        }
+
+        func dropEntered(info: DropInfo) { landing = id }
+        func dropExited(info: DropInfo) { if landing == id { landing = nil } }
+        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+        func performDrop(info: DropInfo) -> Bool {
+            defer { landing = nil; dragging = nil }
+            guard validateDrop(info: info), let dragging else { return false }
+            move(dragging)
+            return true
+        }
+    }
+
     @ViewBuilder private func activeRow(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
         if let lead = card.terminalSessionId ?? card.sessions.first?.id, let row = model.sessionRow(card, action: action) {
             let project = lanes.projectOf[card.id]
@@ -488,7 +536,7 @@ struct AgentMapDenseList: View {
                     }
                     .font(.system(size: 13, weight: .medium)).padding(.trailing, 12)
                     .frame(width: 174, alignment: .leading).allowsHitTesting(false)
-                    sessionTitle(card, row: row, watched: watched)
+                    sessionTitle(card, row: row, lanes: lanes)
                     Group {
                         if !card.children.isEmpty {
                             childChip(card, showing: showing, hovering: hovering)
@@ -508,13 +556,38 @@ struct AgentMapDenseList: View {
                     Button { openSession(lead) } label: { Color.clear.contentShape(Rectangle()) }
                         .buttonStyle(.plain).focusable(false).accessibilityHidden(true)
                 }
+                .overlay(alignment: .leading) {
+                    if hovering {
+                        VStack(spacing: 3) {
+                            ForEach(0..<3) { _ in
+                                HStack(spacing: 3) { Circle(); Circle() }.frame(width: 7, height: 2)
+                            }
+                        }
+                        .foregroundStyle(WorkStyle.muted).frame(width: 18)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .onHover { inside in
                     if inside { hovered = card.id }
                     else if hovered == card.id { hovered = nil }
                 }
-                .contextMenu { cardMenu(card, watched: watched, active: true) }
+                .contextMenu {
+                    moveActions(card, in: lanes)
+                    Divider()
+                    cardMenu(card, watched: watched, active: true)
+                }
                 .overlay { SecondaryClick(id: lead, split: splitSession) }
-                .draggable(lead)
+                .onDrag {
+                    dragging = card.id
+                    landing = nil
+                    // Keep the lead available to pane drops. Only top-level rows vend the private type.
+                    let provider = NSItemProvider(object: lead as NSString)
+                    provider.registerDataRepresentation(forTypeIdentifier: RowDrop.type, visibility: .ownProcess) { done in
+                        done(Data(), nil)
+                        return nil
+                    }
+                    return provider
+                }
                 if showing && !card.children.isEmpty {
                     ScrollView(.horizontal) {
                         LazyHStack(spacing: 10) {
@@ -530,10 +603,21 @@ struct AgentMapDenseList: View {
                         in: RoundedRectangle(cornerRadius: 6))
             .overlay(alignment: .leading) { if open { WorkspaceTheme.accent.frame(width: 3) } }
             .overlay(alignment: .bottom) { separator }
+            .overlay {
+                if landing == card.id, let from = lanes.active.firstIndex(where: { $0.id == dragging }),
+                   let to = lanes.active.firstIndex(where: { $0.id == card.id }) {
+                    WorkspaceTheme.accent.frame(height: 2)
+                        .frame(maxHeight: .infinity, alignment: from < to ? .bottom : .top)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [RowDrop.type], delegate: RowDrop(
+                id: card.id, dragging: $dragging, landing: $landing, watched: lanes.watched,
+                move: { reorder($0, onto: card.id, in: lanes) }))
         }
     }
 
-    private func sessionTitle(_ card: DenseMapList.Card, row: WorkRow, watched: Bool) -> some View {
+    private func sessionTitle(_ card: DenseMapList.Card, row: WorkRow, lanes: Lanes) -> some View {
         let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
         let request = question != nil || row.status.needsAttention
         let hint = question.map { "question:\($0.id)" } ?? (row.status == .needsYou ? "terminal-prompt:" : "blocked:") + row.sessionId
@@ -548,7 +632,8 @@ struct AgentMapDenseList: View {
                 }
                 .buttonStyle(.plain).help(card.title).mapHintTarget(card.id) { openCard(card) }
                 .accessibilityAddTraits(isOpen(card) ? .isSelected : [])
-                if watched {
+                .accessibilityActions { moveActions(card, in: lanes) }
+                if lanes.watched.contains(card.id) {
                     WorkspaceIconButton(label: "Stop watching \(card.title)", systemImage: "eye.fill") { toggleWatch(card) }
                 }
                 CardPaneBadge(card: card, panes: panes)

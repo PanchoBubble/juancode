@@ -248,6 +248,53 @@ import JuancodeWire
                       watched: ["old", "mid"]) == ["mid", "old", "new"])
     }
 
+    private func row(_ id: String, _ state: MapState = .working, predecessors: [String] = []) -> DenseMapList.Card {
+        let lead = MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: false),
+                              predecessors: predecessors, children: [], subchains: [])
+        return DenseMapList.Card(id: "session:\(id)", title: id, sessions: [lead])
+    }
+
+    @Test func manualOrderSurvivesReloadStatusAndHandoff() {
+        let a = row("a"), b = row("b"), c = row("c")
+        let ids = [a.id, b.id, c.id]
+        let moved = DenseMapList.movingActive(c.id, onto: a.id, active: [a, b, c], visible: Set(ids),
+                                              watched: [], order: [], chains: ChainBook([]))
+        let saved = DenseMapList.decodeWatched(DenseMapList.encodeWatched(moved))
+        func order(_ cards: [DenseMapList.Card]) -> [String] {
+            DenseMapList.activeOrder(cards, watched: [], order: saved) { _ in 0 }.map(\.id)
+        }
+        #expect(order([b, c, a]) == [c.id, a.id, b.id])
+        #expect(order([row("a", .needsYou), b, row("c", .done)]) == [c.id, a.id, b.id])
+        let successor = row("next", predecessors: ["c"])
+        #expect(order([a, b, successor, row("new")]) == ["session:new", successor.id, a.id, b.id])
+    }
+
+    @Test func filteredMovesPreserveHiddenAndTemporarilyPastSlots() {
+        let a = row("a"), b = row("b"), c = row("c"), d = row("d")
+        let first = DenseMapList.movingActive(a.id, onto: d.id, active: [a, b, c, d], visible: [a.id, c.id, d.id],
+                                              watched: [], order: [], chains: ChainBook([]))
+        #expect(first == [c.id, b.id, d.id, a.id])
+        let second = DenseMapList.movingActive(a.id, onto: b.id, active: [c, b, a], visible: [c.id, b.id, a.id],
+                                               watched: [], order: first, chains: ChainBook([]))
+        let returned = DenseMapList.activeOrder([a, b, c, d], watched: [], order: second) { _ in 0 }
+        #expect(returned.map(\.id) == [c.id, a.id, d.id, b.id])
+    }
+
+    @Test func movesStayInsideWatchGroups() {
+        let a = row("a"), b = row("b"), c = row("c"), d = row("d")
+        let watched: Set<String> = [a.id, b.id]
+        func move(_ source: String, _ target: String, order: [String]) -> [String] {
+            let active = DenseMapList.activeOrder([a, b, c, d], watched: watched, order: order) { _ in 0 }
+            return DenseMapList.movingActive(source, onto: target, active: active, visible: Set(active.map(\.id)),
+                                             watched: watched, order: order, chains: ChainBook([]))
+        }
+        let first = move(a.id, b.id, order: [])
+        #expect(move(a.id, c.id, order: first) == first)
+        let second = move(c.id, d.id, order: first)
+        let sorted = DenseMapList.activeOrder([a, b, c, d], watched: watched, order: second) { _ in 0 }
+        #expect(sorted.map(\.id) == [a.id, b.id, c.id, d.id])
+    }
+
     @Test func childrenAndTheirSlots() {
         func pebble(_ id: String, _ state: MapState) -> MapSession {
             MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: state == .exited),

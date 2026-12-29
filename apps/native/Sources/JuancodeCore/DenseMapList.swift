@@ -86,10 +86,32 @@ public enum DenseMapList {
         return false
     }
 
-    /// Watched first, then newest by creation date within each group, regardless of status.
-    public static func activeOrder(_ cards: [Card], watched: Set<String>, startedAt: (Card) -> Int) -> [Card] {
-        cards.map { (watched.contains($0.id) ? 1 : 0, startedAt($0), $0) }
-            .sorted { ($0.0, $0.1, $0.2.id) > ($1.0, $1.1, $1.2.id) }.map(\.2)
+    /// New work precedes saved slots within each watch group. Status never breaks a tie.
+    public static func activeOrder(_ cards: [Card], watched: Set<String>, order: [String] = [],
+                                   chains: ChainBook = ChainBook([]), startedAt: (Card) -> Int) -> [Card] {
+        let ranks = Dictionary(zip(order, order.indices), uniquingKeysWith: min)
+        return cards.map { card in
+            let slot = ranks[card.id] ?? order.firstIndex { names($0, card, chains: chains) } ?? -1
+            return (watched.contains(card.id) ? 1 : 0, -slot, startedAt(card), card)
+        }.sorted { ($0.0, $0.1, $0.2, $0.3.id) > ($1.0, $1.1, $1.2, $1.3.id) }.map(\.3)
+    }
+
+    /// Only rewrite visible slots. Keep previously ordered cards even while they are in Past work.
+    public static func movingActive(_ source: String, onto target: String, active: [Card], visible: Set<String>,
+                                    watched: Set<String>, order: [String], chains: ChainBook) -> [String] {
+        let group = active.filter { watched.contains($0.id) == watched.contains(source) }
+        let ids = group.map(\.id).filter(visible.contains)
+        let moved = movedOrder(ids, moving: source, onto: target)
+        guard moved != ids else { return order }
+
+        var seen: Set<String> = []
+        let saved = order.compactMap { old -> String? in
+            let id = group.first { names(old, $0, chains: chains) }?.id ?? old
+            return seen.insert(id).inserted ? id : nil
+        }
+        let slots = group.map(\.id).filter { !seen.contains($0) } + saved
+        let replacements = Dictionary(uniqueKeysWithValues: zip(ids, moved))
+        return slots.map { replacements[$0] ?? $0 }
     }
 
     public static func isWorking(_ session: MapSession) -> Bool {
