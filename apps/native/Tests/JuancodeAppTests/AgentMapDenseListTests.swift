@@ -261,7 +261,7 @@ import JuancodeWire
             await Nap.ms(100)
         }
         // Window coordinates are bottom-up: near the bottom is empty list space below the one card.
-        await click(CGPoint(x: 216, y: 40))
+        await click(CGPoint(x: 216, y: 160))
         #expect(backgroundTaps == 1)
         #expect(opened.isEmpty)
         let card = try #require(HintRegistry.shared.targets(in: window).last)

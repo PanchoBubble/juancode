@@ -51,23 +51,26 @@ private struct AgentMapToolbarContent: View {
 
     private func row(compact: Bool) -> some View {
         HStack(spacing: compact ? 6 : 8) {
-            Button { model.showingJumpPalette = true } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                    if !compact { Text("Search") }
-                }.frame(minWidth: compact ? nil : 88).modifier(MapToolbarChip(on: false, tint: .white))
+            if !compact {
+                Button { model.showingJumpPalette = true } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                        Text("Search")
+                    }.frame(minWidth: 72).modifier(MapToolbarChip(on: false, tint: .white))
+                }
+                .buttonStyle(.plain).fixedSize().clickCursor().help("Search sessions, chains, PRs and History (⌘K)")
+                .accessibilityLabel("Search sessions, chains, PRs and History")
             }
-            .buttonStyle(.plain).fixedSize().clickCursor().help("Search sessions, chains, PRs and History (⌘K)")
-            .accessibilityLabel("Search sessions, chains, PRs and History")
             Button { model.workspaceEntry.open(.launcher) } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
-                    if !compact { Text("Session") }
-                }.frame(minWidth: compact ? nil : 88).modifier(MapToolbarChip(on: false, tint: .white))
+                    Text("Session")
+                }.frame(minWidth: compact ? nil : 76).modifier(MapToolbarChip(on: false, tint: .white))
             }
             .buttonStyle(.plain).fixedSize().clickCursor().help("New session").accessibilityLabel("New session")
             if compact {
                 Menu {
+                    Button("Search (⌘K)") { model.showingJumpPalette = true }
                     Button("Pull requests (⌘P)") { model.agentMap(.prs) }
                     Button("Designs (⌘D)") { model.agentMap(.designs) }
                     Button("Tickets (⌘⇧T)") { model.agentMap(.tickets) }
@@ -114,12 +117,12 @@ private struct MapProjectMenu: View {
         } label: {
             HStack {
                 Text(model.agentMapProject.map(MapProjects.name) ?? "All projects")
-                    .lineLimit(1).font(.system(size: 14, weight: .medium))
+                    .lineLimit(1).minimumScaleFactor(0.8).font(.system(size: 14, weight: .medium))
                 Image(systemName: "chevron.right").font(.caption)
             }.foregroundStyle(WorkspaceTheme.secondary)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).clickCursor()
-        .frame(minWidth: 28, maxWidth: 150).help("Filter by project")
+        .frame(minWidth: 28, maxWidth: 118).help("Filter by project")
     }
 
     private var projects: [String] {
@@ -231,7 +234,7 @@ private struct MapToolbarChip: ViewModifier {
     let on: Bool
     let tint: Color
     func body(content: Content) -> some View {
-        content.padding(.horizontal, 11).frame(height: 28)
+        content.padding(.horizontal, 8).frame(height: 28)
             .background(RoundedRectangle(cornerRadius: 6).fill(on ? tint.opacity(0.18) : WorkspaceTheme.raised))
     }
 }

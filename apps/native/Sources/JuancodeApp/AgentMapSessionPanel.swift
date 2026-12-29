@@ -17,17 +17,18 @@ import JuancodeWire
 
 /// The panel's two snap widths (no Peek, owner 2026-12-13).
 enum AgentMapPanelWidth: CaseIterable {
-    /// Typing goes to the pty; the list keeps its one-column 424, or the owner drags the divider to any width.
+    /// Leave room for the list, then give it the extra width beyond a comfortable terminal.
     case work
     /// Full terminal width, available through the existing keyboard shortcut.
     case focus
 
     static let peekWidth = 521.0
-    static let mapAtWork = 424.0
+    static let mapAtWork = 460.0
+    static let singleColumnBelow = 960.0
 
     func width(in total: Double) -> Double {
         switch self {
-        case .work: max(min(Self.peekWidth, total), total - Self.mapAtWork)
+        case .work: max(min(Self.peekWidth, total), min(856, total - Self.mapAtWork))
         case .focus: total
         }
     }
@@ -47,7 +48,7 @@ enum AgentMapPanelWidth: CaseIterable {
     /// The narrowest free width: about 60 columns of terminal plus the panel's padding.
     static let minFree = 480.0
     /// The narrowest map a free width leaves; wider than that, the drag is Focus.
-    static let mapStrip = 240.0
+    static let mapStrip = 400.0
     /// How close a release must come to Work or Focus to snap to it.
     static let snapDistance = 28.0
 
@@ -151,6 +152,7 @@ struct AgentMapSessionPanel: View {
     let close: () -> Void
     /// True while the enclosing map panel is animating a width/height change.
     var deferResize: Bool = false
+    var backCount: Int? = nil
 
     /// Bumped to move the keyboard into the terminal when returning to Terminal or switching sessions.
     @State private var focusTerminal = 0
@@ -226,7 +228,11 @@ struct AgentMapSessionPanel: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let cwd = meta?.cwd, !cwd.isEmpty {
+            if let backCount {
+                Button("‹  Active  \(backCount)") { close(); backToMap() }
+                    .buttonStyle(.plain).clickCursor().font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(WorkspaceTheme.secondary)
+            } else if let cwd = meta?.cwd, !cwd.isEmpty {
                 Text((cwd as NSString).abbreviatingWithTildeInPath)
                     .font(.system(size: 12, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim)
                     .lineLimit(1).truncationMode(.middle).help(cwd)
@@ -239,9 +245,11 @@ struct AgentMapSessionPanel: View {
                     SessionPrButton(meta: meta)
                         .fixedSize().tint(AgentMapStyle.color(.idle))
                 }
-                Button("Tuck ›", action: tuck)
-                    .buttonStyle(.plain).fixedSize().clickCursor()
-                    .help("Tuck it to the map's edge; it keeps running (⌘W or ⌘.)")
+                if backCount == nil {
+                    Button("Tuck ›", action: tuck)
+                        .buttonStyle(.plain).fixedSize().clickCursor()
+                        .help("Tuck it to the map's edge; it keeps running (⌘W or ⌘.)")
+                }
                 MapCloseButton(action: close).clickCursor().help("Close the panel")
             }
             .foregroundStyle(WorkspaceTheme.secondary)

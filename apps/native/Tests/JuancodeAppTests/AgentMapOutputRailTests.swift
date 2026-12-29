@@ -61,6 +61,32 @@ import JuancodeCore
         #expect(window.firstResponder !== terminal.terminal)
         #expect(app.agentMapInboxOpen == true)
         try capture(host, "compact-keyboard-inbox")
+        // Type into the Inbox's real reply sheet, then cross every layout boundary.
+        func click(x: CGFloat, fromTop: CGFloat) async throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: host.bounds.height - fromTop),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+                window.sendEvent(event)
+                await Nap.ms(30)
+            }
+            await Nap.ms(350)
+        }
+        await Nap.ms(200)
+        try await click(x: 250, fromTop: 220)
+        for _ in 0..<20 where window.attachedSheet == nil { await Nap.ms(50) }
+        let sheet = try #require(window.attachedSheet)
+        let editor = try #require(sheet.firstResponder as? NSTextView)
+        editor.insertText("Keep my draft", replacementRange: NSRange(location: NSNotFound, length: 0))
+        for width in [860, 1280, 1728, 2576, 860, 540] {
+            window.setContentSize(CGSize(width: width, height: 800))
+            await Nap.ms(150)
+            #expect(window.attachedSheet === sheet && sheet.firstResponder === editor)
+            #expect(editor.string == "Keep my draft")
+            #expect(self.terminal(in: host) === terminal && app.agentMapLastSession == meta.id)
+        }
+        sheet.cancelOperation(nil)
+        await Nap.ms(400)
         #expect(window.performKeyEquivalent(with: shortcut))
         await Nap.ms(100)
         #expect(self.terminal(in: host) === terminal)
@@ -122,6 +148,28 @@ import JuancodeCore
         #expect(app.agentMapTerminalHost == meta.id)
         #expect(self.terminal(in: host) === terminal)
         #expect(app.agentMapInboxOpen == false)
+        #expect(window.makeFirstResponder(terminal.terminal))
+        for width in [2576, 1728, 1280, 860] {
+            window.setContentSize(CGSize(width: width, height: 800))
+            await Nap.ms(350)
+            #expect(window.firstResponder === terminal.terminal)
+            #expect(self.terminal(in: host) === terminal && app.agentMapLastSession == meta.id)
+            try capture(host, "session-\(width)")
+            if width == 1728 {
+                let size = terminal.terminal.frame.size
+                app.agentMap(.inbox)
+                await Nap.ms(300)
+                #expect(app.agentMapInboxOpen == true)
+                #expect(terminal.terminal.frame.size == size)
+                window.sendEvent(escape)
+                await Nap.ms(300)
+                #expect(app.agentMapInboxOpen == false)
+                #expect(window.firstResponder === terminal.terminal)
+            }
+        }
+        try await click(x: 52, fromTop: 24)
+        #expect(app.agentMapLastSession == nil)
+        try capture(host, "active-860")
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }
 

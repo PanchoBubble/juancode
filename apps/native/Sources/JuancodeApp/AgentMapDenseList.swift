@@ -20,7 +20,18 @@ struct AgentMapDenseList: View {
     var action: (String) -> MapCurrentAction? = { _ in nil }
     static let watchedStorageKey = "agentMap.watchedCards"
     static let wideWidth = 860.0
-    private static let minimumRowWidth = 980.0
+    var activeCountChanged: (Int) -> Void = { _ in }
+
+    private struct Columns {
+        let width: CGFloat
+        var wide: Bool { width >= 1020 }
+        var stacked: Bool { width < 650 }
+        var status: CGFloat { stacked ? 48 : 60 }
+        var project: CGFloat { wide ? 174 : 36 }
+        var children: CGFloat { wide ? 238 : 134 }
+        var context: CGFloat { wide ? 150 : 76 }
+        var updated: CGFloat { wide ? 92 : 58 }
+    }
     @State private var showingPast = false
     @State private var showingProjects = false
     @State private var expanded: Set<String> = []
@@ -94,6 +105,7 @@ struct AgentMapDenseList: View {
                 page(lanes, size: geometry.size)
             }
         }
+        .onChange(of: lanes.active.count, initial: true) { _, count in activeCountChanged(count) }
         .font(.system(size: 11)).foregroundStyle(AgentMapStyle.label)
         .background(AgentMapStyle.canvas)
         .sheet(item: $browser) { card in
@@ -260,44 +272,60 @@ struct AgentMapDenseList: View {
             index < 3 * columns || entry.watched || entry.id == focus || isOpen(entry.card) ? entry : nil
         }
         let shown = lanes.active + preview.map(\.card)
-        return ScrollViewReader { scroller in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    let width = size.width - 2 * padding
-                    if width < Self.minimumRowWidth {
-                        ScrollView(.horizontal) { activeList(lanes).frame(width: Self.minimumRowWidth) }
-                    } else {
-                        activeList(lanes)
-                    }
-                    disclosure("Past work", count: lanes.past.count, detail: "Browse or add to a session", open: $showingPast)
-                        .mapHintTarget("show-past-work", enabled: !showingPast && !lanes.past.isEmpty) { showingPast = true }
-                        .padding(.top, 8)
-                    if showingPast { pastList(preview, lanes: lanes, columns: columns) }
-                    let names = lanes.projects.prefix(3).map { MapProjects.name($0.id) }
-                    let more = lanes.projects.count - names.count
-                    disclosure("Projects", count: lanes.projects.count,
-                               detail: (names + (more > 0 ? ["\(more) more"] : [])).joined(separator: "     ·     "),
-                               open: $showingProjects)
-                    if showingProjects { projectStrip(lanes.projects, width: width) }
-                }
-                .padding(.horizontal, padding).padding(.top, 20).padding(.bottom, 4)
-                .frame(maxWidth: .infinity, minHeight: size.height, alignment: .topLeading)
-                .background { tapCatcher }
-            }
-            .background { tapCatcher }
-            .onChange(of: shown.first { $0.contains(sessionId: selected) }?.id, initial: true) { _, id in
-                if let id {
-                    if preview.contains(where: { $0.id == id }) { showingPast = true }
-                    withAnimation(.snappy) { scroller.scrollTo(id) }
-                }
-            }
-            .onChange(of: focus) { _, id in
-                if let id {
-                    if preview.contains(where: { $0.id == id }) { showingPast = true }
-                    withAnimation(.snappy) { scroller.scrollTo(id, anchor: .top) }
-                }
-            }
+        let width = size.width - 2 * padding
+        let layout = Columns(width: width)
+        let footerOpen = showingPast || showingProjects
+        let footer = VStack(alignment: .leading, spacing: 0) {
+            disclosure("Past work", count: lanes.past.count, detail: "Browse or add to a session", open: $showingPast)
+                .mapHintTarget("show-past-work", enabled: !showingPast && !lanes.past.isEmpty) { showingPast = true }
+                .padding(.top, 8)
+            if showingPast { pastList(preview, lanes: lanes, columns: columns) }
+            let names = lanes.projects.prefix(3).map { MapProjects.name($0.id) }
+            let more = lanes.projects.count - names.count
+            disclosure("Projects", count: lanes.projects.count,
+                       detail: (names + (more > 0 ? ["\(more) more"] : [])).joined(separator: "     ·     "),
+                       open: $showingProjects)
+            if showingProjects { projectStrip(lanes.projects, width: width) }
         }
+        return VStack(alignment: .leading, spacing: 0) {
+            activeHeader(lanes, layout: layout)
+            ScrollViewReader { scroller in
+                GeometryReader { viewport in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(lanes.active) { card in
+                                activeRow(card, lanes: lanes, layout: layout).id(card.id)
+                            }
+                            if lanes.active.isEmpty { emptyLane("Nothing is active") }
+                            if footerOpen { footer.id("lane-footer") }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
+                        .background { tapCatcher }
+                    }
+                }
+                .onChange(of: expanded) { before, after in
+                    if let id = after.subtracting(before).first { scroller.scrollTo(id) }
+                }
+                .onChange(of: footerOpen) { _, open in
+                    if open { scroller.scrollTo("lane-footer", anchor: .top) }
+                }
+                .onChange(of: shown.first { $0.contains(sessionId: selected) }?.id, initial: true) { _, id in
+                    if let id {
+                        if preview.contains(where: { $0.id == id }) { showingPast = true }
+                        withAnimation(.snappy) { scroller.scrollTo(id) }
+                    }
+                }
+                .onChange(of: focus) { _, id in
+                    if let id {
+                        if preview.contains(where: { $0.id == id }) { showingPast = true }
+                        withAnimation(.snappy) { scroller.scrollTo(id, anchor: .top) }
+                    }
+                }
+            }
+            if !footerOpen { footer.overlay(alignment: .top) { separator } }
+        }
+        .padding(.horizontal, padding).padding(.top, 20).padding(.bottom, 4)
+        .background { tapCatcher }
     }
 
     private var tapCatcher: some View {
@@ -329,30 +357,28 @@ struct AgentMapDenseList: View {
         Array(repeating: GridItem(.flexible(), spacing: 8), count: columns)
     }
 
-    private func activeList(_ lanes: Lanes) -> some View {
+    private func activeHeader(_ lanes: Lanes, layout: Columns) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 Text("Active")
                 Text("\(lanes.active.count)")
-                Text("Last 24h, plus anything you haven’t opened")
-                    .font(.system(size: 13)).foregroundStyle(WorkStyle.muted).padding(.leading, 26)
+                Text(layout.stacked ? "Last 24h + unopened" : "Last 24h, plus anything you haven’t opened")
+                    .font(.system(size: 13)).foregroundStyle(WorkStyle.muted).padding(.leading, layout.stacked ? 0 : 26).lineLimit(1)
             }
             .font(.system(size: 20, weight: .semibold))
             .frame(height: 30).padding(.bottom, 10)
             .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-            HStack(spacing: 0) {
-                Text("Project").frame(width: 174, alignment: .leading)
-                Text("Session and latest activity").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Child sessions").padding(.leading, 6).frame(width: 238, alignment: .leading)
-                Text("Context").frame(width: 150, alignment: .leading)
-                Text("Updated").frame(width: 92, alignment: .leading)
+            if !layout.stacked {
+                HStack(spacing: 0) {
+                    if layout.wide { Text("Project").frame(width: layout.project, alignment: .leading) }
+                    Text("Session and latest activity").frame(maxWidth: .infinity, alignment: .leading)
+                    Text(layout.wide ? "Child sessions" : "Children").padding(.leading, 6).frame(width: layout.children, alignment: .leading)
+                    Text("Context").frame(width: layout.context, alignment: .leading)
+                    Text("Updated").frame(width: layout.updated, alignment: .leading)
+                }
+                .padding(.leading, layout.status).font(.system(size: 13, weight: .medium)).foregroundStyle(WorkStyle.muted)
+                .frame(height: 38).overlay(alignment: .bottom) { separator }
             }
-            .padding(.leading, 60).font(.system(size: 13, weight: .medium)).foregroundStyle(WorkStyle.muted)
-            .frame(height: 38).overlay(alignment: .bottom) { separator }
-            ForEach(lanes.active) { card in
-                activeRow(card, lanes: lanes).id(card.id)
-            }
-            if lanes.active.isEmpty { emptyLane("Nothing is active") }
         }
     }
 
@@ -512,7 +538,7 @@ struct AgentMapDenseList: View {
         }
     }
 
-    @ViewBuilder private func activeRow(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
+    @ViewBuilder private func activeRow(_ card: DenseMapList.Card, lanes: Lanes, layout: Columns) -> some View {
         if let lead = card.terminalSessionId ?? card.sessions.first?.id, let row = model.sessionRow(card, action: action) {
             let project = lanes.projectOf[card.id]
             let watched = lanes.watched.contains(card.id)
@@ -527,28 +553,37 @@ struct AgentMapDenseList: View {
                     .buttonStyle(.plain).help(row.status.label).accessibilityLabel(row.status.label)
                     .accessibilityHint(card.sessions.first.map { AgentMapListSessionIcon.tooltip($0, meta: model.resultSessionsById[$0.id]) } ?? card.title)
                     .mapHintTarget("session:\(lead)") { openSession(lead) }
-                    .frame(width: 60)
+                    .frame(width: layout.status)
                     HStack(spacing: 8) {
                         if let path = project?.main { ProjectIconArtwork(project: path, size: 24) }
                         else { Image(systemName: "asterisk").foregroundStyle(AgentMapStyle.color(.working)).frame(width: 24) }
-                        Text(project?.main.map(MapProjects.name) ?? "Assistant")
-                        if let others = project?.others, others > 0 { Text("+\(others)").fixedSize() }
+                        if layout.wide {
+                            Text(project?.main.map(MapProjects.name) ?? "Assistant")
+                            if let others = project?.others, others > 0 { Text("+\(others)").fixedSize() }
+                        }
                     }
                     .font(.system(size: 13, weight: .medium)).padding(.trailing, 12)
-                    .frame(width: 174, alignment: .leading).allowsHitTesting(false)
-                    sessionTitle(card, row: row, lanes: lanes)
-                    Group {
-                        if !card.children.isEmpty {
-                            childChip(card, showing: showing, hovering: hovering)
-                        } else { Color.clear.allowsHitTesting(false) }
-                    }.frame(width: 238, alignment: .leading)
-                    Group {
+                    .frame(width: layout.project, alignment: .leading).allowsHitTesting(false)
+                    sessionTitle(card, row: row, lanes: lanes, layout: layout)
+                    if !layout.stacked {
+                        Group {
+                            if !card.children.isEmpty { childChip(card, compact: !layout.wide) }
+                            else { Color.clear.allowsHitTesting(false) }
+                        }.frame(width: layout.children, alignment: .leading)
+                    }
+                    let age = Text(shortAge(lanes.updated[card.id] ?? card.updatedAt)).foregroundStyle(WorkStyle.muted)
+                    let context = Group {
                         if let percent = model.resultSessionsById[lead]?.usage?.contextPercent {
-                            WorkContextRing(percent: percent)
+                            WorkContextRing(percent: percent, size: layout.stacked ? 16 : 20, showsPercent: !layout.stacked)
                         } else { Text("—") }
-                    }.frame(width: 150, alignment: .leading).allowsHitTesting(false)
-                    Text(shortAge(lanes.updated[card.id] ?? card.updatedAt))
-                        .foregroundStyle(WorkStyle.muted).frame(width: 92, alignment: .leading).allowsHitTesting(false)
+                    }
+                    if layout.stacked {
+                        VStack(spacing: 6) { age.font(.system(size: 12)); context }
+                            .frame(width: 46).allowsHitTesting(false)
+                    } else {
+                        context.frame(width: layout.context, alignment: .leading).allowsHitTesting(false)
+                        age.frame(width: layout.updated, alignment: .leading).allowsHitTesting(false)
+                    }
                 }
                 .font(.system(size: 14)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
                 .frame(height: 66)
@@ -592,7 +627,7 @@ struct AgentMapDenseList: View {
                     ScrollView(.horizontal) {
                         LazyHStack(spacing: 10) {
                             ForEach(card.children) { child in
-                                childCard(child, chain: card.chain)
+                                childCard(child, chain: card.chain, compact: layout.stacked)
                             }
                         }.frame(height: 92).padding(.vertical, 8)
                     }
@@ -617,7 +652,7 @@ struct AgentMapDenseList: View {
         }
     }
 
-    private func sessionTitle(_ card: DenseMapList.Card, row: WorkRow, lanes: Lanes) -> some View {
+    private func sessionTitle(_ card: DenseMapList.Card, row: WorkRow, lanes: Lanes, layout: Columns) -> some View {
         let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
         let request = question != nil || row.status.needsAttention
         let hint = question.map { "question:\($0.id)" } ?? (row.status == .needsYou ? "terminal-prompt:" : "blocked:") + row.sessionId
@@ -650,11 +685,14 @@ struct AgentMapDenseList: View {
                         model.acknowledgeFailure(row.sessionId)
                     }
                 }
+                if layout.stacked && !card.children.isEmpty { childChip(card, compact: true) }
             }
-        }.padding(.trailing, 16)
+        }.padding(.trailing, layout.stacked ? 0 : 16)
     }
 
-    private func childChip(_ card: DenseMapList.Card, showing: Bool, hovering: Bool) -> some View {
+    private func childChip(_ card: DenseMapList.Card, compact: Bool) -> some View {
+        let showing = expanded.contains(card.id)
+        let hovering = hovered == card.id
         let children = card.children
         let working = children.count(where: DenseMapList.isWorking)
         let count = working > 0 ? "\(children.count) · \(working) working"
@@ -663,16 +701,16 @@ struct AgentMapDenseList: View {
             if showing { expanded.remove(card.id) } else { expanded.insert(card.id) }
         }
         return Button(action: toggle) {
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
+            HStack(spacing: compact ? 6 : 10) {
+                HStack(spacing: compact ? 3 : 4) {
                     ForEach(children.prefix(5)) { child in
                         Circle().fill(WorkStyle.childColor(ChainStatus.of(child))).frame(width: 8, height: 8)
                     }
                 }
-                Text(count)
+                Text(compact ? String(children.count) : count)
                 if showing || hovering { Image(systemName: showing ? "chevron.down" : "chevron.right") }
             }
-            .font(.system(size: 13, weight: .medium)).padding(.horizontal, 11).frame(height: 28)
+            .font(.system(size: 13, weight: .medium)).padding(.horizontal, compact ? 8 : 11).frame(height: compact ? 24 : 28).fixedSize()
             .background(.white.opacity(hovering || showing ? 0.11 : 0.06), in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain).clickCursor().accessibilityLabel("Child sessions, \(count)")
@@ -680,7 +718,7 @@ struct AgentMapDenseList: View {
         .mapHintTarget("swarm-sessions:\(card.chain ?? card.id)", action: toggle)
     }
 
-    private func childCard(_ child: MapSession, chain: String?) -> some View {
+    private func childCard(_ child: MapSession, chain: String?, compact: Bool) -> some View {
         let status = ChainStatus.of(child)
         let meta = model.resultSessionsById[child.id]
         let ticket = chain.flatMap { model.chains[$0]?.members.first { $0.ref == child.id }?.ticket }
@@ -700,7 +738,7 @@ struct AgentMapDenseList: View {
                 }
             }
             .lineLimit(1).font(.system(size: 13)).foregroundStyle(WorkStyle.muted)
-            .padding(.horizontal, 14).frame(width: 226, height: 92)
+            .padding(.horizontal, 14).frame(width: compact ? 188 : 226, height: 92)
             .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain).clickCursor().help(AgentMapListSessionIcon.tooltip(child, meta: meta))

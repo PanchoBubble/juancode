@@ -55,6 +55,7 @@ struct WorkStatusIcon: View {
 struct WorkContextRing: View {
     let percent: Int
     var size: CGFloat = 20
+    var showsPercent = true
 
     var body: some View {
         HStack(spacing: size / 2) {
@@ -65,7 +66,7 @@ struct WorkContextRing: View {
                                 style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }.frame(width: size, height: size)
-            Text("\(percent)%")
+            if showsPercent { Text("\(percent)%") }
         }
         .fixedSize().foregroundStyle(WorkspaceTheme.secondary)
         .accessibilityElement(children: .ignore).accessibilityLabel("Context \(percent) percent used")

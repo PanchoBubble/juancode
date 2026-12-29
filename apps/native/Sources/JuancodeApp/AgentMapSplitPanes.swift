@@ -17,6 +17,8 @@ struct AgentMapSplitPanes: View {
     let keep: (String) -> Void
     let tuck: () -> Void
     var deferResize = false
+    let backCount: Int?
+    let back: () -> Void
 
     @Environment(AppModel.self) private var model
     @State private var focusTerminal = 0
@@ -24,17 +26,24 @@ struct AgentMapSplitPanes: View {
 
     var body: some View {
         AgentMapShellStack { GeometryReader { geometry in
-            let frames = SessionPairFrames.layout(size: geometry.size, fraction: pair.fraction, bottomInset: 0)
+            let width = geometry.size.width
+            let minimum = max(SessionPaneLayout.fractionRange.lowerBound, 340 / max(1, width - SessionSplitFrames.gap))
+            let single = backCount != nil || minimum > 0.5
+            let fraction = max(minimum, min(pair.fraction, 1 - minimum))
+            let frames = SessionPairFrames.layout(size: geometry.size, fraction: fraction, bottomInset: 0)
             ZStack(alignment: .topLeading) {
-                pane(first, isFirst: true).frame(width: frames.first.width)
-                pane(second, isFirst: false).frame(width: frames.second.width).offset(x: frames.second.minX)
-                DragResizeHandle(axis: .vertical,
-                                 value: Binding(get: { frames.first.width },
-                                                set: { model.setSessionPairFraction($0 / max(1, geometry.size.width), for: pair.first) }),
-                                 min: geometry.size.width * SessionPaneLayout.fractionRange.lowerBound,
-                                 max: geometry.size.width * SessionPaneLayout.fractionRange.upperBound,
-                                 invert: false, previewOnly: true)
-                    .frame(height: geometry.size.height).offset(x: frames.divider.midX - 7)
+                pane(first, isFirst: true, hidden: single && active != first.id)
+                    .frame(width: single ? width : frames.first.width)
+                pane(second, isFirst: false, hidden: single && active != second.id)
+                    .frame(width: single ? width : frames.second.width).offset(x: single ? 0 : frames.second.minX)
+                if !single {
+                    DragResizeHandle(axis: .vertical,
+                                     value: Binding(get: { frames.first.width },
+                                                    set: { model.setSessionPairFraction($0 / max(1, geometry.size.width), for: pair.first) }),
+                                     min: width * minimum, max: width * (1 - minimum),
+                                     invert: false, previewOnly: true)
+                        .frame(height: geometry.size.height).offset(x: frames.divider.midX - 7)
+                }
             }
         } }
         .padding(10)
@@ -69,15 +78,19 @@ struct AgentMapSplitPanes: View {
         }
     }
 
-    private func pane(_ session: MapSession, isFirst: Bool) -> some View {
+    private func pane(_ session: MapSession, isFirst: Bool, hidden: Bool) -> some View {
         let isActive = session.id == active
         return VStack(spacing: 0) {
+            if let backCount {
+                Button("‹  Active  \(backCount)", action: back).buttonStyle(.plain).clickCursor()
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+            }
             header(session, isFirst: isFirst)
             Group {
                 if model.sessionPopOuts.poppedOut.contains(session.id) {
                     PoppedOutPlaceholder(sessionId: session.id)
                 } else {
-                    AgentMapTerminal(sessionId: session.id, focusToken: isActive ? focusTerminal : 0, deferResize: deferResize,
+                    AgentMapTerminal(sessionId: session.id, focusToken: isActive ? focusTerminal : 0, deferResize: deferResize || hidden,
                                      active: isActive, split: true, onFocused: { if !isActive { activate(session.id) } })
                 }
             }.padding(6)
@@ -86,6 +99,7 @@ struct AgentMapSplitPanes: View {
         .clipShape(RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7)
             .strokeBorder(isActive ? WorkspaceTheme.accent : WorkStyle.cardEdge, lineWidth: isActive ? 1.5 : 1).allowsHitTesting(false))
+        .opacity(hidden ? 0 : 1).allowsHitTesting(!hidden).accessibilityHidden(hidden)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(isFirst ? "Left" : "Right") pane, \(session.title)")
     }

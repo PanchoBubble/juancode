@@ -24,8 +24,8 @@ import Testing
     /// The divider (juancode-l4im.37): near Work or Focus it snaps; elsewhere it keeps
     /// the width as Work, never below a usable terminal nor leaving less than a map strip.
     @Test func dividerSnapsNearWidthsAndKeepsAnyOther() {
-        let total = 1364.0  // Work 940 | 424
-        #expect(AgentMapPanelWidth.settle(930, in: total) == (.work, nil))
+        let total = 1364.0  // Work 856 | 508
+        #expect(AgentMapPanelWidth.settle(850, in: total) == (.work, nil))
         #expect(AgentMapPanelWidth.settle(1350, in: total) == (.focus, nil))
         #expect(AgentMapPanelWidth.settle(700, in: total) == (.work, 700))
         #expect(AgentMapPanelWidth.settle(1200, in: total) == (.focus, nil))  // map would be under the strip
@@ -39,9 +39,9 @@ import Testing
     /// what the side panel leaves, and takes all of it rather than leave a sliver of map.
     @Test func sessionPanelBesideASidePanel() {
         let side = AgentMapPanelWidth.peekWidth
-        #expect(AgentMapPanelWidth.work.width(in: 1364, free: 0, beside: side) == 521)  // map 322
+        #expect(AgentMapPanelWidth.work.width(in: 1364, free: 0, beside: side) == 843)  // map collapsed
         #expect(AgentMapPanelWidth.work.width(in: 1100, free: 0, beside: side) == 579)  // map collapsed
-        #expect(AgentMapPanelWidth.work.width(in: 1364, free: 700, beside: side) == 843 - AgentMapPanelWidth.mapStrip)
+        #expect(AgentMapPanelWidth.work.width(in: 1364, free: 700, beside: side) == 843)
         #expect(AgentMapPanelWidth.focus.width(in: 1364, free: 0, beside: side) == 843)
         #expect(AgentMapPanelWidth.work.width(in: 400, free: 0, beside: side) == 0)
     }

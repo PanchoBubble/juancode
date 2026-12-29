@@ -208,6 +208,8 @@ struct AgentMapView: View {
     /// Follow the repo of the session selected in the sidebar.
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
+    private static let inboxBesideWidth = 1900.0
+    @State private var activeCount = 0
     @State private var compactInboxOpen = false
     /// The output inbox beside the list in a wide window; a narrow one overlays it.
     @AppStorage("agentMap.outputs.open") private var wideInboxOpen = true
@@ -270,18 +272,17 @@ struct AgentMapView: View {
         let shownById = Dictionary(shown.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let f = Frame(map: map, shown: shown, nav: nav, shownById: shownById, groups: groups, lens: focusLens)
         GeometryReader { outer in
-            // Desktop keeps the output inbox beside tools and the selected terminal.
-            // Below the room for a terminal, PR panel and inbox (480 + 320 + at least 276),
-            // tools and outputs overlay the same mounted terminal instead of resizing it.
             let design = model.designs.shown
             let tab = panel ?? (design != nil ? .designs : nil)
             let total = outer.size.width
             let compact = total < 1080
+            let overlayInbox = total < Self.inboxBesideWidth
+            let singleColumn = total < AgentMapPanelWidth.singleColumnBelow
             let pebble = selectedSession
             let split = pebble.flatMap(splitPair)
-            let inboxOpen = compact ? compactInboxOpen : wideInboxOpen
-            let inboxWidth = min(360, total, compact ? total : total - 800)
-            let railWidth = compact || wideInboxOpen ? inboxWidth : 0
+            let inboxOpen = overlayInbox ? compactInboxOpen : wideInboxOpen
+            let inboxWidth = min(360, total)
+            let railWidth = !overlayInbox && wideInboxOpen ? inboxWidth : 0
             let freeWidth = split == nil ? panelFreeWidth : splitFreeWidth
             let toolRoom = compact ? total : max(0, total - railWidth)
             let toolWidth: Double = switch tab {
@@ -293,23 +294,25 @@ struct AgentMapView: View {
             }
             let tw = compact ? 0 : railWidth + toolWidth
             let replacesCanvas = tab == .tickets || tab == .designs || tab == .assistant
-            let coveringTerminal = (compact && (compactInboxOpen || tab != nil)) || replacesCanvas
+            let coveringTerminal = (overlayInbox && compactInboxOpen) || (compact && tab != nil) || replacesCanvas
             // Tools that replace the canvas retain the existing terminal underneath.
             let terminalInset = replacesCanvas && !compact ? railWidth : tw
             // What the session panel may take: the whole window, or what the side panel leaves.
             let room = total - terminalInset
+            let preferred = split != nil && freeWidth == 0 ? room - AgentMapPanelWidth.mapAtWork : freeWidth
             let sw = pebble == nil && model.savedOutput == nil ? 0
-                : panelWidth.width(in: total, free: freeWidth, beside: terminalInset)
+                : singleColumn ? room : panelWidth.width(in: total, free: preferred, beside: terminalInset)
+            let backCount = singleColumn ? activeCount : nil
             let pw = tw + (replacesCanvas ? 0 : sw)
             let savedWidth = model.savedOutput != nil ? panelWidth.width(in: total, free: panelFreeWidth) : 0
             let stableMapWidth = toolRoom
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
             let visibleMapWidth = max(0, total - max(pw, savedWidth))
-            let mapTrailingInset = max(0, stableMapWidth - visibleMapWidth)
+            let mapTrailingInset = singleColumn ? 0 : max(0, stableMapWidth - visibleMapWidth)
             let mapCovered = Self.isMapCovered(
                 totalWidth: total, compact: compact, tab: tab, designShown: design != nil,
                 compactInboxOpen: compactInboxOpen, replacesCanvas: replacesCanvas,
-                railWidth: railWidth, toolWidth: toolWidth, sessionWidth: sw,
+                railWidth: compact ? inboxWidth : railWidth, toolWidth: toolWidth, sessionWidth: sw,
                 panelWidthSum: pw, savedWidth: savedWidth, showingDiffReview: model.showingDiffReview
             )
             let tuckedCovered = Self.isTuckedHandleCovered(
@@ -321,7 +324,7 @@ struct AgentMapView: View {
             let _ = { latest.containerWidth = total; latest.frame = f }()
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
                                                   tucked: tucks.ids,
-                                                  compactInboxOpen: compact && compactInboxOpen,
+                                                  compactInboxOpen: overlayInbox && compactInboxOpen,
                                                   savedOutputOpen: model.savedOutput != nil)
             let panelAnimation = AgentMapPanelMotion.animation(reduceMotion: reduceMotion)
             let panelResizing = !reduceMotion && panelMotion.sessionOpen
@@ -340,7 +343,8 @@ struct AgentMapView: View {
                                               openSession: model.openOnAgentMap,
                                               splitSession: splitSession,
                                               backgroundTap: mapBackgroundTap,
-                                              action: { live.action($0, live: true) })
+                                              action: { live.action($0, live: true) },
+                                              activeCountChanged: { activeCount = $0 })
                                 .padding(.trailing, mapTrailingInset)
                                 .frame(width: stableMapWidth, height: max(0, panelHeight - soloShellHeight))
                                 .clipped()
@@ -374,15 +378,16 @@ struct AgentMapView: View {
                             if let split {
                                 AgentMapSplitPanes(pair: split.pair, first: split.first, second: split.second, active: pebble.id,
                                                    activate: { selected = $0 }, keep: keepPane, tuck: tuckSelected,
-                                                   deferResize: panelResizing)
+                                                   deferResize: panelResizing, backCount: backCount,
+                                                   back: { selected = nil; focused = true })
                                     .id("split:\(split.first.id):\(split.second.id)")
                             } else {
                                 MapPartHost(key: SessionPanelKey.make(
                                     session: pebble, nav: nav, shownById: shownById, width: panelWidth,
                                     tab: sessionTabOf == pebble.id ? sessionTab : .terminal,
-                                    deferResize: panelResizing
+                                    deferResize: panelResizing, backCount: backCount
                                 )) {
-                                    sessionPanel(pebble, deferResize: panelResizing)
+                                    sessionPanel(pebble, deferResize: panelResizing, backCount: backCount)
                                 }
                                 .equatable()
                             }
@@ -398,7 +403,7 @@ struct AgentMapView: View {
                                                  panelWidth = landed.mode
                                              }),
                                              min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
-                                .offset(x: -7)
+                                .offset(x: -7).disabled(singleColumn).opacity(singleColumn ? 0 : 1)
                         }
                         .opacity(replacesCanvas ? 0 : 1)
                         .allowsHitTesting(!coveringTerminal)
@@ -441,9 +446,9 @@ struct AgentMapView: View {
                                 }
                             }
                             .offset(x: compact ? 0 : -railWidth)
-                            .opacity(compact && compactInboxOpen ? 0 : 1)
-                            .allowsHitTesting(!compact || !compactInboxOpen)
-                            .accessibilityHidden(compact && compactInboxOpen)
+                            .opacity(overlayInbox && compactInboxOpen ? 0 : 1)
+                            .allowsHitTesting(!overlayInbox || !compactInboxOpen)
+                            .accessibilityHidden(overlayInbox && compactInboxOpen)
                             .transition(.move(edge: .trailing))
                             .zIndex(2)
                     }
@@ -454,7 +459,7 @@ struct AgentMapView: View {
                             model.openOnAgentMap(id)
                         })
                             .frame(width: inboxWidth, height: panelHeight)
-                            .focusable(compact && inboxOpen).focused($inboxFocused).focusEffectDisabled()
+                            .focusable(overlayInbox && inboxOpen).focused($inboxFocused).focusEffectDisabled()
                             .offset(x: inboxOpen ? 0 : inboxWidth)
                             .allowsHitTesting(inboxOpen)
                             .accessibilityHidden(!inboxOpen)
@@ -517,7 +522,7 @@ struct AgentMapView: View {
                 }
                 // Esc steps back through active drawers, branch/focus state, selection, then off the map.
                 .onExitCommand {
-                    if compactInboxOpen {
+                    if overlayInbox && compactInboxOpen {
                         compactInboxOpen = false
                     } else if focusScope != nil {
                         focusScope = nil
@@ -747,10 +752,11 @@ struct AgentMapView: View {
         var width: AgentMapPanelWidth
         var tab: AgentMapSessionPanel.Tab
         var deferResize: Bool
+        var backCount: Int?
 
         static func make(
             session: MapSession, nav: MapNavigation, shownById: [String: MapSession],
-            width: AgentMapPanelWidth, tab: AgentMapSessionPanel.Tab, deferResize: Bool
+            width: AgentMapPanelWidth, tab: AgentMapSessionPanel.Tab, deferResize: Bool, backCount: Int? = nil
         ) -> Self {
             let parent = nav.dispatcher(of: session.id)
             let siblingIds = (nav.children[parent ?? ""] ?? [session.id]).filter { shownById[$0] != nil }
@@ -768,7 +774,7 @@ struct AgentMapView: View {
                 siblingIds: siblingIds,
                 width: width,
                 tab: tab,
-                deferResize: deferResize
+                deferResize: deferResize, backCount: backCount
             )
         }
     }
@@ -979,7 +985,7 @@ struct AgentMapView: View {
     }
 
     /// The selected session in the side panel (juancode-l4im.7).
-    private func sessionPanel(_ s: MapSession, deferResize: Bool) -> some View {
+    private func sessionPanel(_ s: MapSession, deferResize: Bool, backCount: Int?) -> some View {
         PerfMonitor.record(.mapSessionPanel)
         let f = current, nav = f.nav
         let parent = nav.dispatcher(of: s.id)
@@ -1000,7 +1006,7 @@ struct AgentMapView: View {
             },
             tuck: tuckSelected,
             close: { selected = nil },
-            deferResize: deferResize)
+            deferResize: deferResize, backCount: backCount)
             .id(s.id)
     }
 
@@ -1152,7 +1158,7 @@ struct AgentMapView: View {
         case .find: model.showingJumpPalette = true
         case let .go(hit): find(hit, f)
         case .needsYou:
-            if latest.containerWidth < 1080 {
+            if latest.containerWidth < Self.inboxBesideWidth {
                 compactInboxOpen = true
                 return
             }
@@ -1195,7 +1201,7 @@ struct AgentMapView: View {
     }
 
     private func toggleInbox() {
-        if latest.containerWidth < 1080 { compactInboxOpen.toggle() }
+        if latest.containerWidth < Self.inboxBesideWidth { compactInboxOpen.toggle() }
         else { wideInboxOpen.toggle() }
     }
 
