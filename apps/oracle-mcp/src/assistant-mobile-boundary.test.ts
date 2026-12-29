@@ -12,7 +12,7 @@ import {
 import { registerAssistantRoutes } from "./assistant-routes.ts";
 import { AssistantService } from "./assistant-service.ts";
 import { AssistantStore } from "./assistant-store.ts";
-import { remoteAuth } from "./remote-auth.ts";
+import { originGuard, remoteAuth } from "./remote-auth.ts";
 import { TrustGate } from "./assistant-gate.ts";
 
 const owner = "synthetic-owner-only";
@@ -25,6 +25,7 @@ async function host() {
   // Never import index.ts: it starts live services. Execute only its exact MCP handler.
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const registrations = [
+    "app.use(originGuard)",
     "app.use(mobileAssistantCredentialBoundary)",
     "registerGithubWebhook(app)",
     "registerMobileAssistantRoutes(app, assistantService, pairingToken",
@@ -51,6 +52,7 @@ async function host() {
     return server;
   });
   const app = express();
+  app.use(originGuard);
   app.use(mobileAssistantCredentialBoundary);
   // Synthetic sentinel in the real webhook's position; no webhook services or effects.
   const webhook = vi.fn((_req: Request, res: Response) => res.json({ synthetic: true }));

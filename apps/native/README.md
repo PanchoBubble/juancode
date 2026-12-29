@@ -229,6 +229,11 @@ send the pairing token from `~/.juancode/remote-token` (minted on first launch,
 (`juancode://pair?server=…&oracle=…&token=…`) for the iOS app. Delete the file
 and relaunch both to rotate it.
 
+The relay, the daemon and the sidecar also refuse (403) any request whose `Origin` is
+not exactly the address it was served on, so a web page cannot drive sessions. Native
+clients send no `Origin`. A new proxy in front of these ports must keep the public
+`Host` and set `X-Forwarded-Proto`, as `tailscale serve` and `cloudflared` do.
+
 ## `JuancodeApp` — the SwiftUI shell (`juancode-u34.4`)
 
 The native app (`swift run juancode`): the local shell AND the host of the relay.

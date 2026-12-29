@@ -554,6 +554,39 @@ final class CoreProxyServerTests: XCTestCase {
         }
     }
 
+    /// Any web page can open a socket to loopback, so a foreign Origin must be refused
+    /// at the handshake (juancode-wq6i.1). Port 1 is dead, so an accepted upgrade shows
+    /// as a close after the 101, not as a refusal.
+    func testTheServedRelayRefusesAForeignOrigin() async throws {
+        let proxy = try CoreProxyServer.makeApplication(
+            source: FakeMirror([]).source(), upstreamBaseURL: "http://127.0.0.1:1",
+            host: "127.0.0.1", port: 0, remoteToken: "t")
+        try await proxy.test(.live) { client in
+            let port = try XCTUnwrap(client.port)
+            func handshake(_ headers: [String: String]) async throws -> Int? {
+                var request = URLRequest(url: URL(string: Self.liveURL("ws", port, "/ws"))!)
+                for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+                let task = URLSession.shared.webSocketTask(with: request)
+                task.resume()
+                defer { task.cancel(with: .goingAway, reason: nil) }
+                _ = try? await task.receive()
+                return (task.response as? HTTPURLResponse)?.statusCode
+            }
+            for origin in ["https://evil.example", "null", "http://127.0.0.1:1",
+                           "http://127.0.0.1:\(port).evil.example"] {
+                let ws = try await handshake(["Origin": origin])
+                XCTAssertEqual(ws, 400, origin) // the upgrader's status for any refusal
+                try await client.execute(uri: "/api/health", method: .get, headers: [.origin: origin]) {
+                    XCTAssertEqual($0.status, .forbidden, origin)
+                }
+            }
+            let native = try await handshake([:])
+            XCTAssertEqual(native, 101)
+            let own = try await handshake(["Origin": URL(string: Self.liveURL("http", port))!.absoluteString])
+            XCTAssertEqual(own, 101)
+        }
+    }
+
     /// A core that is not answering is a bad gateway, not a 501: the route exists and
     /// the capability exists, the hop behind it failed.
     func testAnUnreachableDaemonIsA502NotA501() async throws {

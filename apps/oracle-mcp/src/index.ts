@@ -89,7 +89,7 @@ import {
   mobileAssistantCredentialBoundary,
   registerMobileAssistantRoutes,
 } from "./assistant-mobile.ts";
-import { loadOrCreateToken, remoteAuth } from "./remote-auth.ts";
+import { loadOrCreateToken, originGuard, remoteAuth } from "./remote-auth.ts";
 import { transcribeBytes } from "./transcribe.ts";
 import { PhoneAlerts } from "./phone-alerts.ts";
 import { presence } from "./presence.ts";
@@ -813,6 +813,7 @@ function unobserveMessage(o: ObserveOutcome): string {
 }
 
 const app = express();
+app.use(originGuard);
 app.use(mobileAssistantCredentialBoundary);
 // Registered before the global json parser: the route needs the raw bytes for
 // HMAC verification, and express.json() would consume application/json streams.

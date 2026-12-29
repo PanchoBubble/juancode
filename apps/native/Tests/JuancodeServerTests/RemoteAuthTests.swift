@@ -36,6 +36,28 @@ import HTTPTypes
         #expect(try await status(proxied, uri: "/ping?token=secret") == .ok)
     }
 
+    /// `tailscale serve` keeps the public Host and adds X-Forwarded-Proto.
+    @Test func originMustBeTheOneServed() {
+        func allowed(_ origin: String?, host: String, proto: String? = nil) -> Bool {
+            var headers = HTTPFields()
+            headers[.origin] = origin
+            headers[HTTPField.Name("X-Forwarded-Proto")!] = proto
+            return RemoteAuth.originAllowed(Request(
+                head: .init(method: .get, scheme: "http", authority: host, path: "/ws", headerFields: headers),
+                body: .init(buffer: .init())))
+        }
+        let phone = "mac.tail.ts.net"
+        #expect(allowed(nil, host: phone, proto: "https"))
+        #expect(allowed("https://\(phone)", host: phone, proto: "https"))
+        #expect(allowed("https://\(phone)", host: "\(phone):443", proto: "https"))
+        #expect(allowed("https://\(phone):8443", host: "\(phone):8443", proto: "https"))
+        #expect(allowed("http://localhost:4280", host: "localhost:4280"))
+        #expect(!allowed("http://\(phone)", host: phone, proto: "https"))
+        #expect(!allowed("https://\(phone):8443", host: phone, proto: "https"))
+        #expect(!allowed("https://\(phone).evil.example", host: phone, proto: "https"))
+        #expect(!allowed("null", host: "null", proto: "foo"))
+    }
+
     @Test func loopbackNeedsNoToken() async throws {
         #expect(try await status([:]) == .ok)
     }

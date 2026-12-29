@@ -61,6 +61,18 @@ public enum RemoteAuth {
         return false
     }
 
+    /// No Origin (native clients, curl), or exactly the origin this request was served
+    /// on (juancode-wq6i.1). A name rebound to loopback passes here, but its Host is
+    /// not loopback, so `isRemote` still asks it for the token.
+    static func originAllowed(_ request: Request) -> Bool {
+        guard let origin = request.headers[.origin] else { return true }
+        let scheme = request.headers[HTTPField.Name("X-Forwarded-Proto")!] ?? "http"
+        guard let defaultPort = ["http": ":80", "https": ":443"][scheme],
+              var authority = request.head.authority?.lowercased() else { return false }
+        if authority.hasSuffix(defaultPort) { authority.removeLast(defaultPort.count) }
+        return origin == "\(scheme)://\(authority)"
+    }
+
     static func presentedToken(_ request: Request) -> String? {
         if let auth = request.headers[.authorization], auth.hasPrefix("Bearer ") {
             return String(auth.dropFirst("Bearer ".count))
@@ -76,7 +88,7 @@ public enum RemoteAuth {
         return zip(a, b).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
-    /// Rejects a remote request without the right token, on both the HTTP router
+    /// Rejects a foreign web origin, and a remote request without the right token, on both the HTTP router
     /// and the WebSocket upgrade router.
     struct Middleware<Context: RequestContext>: RouterMiddleware {
         let token: String
@@ -84,6 +96,9 @@ public enum RemoteAuth {
 
         func handle(_ request: Request, context: Context,
                     next: (Request, Context) async throws -> Response) async throws -> Response {
+            guard originAllowed(request) else {
+                throw APIError(.forbidden, "requests from another web origin are refused")
+            }
             if isRemote(request, bindHost: bindHost), !matches(presentedToken(request), token) {
                 throw APIError(.unauthorized, "remote clients need the pairing token")
             }

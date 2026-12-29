@@ -39,6 +39,39 @@ function isRemote(req: Request): boolean {
   return names.includes("x-forwarded-for") || names.includes("forwarded");
 }
 
+const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** True without an Origin (native clients, curl) or with exactly the origin this request was served on. */
+function originAllowed(req: Request): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  const proto = req.headers["x-forwarded-proto"] ?? "http";
+  // Any other scheme has the opaque origin "null", which would match `Origin: null`.
+  if (proto !== "http" && proto !== "https") return false;
+  let served: URL;
+  try {
+    served = new URL(`${proto}://${req.headers.host}`);
+  } catch {
+    return false;
+  }
+  if (origin !== served.origin) return false;
+  // A foreign name straight on loopback is DNS rebinding: its page matches its own Host.
+  return (
+    LOOPBACK_NAMES.has(served.hostname) ||
+    isRemote(req) ||
+    req.headers["cf-access-jwt-assertion"] !== undefined
+  );
+}
+
+/** Refuses other websites' requests (juancode-wq6i.1); register before every route. */
+export function originGuard(req: Request, res: Response, next: NextFunction) {
+  if (!originAllowed(req)) {
+    res.status(403).json({ error: "requests from another web origin are refused" });
+    return;
+  }
+  next();
+}
+
 /** Inspect the wire values: Node drops duplicate Authorization headers from req.headers. */
 export function requestCredentials(req: Request) {
   const authorizations: string[] = [];

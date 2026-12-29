@@ -298,6 +298,41 @@ pub(crate) fn router(handles: CoreHandles) -> Router {
         // relay already answers for a path the core behind it does not serve.
         .route("/api/{*rest}", any(unserved))
         .with_state(handles)
+        .layer(axum::middleware::from_fn(refuse_foreign_origin))
+}
+
+/// Any web page can open a socket to loopback, so refuse one before its upgrade
+/// (juancode-wq6i.1). Native clients send no `Origin`; `/health` on a tab is same-origin.
+async fn refuse_foreign_origin(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if origin_allowed(request.headers()) {
+        return next.run(request).await;
+    }
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({ "error": "requests from another web origin are refused" })),
+    )
+        .into_response()
+}
+
+/// No `Origin`, or exactly the one this daemon was reached on. Only loopback names
+/// count: nothing proxies to this port, so any other `Host` is a DNS rebind.
+fn origin_allowed(headers: &axum::http::HeaderMap) -> bool {
+    use axum::http::header::{HOST, ORIGIN};
+    let mut origins = headers.get_all(ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    let Some(host) = headers.get(HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let name = host.rsplit_once(':').map_or(host, |(name, _port)| name);
+    origins.next().is_none()
+        && matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+        && origin.as_bytes()
+            == format!("http://{}", host.strip_suffix(":80").unwrap_or(host)).as_bytes()
 }
 
 /// The honest answer for an `/api` path this core has no route for.
@@ -498,6 +533,51 @@ mod tests {
         // And a session id nobody holds is still a 404 on a route that does exist.
         let (status, body) = status_of("/api/sessions/nope/scrollback").await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+
+    /// The real handshake against a bound listener: a page's `Origin` must be refused
+    /// before the upgrade, and a client that sends none must still get its socket.
+    #[tokio::test]
+    async fn a_foreign_web_origin_is_refused_before_the_upgrade() {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(crate::testing::handles());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let handshake = |origin: Option<String>, host: Option<&'static str>| async move {
+            let mut request = format!("ws://{addr}/ws").into_client_request().unwrap();
+            if let Some(origin) = origin {
+                request
+                    .headers_mut()
+                    .insert("origin", origin.parse().unwrap());
+            }
+            if let Some(host) = host {
+                request.headers_mut().insert("host", host.parse().unwrap());
+            }
+            match tokio_tungstenite::connect_async(request).await {
+                Ok((_, response)) => response.status().as_u16(),
+                Err(Error::Http(response)) => response.status().as_u16(),
+                Err(e) => panic!("{e}"),
+            }
+        };
+
+        assert_eq!(handshake(None, None).await, 101);
+        assert_eq!(handshake(Some(format!("http://{addr}")), None).await, 101);
+        for origin in [
+            "https://evil.example".to_string(),
+            "null".to_string(),
+            "http://127.0.0.1:1".to_string(),
+            format!("https://{addr}"),
+            format!("http://{addr}.evil.example"),
+        ] {
+            assert_eq!(handshake(Some(origin.clone()), None).await, 403, "{origin}");
+        }
+        // A rebound name matches its own Host, and is still not this machine's.
+        let rebound = handshake(Some("http://evil.example".into()), Some("evil.example"));
+        assert_eq!(rebound.await, 403);
+        server.abort();
     }
 
     #[tokio::test]
