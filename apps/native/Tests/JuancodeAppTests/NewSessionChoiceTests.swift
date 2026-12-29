@@ -18,6 +18,29 @@ import Testing
         #expect(NewSessionChoice.load(project: "/p/c", defaults: defaults) == NewSessionChoice())
     }
 
+    @MainActor @Test func launcherOpensOnTheLastUsedProviderElseClaude() throws {
+        let defaults = try #require(UserDefaults(suiteName: "NewSessionChoiceTests-\(UUID())"))
+        let entry = WorkspaceEntryModel(rememberedProvider: {
+            NewSessionChoice.lastProvider(among: [.claude, .codex], defaults: defaults)
+        })
+        entry.open(.launcher)
+        #expect(entry.provider == .claude)
+
+        // Highlighting and cancelling remembers nothing.
+        entry.selectProvider(.codex)
+        entry.surface = nil
+        entry.open(.launcher)
+        #expect(entry.provider == .claude)
+
+        NewSessionChoice.rememberProvider(.codex, defaults: defaults)
+        entry.surface = nil
+        entry.open(.launcher)
+        #expect(entry.provider == .codex)
+
+        NewSessionChoice.rememberProvider(.opencode, defaults: defaults)
+        #expect(NewSessionChoice.lastProvider(among: [.claude, .codex], defaults: defaults) == .claude)
+    }
+
     @Test func aClosedOrDeletedChainIsNotRestored() {
         let choice = NewSessionChoice(chain: "gone")
         #expect(choice.chain(among: [Chain(slug: "live")]) == nil)

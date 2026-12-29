@@ -219,9 +219,11 @@ final class AppModel {
             applyReaperProtection()
         }
     }
-    @ObservationIgnored lazy var workspaceEntry = WorkspaceEntryModel { [weak self] project in
-        self?.worktreeDefault(forProject: project) ?? false
-    }
+    @ObservationIgnored lazy var workspaceEntry = WorkspaceEntryModel(
+        worktreeDefault: { [weak self] project in self?.worktreeDefault(forProject: project) ?? false },
+        rememberedProvider: { [weak self] in
+            NewSessionChoice.lastProvider(among: self?.pickableProviders ?? ProviderId.pickable)
+        })
     var showingNewSession = false
 
     /// A session the user asked for whose `core.create` hasn't returned yet. Worktree
@@ -2518,6 +2520,7 @@ final class AppModel {
     func cloneSelectedSession(from id: String? = nil) {
         LocalAnalytics.track("sessionAction.clone")
         guard let t = newSessionTarget(sessionId: id) else { showingNewSession = true; return }
+        NewSessionChoice.rememberProvider(t.provider)
         createInFolder(provider: t.provider, cwd: t.cwd, isolateWorktree: t.isolateWorktree)
     }
 

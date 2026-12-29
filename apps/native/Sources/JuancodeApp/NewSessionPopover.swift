@@ -59,6 +59,20 @@ struct NewSessionChoice: Codable, Equatable {
         return (try? JSONDecoder().decode([String: NewSessionChoice].self, from: data)) ?? [:]
     }
 
+    private static let lastProviderKey = "newSessionLastProvider"
+
+    /// The provider last used to create a session, in any project; Claude when none
+    /// is remembered or it can no longer be picked.
+    static func lastProvider(among pickable: [ProviderId] = ProviderId.pickable,
+                             defaults: UserDefaults = .standard) -> ProviderId {
+        defaults.string(forKey: lastProviderKey).flatMap(ProviderId.init(rawValue:))
+            .flatMap { pickable.contains($0) ? $0 : nil } ?? .claude
+    }
+
+    static func rememberProvider(_ provider: ProviderId, defaults: UserDefaults = .standard) {
+        defaults.set(provider.rawValue, forKey: lastProviderKey)
+    }
+
     /// The remembered chain, only while it is still active.
     func chain(among active: [Chain]) -> String? {
         chain.flatMap { slug in active.contains { $0.slug == slug } ? slug : nil }
@@ -295,6 +309,7 @@ struct NewSessionPopover: View {
         .onKeyPress(.escape) { dismiss(); return .handled }
         .onAppear {
             worktree = model.worktreeDefault(forProject: project)
+            if !providers.contains(choice.provider) { choice.provider = .claude }
             if inChain == nil { choice.chain = choice.chain(among: model.chains.active) }
             if let draft = model.newSessionDrafts.removeValue(forKey: project) { prompt = draft }
             DispatchQueue.main.async { focus = .prompt }
@@ -537,6 +552,7 @@ struct NewSessionPopover: View {
         var remembered = choice
         if inChain != nil { remembered.chain = rememberedChain }
         NewSessionChoice.save(remembered, project: project)
+        NewSessionChoice.rememberProvider(choice.provider)
         if isGit { model.setWorktreeDefault(worktree, forProject: project) }
         Task {
             var chain = choice.chain

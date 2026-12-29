@@ -11,8 +11,11 @@ final class WorkspaceEntryModel {
     enum Surface { case launcher, quick, quickOptions }
     var surface: Surface?
     private let worktreeDefault: (String) -> Bool
-    init(worktreeDefault: @escaping (String) -> Bool = { _ in true }) {
+    private let rememberedProvider: () -> ProviderId
+    init(worktreeDefault: @escaping (String) -> Bool = { _ in true },
+         rememberedProvider: @escaping () -> ProviderId = { .claude }) {
         self.worktreeDefault = worktreeDefault
+        self.rememberedProvider = rememberedProvider
     }
 
     var project: String? {
@@ -78,7 +81,7 @@ final class WorkspaceEntryModel {
     }
 
     var text = ""
-    var provider: ProviderId = .codex
+    var provider: ProviderId = .claude
     var agentModel: String?
     var branch = ""
     var base = ""
@@ -103,6 +106,10 @@ final class WorkspaceEntryModel {
         LocalAnalytics.track("launcher.open.\(surface)")
         if self.surface == nil { previousResponder = NSApp?.keyWindow?.firstResponder }
         if self.project == project && self.surface == nil && text.isEmpty { resetCheckout() }
+        // A kept draft keeps its provider; otherwise start on the last one used.
+        if self.surface == nil && text.isEmpty && firstMessage.isEmpty && attachments.isEmpty {
+            selectProvider(rememberedProvider())
+        }
         self.project = project
         started = false
         searchingChains = false
@@ -194,6 +201,7 @@ struct WorkspaceEntryHost: View {
                 skipPermissions: true, isolateWorktree: isolate, initialInput: input, select: true,
                 model: agentModel, orchestrator: true, worktreeName: checkout.branch,
                 checkout: checkout, chain: chain) {
+                NewSessionChoice.rememberProvider(provider)
                 entry.firstMessage = ""
                 entry.attachments = []
                 entry.surface = nil
@@ -226,6 +234,7 @@ struct WorkspaceEntryHost: View {
             if entry.requests.pending != nil { await entry.requests.checkReceipt() }
             else { await entry.requests.submit(input) }
             if let result = entry.requests.takeResult(), let sessionId = result.sessionId {
+                NewSessionChoice.rememberProvider(input.provider)
                 entry.text = ""
                 entry.surface = nil
                 model.selectSidebarSession(sessionId)
@@ -475,7 +484,7 @@ private struct WorkspaceLauncherView: View {
                         .textFieldStyle(.plain).padding(8).workspaceField(isFocused: false)
                 }
                 Button("Reset defaults") {
-                    entry.selectProvider(.codex)
+                    entry.selectProvider(NewSessionChoice.lastProvider(among: model.pickableProviders))
                     entry.agentModel = nil
                     model.setWorktreeDefault(model.worktreeDefaultAll, forProject: project)
                     entry.resetCheckout()

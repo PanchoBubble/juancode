@@ -1997,7 +1997,7 @@ struct SidebarView: View {
             if !showingHistory {
                 rows.append(PanelNavigationRow(id: folderID, actions: [
                     PanelRowAction(id: "new", label: "New Session (n)", perform: {
-                        model.createInFolder(provider: group.allSessions.first?.provider ?? .codex, cwd: group.cwd)
+                        model.createInFolder(provider: group.allSessions.first?.provider ?? .claude, cwd: group.cwd)
                     }),
                     PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)", perform: {
                         if let meta = group.allSessions.first(where: { !model.isExternal($0.id) }) {
@@ -5303,7 +5303,7 @@ struct NewSessionView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    @State private var provider: ProviderId = .claude
+    @State private var provider = NewSessionChoice.lastProvider()
     @State private var cwd: String = Config.defaultCwd
     // New sessions default to accept-all (skip permission prompts); toggle off per session.
     @State private var skipPermissions = true
@@ -5411,6 +5411,7 @@ struct NewSessionView: View {
         // Surface resumable CLI conversations for whichever folder is selected,
         // refreshed as the directory changes (juancode-g4c).
         .onAppear {
+            if !model.pickableProviders.contains(provider) { provider = .claude }
             model.loadResumableSessions(for: cwd)
             model.loadFolderGitState(cwd)
             if !worktreeEdited { isolateWorktree = model.worktreeDefault(forProject: cwd) }
@@ -5506,7 +5507,10 @@ struct NewSessionView: View {
                 started = session != nil
             }
             creating = false
-            if started { dismiss() }
+            if started {
+                NewSessionChoice.rememberProvider(provider)
+                dismiss()
+            }
         }
     }
 }
