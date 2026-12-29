@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use juancoded_cordis::services::queue::{QueueApi, QueueService};
 use juancoded_cordis::Loader;
 use juancoded_core::model::ProviderId;
 use juancoded_state::registry::{CreateRequest, SessionEvent};
@@ -103,6 +104,12 @@ impl Harness {
             retention,
             keep_dir: false,
         }
+    }
+
+    /// The queue the delivery pump drains, as the daemon mounts it.
+    pub fn queue(&self) -> Arc<dyn QueueApi> {
+        let loader = self.loader.as_ref().expect("a booted tree");
+        loader.services().resolve::<QueueService>().expect("queue")
     }
 
     /// Drop the whole tree and boot a new one over the same store file.

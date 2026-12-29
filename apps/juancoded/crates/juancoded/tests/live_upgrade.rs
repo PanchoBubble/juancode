@@ -133,13 +133,46 @@ fn boot() -> Rig {
     boot_with(false)
 }
 
+impl Rig {
+    /// Kill the daemon the way a crash does, no shutdown path, and start one over the
+    /// same data dir.
+    fn crash_and_restart(&mut self) {
+        self.daemon.kill().unwrap();
+        self.daemon.wait().unwrap();
+        self.start("juancoded-v1");
+    }
+
+    /// Start `binary` (a name in the rig's dir) and wait until it is listening.
+    fn start(&mut self, binary: &str) {
+        let log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.dir.join("daemon.log"))
+            .unwrap();
+        let mut cmd = Command::new(self.dir.join(binary));
+        cmd.stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log);
+        self.env(&mut cmd);
+        self.daemon = cmd.spawn().expect("spawn daemon");
+        self.pid = self.daemon.id();
+        let deadline = Instant::now() + PATIENCE;
+        while self.run_file().get("pid") != Some(&self.pid.to_string()) {
+            assert!(Instant::now() < deadline, "the daemon never came back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// `under_launcher` starts the daemon the way `juancoded.sh persist` does: a
 /// background job of a non-interactive shell, so it begins in that shell's process
 /// group rather than as a group of its own.
 fn boot_with(under_launcher: bool) -> Rig {
+    boot_tagged(if under_launcher { "grp" } else { "upg" }, under_launcher)
+}
+
+fn boot_tagged(tag: &str, under_launcher: bool) -> Rig {
     // Short on purpose: `sun_path` is 104 bytes on macOS.
-    // Tagged per mode: the tests in this file run in parallel in one process.
-    let tag = if under_launcher { "grp" } else { "upg" };
+    // Tagged per test: the tests in this file run in parallel in one process.
     let dir = std::env::temp_dir().join(format!("jcd-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("data")).unwrap();
@@ -406,6 +439,96 @@ async fn an_upgrade_keeps_the_session_its_child_and_its_scrollback() {
     );
     assert_eq!(children_of(daemon_pid), vec![cli_pid]);
     type_and_wait(&mut ws, &session, "after-refusal").await;
+}
+
+/// Everything the CLI was typed, one line per Enter.
+fn typed(rig: &Rig) -> Vec<String> {
+    std::fs::read_to_string(rig.dir.join("typed.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// juancode-2jso.7: a crash while one message is being typed and another waits behind
+/// it. The first may already be in the box, so it is reported and never typed again;
+/// the second is typed once the session wakes, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_mid_delivery_reports_that_message_and_types_only_the_one_behind_it() {
+    let mut rig = boot_tagged("crash", false);
+    // Takes what it is typed and never answers, which keeps a delivery in flight.
+    let cli = rig.dir.join("fake-claude");
+    std::fs::write(
+        &cli,
+        "#!/bin/sh\nprintf 'FAKE-CLI-READY\\r\\n'\nexec sleep 300\n",
+    )
+    .unwrap();
+
+    let mut ws = connect(rig.port).await;
+    let cwd = rig.dir.to_string_lossy().into_owned();
+    send(
+        &mut ws,
+        json!({ "type": "create", "provider": "claude", "cwd": cwd, "cols": 100, "rows": 30 }),
+    )
+    .await;
+    let mut seen = String::new();
+    let created = until(&mut ws, &mut seen, |v, _| v["type"] == "created").await;
+    let session = created["session"]["id"].as_str().unwrap().to_string();
+    send(
+        &mut ws,
+        json!({ "type": "subscribeQueue", "sessionId": session }),
+    )
+    .await;
+    for text in ["in the box", "still waiting"] {
+        send(
+            &mut ws,
+            json!({ "type": "queueMessage", "sessionId": session, "text": text }),
+        )
+        .await;
+    }
+    until(&mut ws, &mut seen, |v, seen| {
+        v["type"] == "output" && seen.contains("in the box")
+    })
+    .await;
+    drop(ws);
+
+    let log = rig.dir.join("typed.log");
+    std::fs::write(
+        &cli,
+        format!(
+            "#!/bin/sh\nprintf 'FAKE-CLI-READY\\r\\n'\nwhile IFS= read -r line; do\n  \
+             printf '%s\\n' \"$line\" >> '{}'\n  \
+             printf '\\033[2J\\033[Hanswered\\r\\nesc to interrupt\\r\\n'\ndone\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    rig.crash_and_restart();
+
+    // Both the app and the sidecar behind it hear about the first message.
+    for _ in 0..2 {
+        let mut ws = connect(rig.port).await;
+        let stuck = until(&mut ws, &mut seen, |v, _| v["type"] == "stuck").await;
+        assert_eq!(stuck["kind"], "undelivered");
+        assert_eq!(stuck["sessionId"], session.as_str());
+        assert!(stuck["advice"].as_str().unwrap().contains("in the box"));
+    }
+    let mut ws = connect(rig.port).await;
+    send(
+        &mut ws,
+        json!({ "type": "reactivate", "sessionId": session, "cols": 100, "rows": 30 }),
+    )
+    .await;
+    let deadline = Instant::now() + PATIENCE;
+    while typed(&rig).is_empty() {
+        assert!(Instant::now() < deadline, "the waiting message never came");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Long enough for a second delivery, had anything been left to deliver.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let typed = typed(&rig);
+    assert_eq!(typed.len(), 1, "{typed:?}");
+    assert!(typed[0].contains("still waiting"), "{typed:?}");
 }
 
 /// juancode-wz3m: `juancode.sh watch` started a persistent daemon inside the watcher's

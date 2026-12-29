@@ -12,7 +12,8 @@
 //!   writes a byte, and the claim is what makes edit and remove answer not-found.
 //! - It does not clear a queue when a session exits. A session that exited can be
 //!   reactivated, and messages queued for it are still meant for it; a queue is
-//!   cleared when the session is deleted, by whoever deletes it.
+//!   cleared when the session is deleted: the stored rows go with the session row, and
+//!   the delivery pump clears what is still in memory.
 //! - It contributes no send-now and no reorder. The head is the head.
 
 pub mod mirror;
@@ -26,7 +27,9 @@ use crate::contribution::{
     Activation, ActivationOutcome, Contribution, MenuTarget, Placement, Scope,
 };
 use crate::plugin::{Context, Plugin};
-use crate::services::queue::{QueueApi, QueueError, QueueService, QueueSnapshot, SessionQueues};
+use crate::services::queue::{
+    QueueApi, QueueError, QueueJournal, QueueService, QueueSnapshot, SessionQueues,
+};
 
 pub use mirror::{Dock, QueueMirror, QueueRequest};
 
@@ -54,7 +57,12 @@ impl Plugin for SteeringQueue {
     }
 
     fn apply(&self, ctx: &Context) -> anyhow::Result<()> {
-        let queue = SessionQueues::new();
+        // `:memory:` would be a second private database, with no sessions for a row to
+        // hang off, so a tree over one keeps its queue in memory only.
+        let queue = match ctx.config().get("path").and_then(Value::as_str) {
+            Some(path) if path != ":memory:" => SessionQueues::restore(QueueJournal::open(path)?)?,
+            _ => SessionQueues::new(),
+        };
 
         // Every mutation publishes, and publishing is one emit of the whole queue.
         // The plugin owns this wiring rather than the queue, so a test can hold a

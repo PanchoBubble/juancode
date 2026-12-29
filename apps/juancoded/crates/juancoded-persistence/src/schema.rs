@@ -407,6 +407,13 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX usage_events_by_ts ON usage_events (ts);
     CREATE INDEX usage_events_by_kind_name ON usage_events (kind, name, ts);
     "#,
+    // 27: the live steering queue writes here (juancode-2jso.7). `in_flight` is set
+    // before a message is typed, so a restart knows which one it must not type again.
+    // Both have defaults, so an older daemon can still insert.
+    r#"
+    ALTER TABLE queue ADD COLUMN source    TEXT NOT NULL DEFAULT 'wire';
+    ALTER TABLE queue ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -456,7 +463,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 26);
+        assert_eq!(version, MIGRATIONS.len() as i64);
         let events: i64 = conn
             .query_row("SELECT count(*) FROM usage_events", [], |r| r.get(0))
             .unwrap();

@@ -643,6 +643,7 @@ dependencies = [
  "juancoded-transcripts",
  "juancoded-vt",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",

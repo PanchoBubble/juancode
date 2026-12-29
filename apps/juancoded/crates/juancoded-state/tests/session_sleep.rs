@@ -14,12 +14,16 @@
 
 mod harness;
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use harness::{wait_for_exit, Harness};
-use juancoded_core::model::SessionStatus;
+use juancoded_cordis::services::queue::Content;
+use juancoded_core::model::{now_ms, SessionActivity, SessionStatus};
 use juancoded_state::registry::StateError;
-use juancoded_state::SessionsApi;
+use juancoded_state::{ReaperConfig, ReaperProbes, SessionReaper, SessionsApi};
 
 fn dormant(sessions: &Arc<dyn SessionsApi>, id: &str) -> bool {
     sessions.meta(id).expect("the row is still there").dormant
@@ -133,4 +137,55 @@ async fn waking_a_paused_session_clears_the_flag() {
         !dormant(&harness.sessions, &id),
         "the moon has to go away the moment the CLI is back"
     );
+}
+
+/// juancode-2jso.7: through the queue the delivery pump drains, before and after a
+/// restart. A session slept with a message waiting never gets it.
+#[tokio::test]
+async fn the_reaper_leaves_an_idle_session_with_a_queued_message_alone() {
+    let harness = Harness::new("reap-queued");
+    let id = harness.create("/tmp", 80, 24, 1).await;
+    let queue = harness.queue();
+    let item = queue.enqueue(&id, Content::text("still to come"), "telegram");
+    let harness = harness.restart();
+    let sessions = Arc::clone(&harness.sessions);
+    sessions
+        .reactivate(&id, 1, 80, 24)
+        .expect("wake")
+        .expect("it had exited");
+
+    let clock = Arc::new(AtomicI64::new(now_ms() + 60_000));
+    let tick = Arc::clone(&clock);
+    let window_ms = 60_000;
+    let reaper = SessionReaper::new(
+        Arc::clone(&sessions),
+        Some(harness.queue()),
+        ReaperProbes {
+            now_ms: Arc::new(move || tick.load(Ordering::Relaxed)),
+            descendant_count: Arc::new(|_| 0),
+            tree_cpu_time_ms: Arc::new(|_| 0),
+            transcript_sizes: Arc::new(HashMap::new),
+        },
+        ReaperConfig {
+            window_ms,
+            ..ReaperConfig::default()
+        },
+    );
+    let sweep = || {
+        (0..8)
+            .flat_map(|_| {
+                clock.fetch_add(window_ms / 4, Ordering::Relaxed);
+                reaper.sweep_once()
+            })
+            .collect::<Vec<_>>()
+    };
+    // The CLI paints as it starts; the sweeps below need it settled.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while sessions.activity(&id) != Some(SessionActivity::Idle) {
+        assert!(std::time::Instant::now() < deadline, "never went idle");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(sweep().is_empty(), "slept with a message queued");
+    harness.queue().remove(&id, &item.id).expect("still ours");
+    assert_eq!(sweep(), [id], "nothing else was keeping it awake");
 }

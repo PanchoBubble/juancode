@@ -176,6 +176,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         sessions,
         contributions,
         queue,
+        interrupted,
         transcripts,
         reaper,
         // The stuck detector broadcasts on the session bus and answers no frame, so a
@@ -239,6 +240,22 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
     // Then who already drives which grid, so a client that arrives mid-flight starts
     // from the truth rather than assuming every grid is free.
     for frame in grid_snapshot(&sessions) {
+        if tx
+            .send(Message::Text(frame.to_json().into()))
+            .await
+            .is_err()
+        {
+            release(&sessions, reaper.as_ref(), client);
+            return;
+        }
+    }
+
+    for (session_id, alert, dispatch_id) in interrupted.map(|i| i.alerts()).unwrap_or_default() {
+        let frame = ServerMessage::Stuck {
+            session_id,
+            alert,
+            dispatch_id,
+        };
         if tx
             .send(Message::Text(frame.to_json().into()))
             .await

@@ -27,6 +27,9 @@
 //!   `undelivered` advisory goes out on the session bus so a human hears about it
 //!   (the sidecar relays it to Telegram) instead of the text sitting unsent in silence.
 //!
+//! A daemon that dies between the claim and the settle leaves the row in flight in the
+//! store. The next one never types it: [`Interrupted`] tells whoever connects instead.
+//!
 //! A claim outstanding is also the anti-duplicate-paste guard across retries:
 //! `claim_next` refuses a second claim while one is held, so a payload that landed in
 //! the box but has not been submitted keeps its row rather than being pasted again.
@@ -112,6 +115,8 @@ pub async fn deliver_next(
             debug!(session, item = %id, "queue: a claim is already outstanding");
             return None;
         }
+        // Nothing was typed and the row is still pending, so the pump backs off.
+        Err(ClaimRefused::Unrecorded) => return Some(Delivery::Abandoned),
     };
 
     let outcome = match &claim.content {
@@ -149,7 +154,10 @@ pub async fn deliver_next(
         }
         SeedOutcome::Failed { reason } => {
             warn!(session, item = %claim.id, reason = %reason, "queue: typed and not submitted, discarding");
-            sessions.publish_stuck(session, undelivered_alert(&claim.content, &reason));
+            let what = format!(
+                "A queued message was not submitted ({reason}). It may still be in the input box"
+            );
+            sessions.publish_stuck(session, undelivered_alert(&claim.content, &what));
             Delivery::Discarded { reason }
         }
     };
@@ -160,7 +168,7 @@ pub async fn deliver_next(
 /// The advisory for a message that was typed and never submitted. It names the
 /// message by its first line, because the text may still be sitting in the box and the
 /// human is the one who decides whether to press Enter, edit it, or clear it.
-fn undelivered_alert(content: &Content, reason: &str) -> StuckAlert {
+fn undelivered_alert(content: &Content, what: &str) -> StuckAlert {
     let first = content
         .as_text()
         .and_then(|t| t.lines().find(|l| !l.trim().is_empty()))
@@ -171,9 +179,65 @@ fn undelivered_alert(content: &Content, reason: &str) -> StuckAlert {
         run: 0,
         quiet_ms: 0,
         advice: format!(
-            "A queued message was not submitted ({reason}). It may still be in the input box, and it will not be retried: \"{}\"",
+            "{what}, and it will not be retried: \"{}\"",
             head(first.trim(), 120)
         ),
+    }
+}
+
+/// How long after the first client a later one is still told. The app connects before
+/// the sidecar that relays to Telegram, so telling only the first would tell nobody.
+/// shortcut: a client reconnecting inside this is told twice; key it on the client once
+/// the wire names one.
+const REPORT_FOR: Duration = Duration::from_secs(600);
+
+/// When the first client was told, and what.
+type Told = (Instant, Vec<(String, StuckAlert)>);
+
+/// The messages the last daemon died typing, reported to each client as it connects.
+/// Not published at boot: nobody is connected then, and a daemon that lost the race for
+/// its socket must not report (and drop) the rows of the one that won it.
+pub struct Interrupted {
+    sessions: Arc<dyn SessionsApi>,
+    queue: Arc<dyn QueueApi>,
+    told: Mutex<Option<Told>>,
+}
+
+impl Interrupted {
+    pub fn new(sessions: Arc<dyn SessionsApi>, queue: Arc<dyn QueueApi>) -> Self {
+        Self {
+            sessions,
+            queue,
+            told: Mutex::new(None),
+        }
+    }
+
+    /// What a client connecting now has to hear: session, advisory, dispatch id.
+    pub fn alerts(&self) -> Vec<(String, StuckAlert, Option<String>)> {
+        let mut told = lock(&self.told);
+        let (at, alerts) = told.get_or_insert_with(|| {
+            let what = "The daemon restarted while typing a queued message. It may or may not have been sent";
+            let alerts = self
+                .queue
+                .take_interrupted()
+                .into_iter()
+                .map(|(session, item)| {
+                    warn!(session = %session, item = %item.id, "queue: in flight when the last daemon died, reporting it undelivered");
+                    (session, undelivered_alert(&item.content, what))
+                })
+                .collect();
+            (Instant::now(), alerts)
+        });
+        if at.elapsed() > REPORT_FOR {
+            return Vec::new();
+        }
+        alerts
+            .iter()
+            .filter_map(|(session, alert)| {
+                let meta = self.sessions.meta(session)?;
+                Some((session.clone(), alert.clone(), meta.dispatch_id))
+            })
+            .collect()
     }
 }
 
@@ -200,6 +264,11 @@ pub fn spawn_pump(
         loop {
             ticker.tick().await;
             for session in queue.sessions() {
+                // Deleted or pruned: the stored rows went with the session's own.
+                if sessions.meta(&session).is_none() {
+                    queue.clear(&session);
+                    continue;
+                }
                 if !deliverable(&sessions, &queue, &session) {
                     continue;
                 }
@@ -251,8 +320,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use crate::testing::FakeChild;
-    use juancoded_cordis::services::queue::{ItemState, SessionQueues};
+    use juancoded_cordis::services::queue::{ItemState, QueueError, QueueJournal, SessionQueues};
     use juancoded_core::model::ProviderId;
+    use juancoded_persistence::{SessionStore, SqliteStore};
     use std::sync::atomic::Ordering;
 
     fn fast() -> SeedTiming {
@@ -274,6 +344,172 @@ mod tests {
 
     fn queue() -> Arc<dyn QueueApi> {
         SessionQueues::with_epoch("test")
+    }
+
+    /// A store file holding session `s`, removed when the test ends.
+    struct Disk(std::path::PathBuf);
+
+    impl Disk {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("juancoded-queue-{label}-{}", std::process::id()));
+            std::fs::remove_dir_all(&dir).ok();
+            let disk = Self(dir);
+            let meta = FakeChild::new(true).api().meta("s").expect("a row");
+            disk.store().upsert(&meta).expect("the session row");
+            disk
+        }
+
+        fn path(&self) -> String {
+            self.0.join("q.db").to_string_lossy().into_owned()
+        }
+
+        fn store(&self) -> SqliteStore {
+            SqliteStore::open(self.path()).expect("the store")
+        }
+
+        /// The queue as a daemon booting over this file sees it.
+        fn boot(&self) -> Arc<dyn QueueApi> {
+            let journal = QueueJournal::open(&self.path()).expect("the journal");
+            SessionQueues::restore(journal).expect("restore")
+        }
+    }
+
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pending_message_survives_a_restart_as_last_edited_and_is_typed_once() {
+        let disk = Disk::new("pending");
+        let before = disk.boot();
+        let first = before.enqueue("s", Content::text("frist"), "telegram");
+        let gone = before.enqueue("s", Content::text("cancelled"), "telegram");
+        before.enqueue("s", Content::text("second"), "handoff");
+        before.edit("s", &first.id, "first").unwrap();
+        before.remove("s", &gone.id).unwrap();
+        // Refused before a byte went out (the CLI died first): pending on disk too.
+        before.claim_next("s").unwrap().settle(Delivery::Abandoned);
+        drop(before);
+
+        let after = disk.boot();
+        let items = after.snapshot("s").items;
+        let rows: Vec<_> = items
+            .iter()
+            .map(|i| (i.content.as_text().unwrap(), i.source.as_str(), i.state))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("first", "telegram", ItemState::Pending),
+                ("second", "handoff", ItemState::Pending)
+            ]
+        );
+        assert_eq!(items[0].id, first.id, "a client's row still names it");
+        assert!(after.take_interrupted().is_empty());
+
+        let child = FakeChild::new(true);
+        let sessions = child.api();
+        assert_eq!(
+            deliver_next(&sessions, &after, "s", fast()).await,
+            Some(Delivery::Delivered)
+        );
+        assert_eq!(
+            child.written(),
+            [crate::seed::paste_bytes("first", true), b"\r".to_vec()]
+        );
+        drop(after);
+        let left = disk.boot().snapshot("s").items;
+        assert_eq!(left.len(), 1, "a delivered message does not come back");
+        assert_eq!(left[0].content.as_text(), Some("second"));
+    }
+
+    #[tokio::test]
+    async fn a_message_in_flight_at_a_crash_is_reported_and_never_typed_again() {
+        let disk = Disk::new("in-flight");
+        let before = disk.boot();
+        before.enqueue("s", Content::text("maybe sent"), "telegram");
+        // Forgotten, not dropped: a killed process runs no destructor.
+        std::mem::forget(before.claim_next("s").unwrap());
+        drop(before);
+
+        // The same row when the daemon is stopped rather than killed: the CLI dies under
+        // the delivery, which fails with nobody left to tell.
+        let stopped = disk.boot();
+        stopped.enqueue("s", Content::text("cut short"), "telegram");
+        let claim = stopped.claim_next("s").unwrap();
+        stopped.stopping();
+        claim.settle(Delivery::Discarded {
+            reason: "the session exited".into(),
+        });
+        drop(stopped);
+
+        // A daemon that boots and loses the race for the socket takes nothing.
+        drop(disk.boot());
+
+        let after = disk.boot();
+        let child = FakeChild::new(true);
+        let sessions = child.api();
+        assert!(after.snapshot("s").is_empty(), "it is not pending");
+        assert!(deliver_next(&sessions, &after, "s", fast()).await.is_none());
+        assert!(child.written().is_empty());
+
+        let interrupted = Interrupted::new(sessions, after);
+        for client in ["the app", "the sidecar"] {
+            let alerts = interrupted.alerts();
+            assert_eq!(alerts.len(), 2, "{client}");
+            assert!(alerts[1].1.advice.contains("cut short"));
+            assert_eq!(alerts[0].0, "s");
+            assert_eq!(alerts[0].1.kind, StuckKind::Undelivered);
+            assert!(alerts[0].1.advice.contains("maybe sent"));
+        }
+        assert!(
+            disk.boot().take_interrupted().is_empty(),
+            "reported once, not after every restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_cannot_be_stored_is_not_typed() {
+        let disk = Disk::new("unrecorded");
+        let queue = disk.boot();
+        let item = queue.enqueue("s", Content::text("hello"), "telegram");
+        let raw = rusqlite::Connection::open(disk.path()).unwrap();
+        raw.execute_batch("ALTER TABLE queue RENAME TO queue_away")
+            .unwrap();
+        let child = FakeChild::new(true);
+        let sessions = child.api();
+        assert_eq!(
+            deliver_next(&sessions, &queue, "s", fast()).await,
+            Some(Delivery::Abandoned)
+        );
+        assert!(child.written().is_empty());
+        assert_eq!(
+            queue.remove("s", &item.id),
+            Err(QueueError::Unavailable),
+            "a removal that would not survive a restart is refused, not faked"
+        );
+        raw.execute_batch("ALTER TABLE queue_away RENAME TO queue")
+            .unwrap();
+        assert_eq!(
+            deliver_next(&sessions, &queue, "s", fast()).await,
+            Some(Delivery::Delivered)
+        );
+    }
+
+    #[test]
+    fn deleting_a_session_removes_its_stored_messages() {
+        let disk = Disk::new("deleted");
+        let queue = disk.boot();
+        queue.enqueue("s", Content::text("waiting"), "telegram");
+        queue.enqueue("s", Content::text("typing"), "telegram");
+        std::mem::forget(queue.claim_next("s").unwrap());
+        disk.store().delete("s").unwrap();
+        let after = disk.boot();
+        assert!(after.sessions().is_empty());
+        assert!(after.take_interrupted().is_empty());
     }
 
     #[tokio::test]

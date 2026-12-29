@@ -135,7 +135,7 @@ pub fn default_entries() -> EntryList {
 ///
 /// Every row that keeps state across a restart is handed **this** path, and that is the
 /// reason the function takes one rather than letting each row default. `session-goal`
-/// with no `path` falls back to a journal that forgets with the process, and
+/// and `queue` with no `path` forget with the process, and
 /// `transcripts` with no `db` to cursors that re-read every transcript from the top; a
 /// tree that named the file in one place and let the others default would boot looking
 /// mounted and lose the two rails that exist to survive a restart.
@@ -156,11 +156,7 @@ pub fn entries_over_store(store: &str) -> EntryList {
         // correctness: both sources declare `transcripts` in `inject`, so the loader
         // would settle them in any order.
         .push(Entry::new("transcripts", "transcripts").config(at("db")))
-        // No config: the queue is in memory for the life of the process by
-        // construction, because its ids carry the epoch it was created at and an id
-        // that cannot name work after a restart has no business in a file that
-        // outlives one.
-        .push(Entry::new("queue", "steering-queue"))
+        .push(Entry::new("queue", "steering-queue").config(at("path")))
         .push(Entry::new("transcript-claude", "transcript-claude"))
         .push(Entry::new("transcript-codex", "transcript-codex"))
         .push(Entry::new("transcript-cursor", "transcript-cursor"))

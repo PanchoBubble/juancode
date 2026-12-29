@@ -16,13 +16,18 @@
 //!    [`QueueSnapshot`], never a delta, so a client's whole job is to replace what it
 //!    is holding. See [`crate::plugins::queue::mirror`] for the client half.
 //!
-//! Ids are process-local by construction: they carry the epoch the queue was created
-//! at, so an id minted before a restart names nothing afterwards. That is deliberate.
-//! Work that must survive a restart is not addressable steering.
+//! Text survives a restart. Every change is written to the core's database before it is
+//! published ([`journal`]), and pending rows come back with their ids, so a client may
+//! still edit or remove one. A row that was in flight does NOT come back as pending: its
+//! bytes may already be in the agent's box, so it is handed over once, through
+//! [`QueueApi::take_interrupted`], to be reported rather than typed again. Ids carry the
+//! epoch they were minted in, so a new process never reuses a stored one.
+
+mod journal;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use juancoded_core::model::now_ms;
 
 use crate::service::Service;
+
+pub use journal::QueueJournal;
 
 /// What a queued occurrence holds.
 ///
@@ -147,6 +154,9 @@ pub enum QueueError {
     NotFound,
     /// The occurrence exists and is pending, but holds bytes rather than text.
     NotText,
+    /// The change could not be stored, so it was not made: a removed message that came
+    /// back after a restart would be typed against its sender's wishes.
+    Unavailable,
 }
 
 impl QueueError {
@@ -155,6 +165,7 @@ impl QueueError {
         match self {
             Self::NotFound => "queue-item-not-found",
             Self::NotText => "queue-item-not-text",
+            Self::Unavailable => "queue-unavailable",
         }
     }
 }
@@ -164,6 +175,7 @@ impl fmt::Display for QueueError {
         match self {
             Self::NotFound => write!(f, "no pending queue occurrence with that id"),
             Self::NotText => write!(f, "only a plain-text occurrence can be edited"),
+            Self::Unavailable => write!(f, "the queue could not be stored"),
         }
     }
 }
@@ -179,6 +191,8 @@ pub enum ClaimRefused {
     /// what keeps a retry from pasting a second copy of a message that is already in
     /// the box.
     AlreadyClaimed { id: String },
+    /// The claim could not be stored. Typing anyway would let a crash type it twice.
+    Unrecorded,
 }
 
 /// How a claim ended.
@@ -232,6 +246,16 @@ pub trait QueueApi: Send + Sync {
 
     /// Every session holding at least one occurrence.
     fn sessions(&self) -> Vec<String>;
+
+    /// The messages that were in flight when the last process died, with their
+    /// sessions, once: taking them also drops them from the store. The caller reports
+    /// them; nothing may type them again.
+    fn take_interrupted(&self) -> Vec<(String, Occurrence)>;
+
+    /// The daemon is ending and taking its CLIs with it. A delivery that fails from here
+    /// on has nobody connected to hear so: its row stays in flight in the store, for the
+    /// next process to report.
+    fn stopping(&self);
 }
 
 /// The contract marker: `ctx.resolve::<QueueService>()` yields `Arc<dyn QueueApi>`.
@@ -334,13 +358,14 @@ struct Inner {
     next: u64,
 }
 
-/// The real implementation: in memory, for the life of the process.
-///
-/// It does not write through to the store, and that follows from the id rule rather
-/// than from laziness. An id that cannot name work after a restart has no business
-/// being written to a file that outlives one.
+/// The real implementation: in memory, written through to a [`QueueJournal`] when it
+/// has one. The writes happen under the queue's own lock, so the rows on disk change in
+/// the order the queue did.
 pub struct SessionQueues {
     epoch: String,
+    journal: Option<QueueJournal>,
+    interrupted: Mutex<Vec<(String, Occurrence)>>,
+    stopping: AtomicBool,
     inner: Mutex<Inner>,
     broadcast: Mutex<Option<Broadcast>>,
     /// Handed to every claim, so a settle finds its way back here.
@@ -348,19 +373,54 @@ pub struct SessionQueues {
 }
 
 impl SessionQueues {
-    /// A queue whose ids carry this process's start time.
+    /// A queue whose ids carry its start time.
     pub fn new() -> Arc<Self> {
-        Self::with_epoch(&process_epoch())
+        Self::with_epoch(&boot_epoch())
     }
 
-    /// Same, with the epoch pinned. Tests use it to prove two epochs do not collide.
+    /// Same, holding whatever the last process left in `journal`. Reads only: a daemon
+    /// that then loses the race for its socket must not have touched the winner's rows.
+    pub fn restore(journal: QueueJournal) -> anyhow::Result<Arc<Self>> {
+        let mut inner = Inner::default();
+        let mut interrupted = Vec::new();
+        for (session, item) in journal.load()? {
+            if item.is_pending() {
+                let lane = inner.sessions.entry(session).or_default();
+                lane.revision = 1;
+                lane.items.push(item);
+            } else {
+                interrupted.push((session, item));
+            }
+        }
+        Ok(Self::build(
+            &boot_epoch(),
+            Some(journal),
+            inner,
+            interrupted,
+        ))
+    }
+
+    /// Same as [`Self::new`], with the epoch pinned. Tests use it to prove two epochs do
+    /// not collide.
     pub fn with_epoch(epoch: &str) -> Arc<Self> {
+        Self::build(epoch, None, Inner::default(), Vec::new())
+    }
+
+    fn build(
+        epoch: &str,
+        journal: Option<QueueJournal>,
+        inner: Inner,
+        interrupted: Vec<(String, Occurrence)>,
+    ) -> Arc<Self> {
         // Typed here rather than inline: an unsized coercion needs a coercion site,
         // and `Mutex::new` is not one.
         let unset: Weak<dyn ClaimSink> = Weak::<Self>::new();
         let queue = Arc::new(Self {
             epoch: epoch.to_string(),
-            inner: Mutex::new(Inner::default()),
+            journal,
+            interrupted: Mutex::new(interrupted),
+            stopping: AtomicBool::new(false),
+            inner: Mutex::new(inner),
             broadcast: Mutex::new(None),
             sink: Mutex::new(unset),
         });
@@ -379,6 +439,20 @@ impl SessionQueues {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Write one change through. `false` means it is not on disk; the log names the
+    /// session and the error, never the text.
+    fn store(
+        &self,
+        session: &str,
+        write: impl FnOnce(&QueueJournal) -> rusqlite::Result<()>,
+    ) -> bool {
+        let Some(Err(error)) = self.journal.as_ref().map(write) else {
+            return true;
+        };
+        tracing::warn!(session, %error, "could not store a queue change");
+        false
     }
 
     fn mint(&self, inner: &mut Inner) -> String {
@@ -427,11 +501,17 @@ impl ClaimSink for SessionQueues {
                 return;
             }
             queue.claimed = None;
+            // A settle that fails to store leaves the row in flight on disk, which a
+            // restart reports instead of typing.
             match outcome {
                 Delivery::Delivered | Delivery::Discarded { .. } => {
+                    if outcome == Delivery::Delivered || !self.stopping.load(Ordering::SeqCst) {
+                        self.store(session, |j| j.delete(id));
+                    }
                     queue.items.retain(|item| item.id != id);
                 }
                 Delivery::Abandoned => {
+                    self.store(session, |j| j.set_in_flight(id, false));
                     if let Some(item) = queue.items.iter_mut().find(|item| item.id == id) {
                         item.state = ItemState::Pending;
                     }
@@ -455,6 +535,9 @@ impl QueueApi for SessionQueues {
                 created_at: now_ms(),
                 state: ItemState::Pending,
             };
+            // Kept in memory even if this fails: delivering without a restart copy
+            // beats refusing a message nobody would resend.
+            self.store(session, |j| j.insert(session, &occurrence));
             inner
                 .sessions
                 .entry(session.to_string())
@@ -482,6 +565,9 @@ impl QueueApi for SessionQueues {
             if item.content.as_text().is_none() {
                 return Err(QueueError::NotText);
             }
+            if !self.store(session, |j| j.set_text(id, text)) {
+                return Err(QueueError::Unavailable);
+            }
             // In place: the row keeps its id, its slot in the vector and its source.
             item.content = Content::text(text);
             let occurrence = item.clone();
@@ -503,6 +589,9 @@ impl QueueApi for SessionQueues {
                 .iter()
                 .position(|item| item.id == id && item.is_pending())
                 .ok_or(QueueError::NotFound)?;
+            if !self.store(session, |j| j.delete(id)) {
+                return Err(QueueError::Unavailable);
+            }
             let occurrence = queue.items.remove(at);
             (occurrence, Self::bump(&mut inner, session))
         };
@@ -528,6 +617,10 @@ impl QueueApi for SessionQueues {
                 .iter_mut()
                 .find(|item| item.is_pending())
                 .ok_or(ClaimRefused::Empty)?;
+            // On disk before a byte is typed, or a crash mid-delivery types it twice.
+            if !self.store(session, |j| j.set_in_flight(&item.id, true)) {
+                return Err(ClaimRefused::Unrecorded);
+            }
             item.state = ItemState::InFlight;
             let claim = Claim::new(session, &item.id, item.content.clone(), sink);
             queue.claimed = Some(claim.id.clone());
@@ -553,6 +646,7 @@ impl QueueApi for SessionQueues {
             if lane.items.is_empty() && lane.claimed.is_none() {
                 return;
             }
+            self.store(session, |j| j.clear(session));
             lane.items.clear();
             lane.claimed = None;
             // Emptied rather than forgotten: the revision has to keep climbing or a
@@ -571,20 +665,27 @@ impl QueueApi for SessionQueues {
             .map(|(session, _)| session.clone())
             .collect()
     }
+
+    fn take_interrupted(&self) -> Vec<(String, Occurrence)> {
+        let taken =
+            std::mem::take(&mut *self.interrupted.lock().unwrap_or_else(|e| e.into_inner()));
+        for (session, item) in &taken {
+            self.store(session, |j| j.delete(&item.id));
+        }
+        taken
+    }
+
+    fn stopping(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
 }
 
-/// A per-process constant, so an id minted before a restart names nothing after one.
-fn process_epoch() -> String {
-    static EPOCH: AtomicU64 = AtomicU64::new(0);
-    let seen = EPOCH.load(Ordering::Relaxed);
-    if seen != 0 {
-        return format!("{seen:x}");
-    }
+/// This queue's start time, so no queue mints an id an earlier one already stored.
+fn boot_epoch() -> String {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(1);
-    EPOCH.store(stamp, Ordering::Relaxed);
     format!("{stamp:x}")
 }
 

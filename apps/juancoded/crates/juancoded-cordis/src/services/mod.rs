@@ -19,7 +19,7 @@ pub use goal::{
 pub use pty::{PtyHost, PtySpawnApi, PtySpawnService};
 pub use queue::{
     Claim, ClaimRefused, ClaimSink, Content, Delivery, ItemState, Occurrence, QueueApi, QueueError,
-    QueueService, QueueSnapshot, SessionQueues,
+    QueueJournal, QueueService, QueueSnapshot, SessionQueues,
 };
 pub use terminal::{TerminalApi, TerminalService, VtTerminals};
 pub use transcripts::{

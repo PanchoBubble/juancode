@@ -55,6 +55,8 @@ pub struct CoreHandles {
     /// `None` when the tree mounted no `queue` row. Queue frames then say so rather
     /// than pretending to have queued something.
     pub queue: Option<Arc<dyn QueueApi>>,
+    /// What the last daemon died typing, for each client that connects.
+    pub interrupted: Option<Arc<queue_delivery::Interrupted>>,
     /// `None` when the tree mounted no `transcripts` row, or no `store` for it to keep
     /// history in. A `subscribeTranscript` then answers with an empty replay rather
     /// than with records this core cannot produce.
@@ -133,6 +135,12 @@ impl CoreHandles {
                 }
             });
         let queue = loader.services().resolve::<QueueService>().ok();
+        let interrupted = queue.clone().map(|queue| {
+            Arc::new(queue_delivery::Interrupted::new(
+                Arc::clone(&sessions),
+                queue,
+            ))
+        });
         let reviews = loader.services().resolve::<ReviewStoreService>().ok();
         let chains = loader
             .services()
@@ -198,6 +206,7 @@ impl CoreHandles {
             sessions,
             contributions: loader.contributions().clone(),
             queue,
+            interrupted,
             transcripts,
             reaper,
             stuck,
