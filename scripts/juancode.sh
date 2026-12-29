@@ -51,8 +51,30 @@ stop_pids() {
 stop_app() { stop_pids app "$(app_pids)"; }
 stop_oracle() { stop_pids "oracle sidecar" "$(oracle_pids)"; }
 
+# pnpm records what it installed in node_modules/.pnpm/lock.yaml, so comparing against that
+# (not the pre-sync lockfile) also catches a checkout that was already behind.
+install_deps() {
+  [ -f "$ROOT/pnpm-lock.yaml" ] || return 0
+  cmp -s "$ROOT/pnpm-lock.yaml" "$ROOT/node_modules/.pnpm/lock.yaml" && return 0
+  # A worktree's node_modules are symlinks into the main checkout: never install through them.
+  if [ -L "$ROOT/node_modules" ]; then
+    say "error: Node dependencies do not match pnpm-lock.yaml, and $ROOT/node_modules is a symlink."
+    say "Run \`pnpm install --frozen-lockfile\` in the checkout it points to."
+    return 1
+  fi
+  say "Node dependencies do not match pnpm-lock.yaml; installing"
+  if ! (cd "$ROOT" && pnpm install --frozen-lockfile >&2); then
+    say "error: \`pnpm install --frozen-lockfile\` failed in $ROOT (pnpm's reason is above)."
+    return 1
+  fi
+}
+
 # The sidecar runs `tsx` without watch, so every launch restarts it to serve current code.
 start_oracle() {
+  if ! install_deps && [ -n "$(oracle_pids)" ]; then
+    say "the running oracle sidecar was NOT restarted; it is still on the old code."
+    return 0
+  fi
   stop_oracle
   (cd "$ROOT/apps/oracle-mcp" &&
     nohup pnpm start >"${TMPDIR:-/tmp}/juancode-oracle-mcp.log" 2>&1 </dev/null &)
