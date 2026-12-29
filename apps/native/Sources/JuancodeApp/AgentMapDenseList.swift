@@ -20,8 +20,6 @@ struct AgentMapDenseList: View {
     var backgroundTap: () -> Void = {}
     /// A working session's latest tool.
     var action: (String) -> MapCurrentAction? = { _ in nil }
-    /// Shows the output inbox, nil where the host has its own button for it.
-    var toggleOutputs: (() -> Void)?
     static let watchedStorageKey = "agentMap.watchedCards"
     /// Below this the three lanes stack in one column.
     static let stackedWidth = 860.0
@@ -196,9 +194,8 @@ struct AgentMapDenseList: View {
         let room = max(3, Int((size.height - 300) / 128))
         let pinned = lanes.past.filter { lanes.watched.contains($0.id) || isOpen($0.card) }
         let recent = lanes.past.filter { entry in !pinned.contains { $0.id == entry.id } }
-        // Beside open panes the lanes get the room, and the newest finished work one line below them.
         let docked = stacked && !panes.isEmpty
-        let pastShown = pinned + (docked ? [] : Array(recent.prefix(max(0, room - pinned.count))))
+        let pastShown = docked ? [] : pinned + recent.prefix(max(0, room - pinned.count))
         let shown = lanes.needsYou + lanes.running + pastShown.map(\.card)
         return VStack(spacing: 0) {
             ScrollViewReader { scroller in
@@ -222,7 +219,7 @@ struct AgentMapDenseList: View {
                     .padding(stacked ? 14 : 20)
                     // Animate only structural changes, not live activity ticks.
                     .animation(.snappy, value: shown.map(\.id))
-                    .frame(maxWidth: .infinity, minHeight: size.height - (stacked && !lanes.past.isEmpty ? 90 : 0), alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: docked ? 0 : size.height - (stacked && !lanes.past.isEmpty ? 90 : 0), alignment: .topLeading)
                     // Behind the cards, so they keep their own clicks.
                     .background { tapCatcher }
                 }
@@ -238,9 +235,26 @@ struct AgentMapDenseList: View {
             }
             if stacked, !lanes.past.isEmpty {
                 VStack(spacing: 8) {
-                    if docked, let last = recent.first { lastFinished(last) }
-                    viewMore(lanes.past.count, short: true)
+                    if docked {
+                        HStack {
+                            laneHeader("Past work", count: lanes.past.count, color: AgentMapStyle.color(.done))
+                            Spacer()
+                            Button("View all ›") { past = PastWorkTarget() }
+                                .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).clickCursor()
+                                .mapHintTarget("past-work") { past = PastWorkTarget() }
+                        }
+                        VStack(spacing: 0) {
+                            ForEach(lanes.past.prefix(3)) { entry in
+                                if entry.id != lanes.past.first?.id { Divider() }
+                                finishedRow(entry)
+                            }
+                        }
+                        .modifier(WorkCard(selected: false))
+                    } else {
+                        viewMore(lanes.past.count, short: true)
+                    }
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .overlay(alignment: .top) { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1) }
             }
@@ -308,23 +322,26 @@ struct AgentMapDenseList: View {
         .buttonStyle(.plain).clickCursor().mapHintTarget("past-work") { past = PastWorkTarget() }
     }
 
-    /// The newest finished piece of work, one line, above 'View more' beside open panes.
-    private func lastFinished(_ entry: PastWorkEntry) -> some View {
-        HStack(spacing: 8) {
+    private func finishedRow(_ entry: PastWorkEntry) -> some View {
+        HStack(spacing: 7) {
             PastOutcomeMark(outcome: entry.outcome)
             Button { openCard(entry.card) } label: {
-                HStack(spacing: 6) {
-                    Text(entry.card.title).font(.system(size: 12)).lineLimit(1)
-                    Text(shortAge(entry.updatedAt)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            Spacer(minLength: 4)
-            pastActions(entry)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.card.title).font(.system(size: 12, weight: .medium))
+                    Text("\(entry.project.map(MapProjects.name) ?? entry.originLabel) · \(shortAge(entry.updatedAt)) · \(entry.outcome.label)")
+                        .foregroundStyle(AgentMapStyle.labelDim)
+                }
+                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).mapHintTarget(entry.id) { openCard(entry.card) }
+            pastActions(entry, compact: true)
+            SplitButton(session: entry.lead?.id, panes: panes, contains: entry.card.contains, split: splitSession)
         }
+        .padding(8)
     }
 
-    private func pastActions(_ entry: PastWorkEntry) -> some View {
-        PastWorkActions(continueWork: { continueWork(entry) },
+    private func pastActions(_ entry: PastWorkEntry, compact: Bool = false) -> some View {
+        PastWorkActions(compact: compact, continueWork: { continueWork(entry) },
                         add: { past = PastWorkTarget(card: entry.id, composing: true) })
     }
 
@@ -362,16 +379,6 @@ struct AgentMapDenseList: View {
             if !stacked {
                 ContextUse(percent: 46)
                 Text("= context used in that session").foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-            }
-            if let toggleOutputs {
-                let unread = model.unreadResultCount
-                Button(action: toggleOutputs) {
-                    Label(stacked || unread == 0 ? "\(unread)" : "\(unread) new outputs", systemImage: "tray")
-                        .labelStyle(.titleAndIcon).lineLimit(1)
-                }
-                .buttonStyle(WorkButtonStyle())
-                .fixedSize().help("Output inbox and notes (⌥⌘I)")
-                .accessibilityLabel("Output inbox, \(unread) unread")
             }
         }
     }

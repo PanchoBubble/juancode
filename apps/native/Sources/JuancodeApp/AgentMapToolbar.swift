@@ -36,6 +36,12 @@ private struct AgentMapToolbarContent: View {
                 row(compact: true)
             }
             AgentMapOpenSessionsBadge()
+            if let open = model.agentMapInboxOpen {
+                let unread = model.unreadResultCount
+                action(unread == 0 ? "Inbox" : "Inbox \(unread)", key: "⌥⌘I", command: .inbox, on: open)
+                    .font(.system(size: 12)).foregroundStyle(AgentMapStyle.label).fixedSize()
+                    .accessibilityLabel("Output inbox, \(unread) unread")
+            }
         }
     }
 

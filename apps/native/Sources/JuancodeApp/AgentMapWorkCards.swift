@@ -178,13 +178,14 @@ struct PastOutcomeLabel: View {
 }
 
 struct PastWorkActions: View {
+    var compact = false
     let continueWork: () -> Void
     let add: () -> Void
     var body: some View {
         HStack(spacing: 6) {
             Button(action: continueWork) { Label("Continue", systemImage: "arrow.counterclockwise") }
                 .buttonStyle(WorkButtonStyle(kind: .accent)).help("Reopen its session where it stopped")
-            Button("+ Add to it", action: add)
+            Button(compact ? "+ Add" : "+ Add to it", action: add)
                 .buttonStyle(WorkButtonStyle()).help("Give it something more to do")
         }.fixedSize()
     }

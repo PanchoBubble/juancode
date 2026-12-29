@@ -85,6 +85,13 @@ import JuancodeCore
         await Nap.ms(400)
         #expect(app.agentMapTerminalHost == meta.id)
         try capture(host, "desktop-prs")
+        let initialInbox = try #require(app.agentMapInboxOpen)
+        for expected in [!initialInbox, initialInbox] {
+            app.agentMap(.inbox)
+            await Nap.ms(250)
+            #expect(app.agentMapInboxOpen == expected)
+            #expect(self.terminal(in: host) === terminal)
+        }
         app.agentMap(.tickets)
         await Nap.ms(650)
         #expect(app.agentMapTerminalHost == meta.id)
@@ -113,6 +120,7 @@ import JuancodeCore
         await Nap.ms(400)
         #expect(app.agentMapTerminalHost == meta.id)
         #expect(self.terminal(in: host) === terminal)
+        #expect(app.agentMapInboxOpen == nil)
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }
 

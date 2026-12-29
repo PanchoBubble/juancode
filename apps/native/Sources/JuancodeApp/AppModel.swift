@@ -7085,6 +7085,8 @@ final class AppModel {
     var agentMapCommand: AgentMapCommand?
 
     var agentMapActivePanel: MapPanelTab?
+    /// Toolbar projection of the map's inbox, nil when the compact Outputs bar owns it.
+    var agentMapInboxOpen: Bool?
 
     func agentMap(_ command: AgentMapCommand) {
         if !showingAgentMap { openAgentMap() }

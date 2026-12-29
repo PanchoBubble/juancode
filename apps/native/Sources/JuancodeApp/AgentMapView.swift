@@ -353,9 +353,7 @@ struct AgentMapView: View {
                                               openSession: { if model.openMapSession($0, savedOutput: false) { showTerminalPanel($0) } },
                                               splitSession: splitSession,
                                               backgroundTap: mapBackgroundTap,
-                                              action: { live.action($0, live: true) },
-                                              // The narrow layout has its own Outputs bar.
-                                              toggleOutputs: compact ? nil : { wideInboxOpen.toggle() })
+                                              action: { live.action($0, live: true) })
                                 .padding(.trailing, mapTrailingInset)
                                 .frame(width: stableMapWidth, height: panelHeight)
                                 .clipped()
@@ -491,6 +489,9 @@ struct AgentMapView: View {
                 .frame(width: outer.size.width, height: panelHeight, alignment: .topTrailing)
                 .background(AgentMapStyle.canvas)
                 .clipped()
+                .onChange(of: compact ? nil : wideInboxOpen, initial: true) { _, open in
+                    model.agentMapInboxOpen = open
+                }
                 .onChange(of: compactInboxOpen) { _, open in
                     inboxToggleFocused = open
                     if !open && tab == nil { model.focusTerminal() }
@@ -582,6 +583,7 @@ struct AgentMapView: View {
         .onDisappear {
             model.agentMapSelection = []
             model.agentMapActivePanel = nil
+            model.agentMapInboxOpen = nil
             model.agentMapHoveredSession = nil
         }
         // A hovered or selected session's tool comes from the pushed rows; one bounded read
@@ -1160,6 +1162,7 @@ struct AgentMapView: View {
             let asks = MapAttention.requests(f.map).map(\.id).filter { f.shownById[$0] != nil }
             guard !asks.isEmpty else { return }
             travel(selected.flatMap(asks.firstIndex(of:)).map { asks[($0 + 1) % asks.count] } ?? asks[0], f)
+        case .inbox: wideInboxOpen.toggle()
         case .prs: toggle(.prs)
         case .assistant:
             if panel == .assistant { closePanel() } else { showAssistant() }
@@ -1313,7 +1316,7 @@ struct AgentMapMinimap: View {
 
 /// What the View menu and routed shortcuts ask of the map's top bar (juancode-l4im.26).
 enum AgentMapCommand: Equatable {
-    case find, needsYou, prs, designs, tickets, assistant, brief
+    case find, needsYou, inbox, prs, designs, tickets, assistant, brief
     case ticket(WorkspaceTicketKey)
     /// A ⌘K palette pick, travelled to on the map (juancode-l4im.63).
     case go(MapFind.Hit)
