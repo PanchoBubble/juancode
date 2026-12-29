@@ -1,8 +1,8 @@
 // One Oracle turn for a Telegram chat, with provider fallback (juancode-c8m).
 // Claude answers first (`oracleChat`, which already retries a stale resume id fresh);
 // when that turn is unusable — the CLI failed, errored, or said nothing — the same
-// message goes to GPT (`codex exec`) and then Kimi (`kimi -p`). Every provider resumes
-// its OWN conversation for the chat: Claude's id stays in `sessionId`, the others in
+// message goes to GPT (`codex exec`) and then Kimi (`kimi -p`, text only). Claude and GPT
+// resume their OWN conversation for the chat: Claude's id stays in `sessionId`, GPT's in
 // the store's `fallbackSessions`, so a later turn on a provider continues its thread.
 //
 // A fallback answer reports `sessionId: null`, which the bridge treats as "leave the
@@ -40,7 +40,7 @@ export interface TelegramChatDeps {
   }[];
   getFallbackSession: (chatId: number, provider: FallbackProvider) => Promise<string | null>;
   setFallbackSession: (chatId: number, provider: FallbackProvider, id: string) => Promise<void>;
-  /** Said above a fallback's answer when that CLI ran without the trust gate. */
+  /** Said above a fallback's answer when it ran without the trust gate, or without tools. */
   notGatedNote: (provider: FallbackProvider) => Promise<string>;
   system: string;
   cwd: string;
@@ -52,11 +52,14 @@ function defaultDeps(): TelegramChatDeps {
     // Claude → GPT → Kimi.
     fallbacks: [
       { provider: "codex", run: (p, r, c) => runCodex(p, r, c) },
-      { provider: "kimi", run: (p, r, c) => runKimi(p, r, c) },
+      { provider: "kimi", run: (p, _r, c) => runKimi(p, c) },
     ],
     getFallbackSession,
     setFallbackSession,
-    notGatedNote,
+    notGatedNote: async (provider) =>
+      provider === "kimi"
+        ? "⚠️ Text only: Kimi has no send check, so it ran without tools.\n\n"
+        : notGatedNote(provider),
     system: ORACLE_SYSTEM,
     cwd: oracleDir(),
   };

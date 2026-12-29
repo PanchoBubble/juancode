@@ -316,11 +316,12 @@ the sidecar stopped is reported to its chat on the next start, to resend if stil
 
 Telegram turns try **Claude → GPT → Kimi**. A turn that Claude cannot answer (CLI
 failure, error result such as a usage limit, or an empty reply) is re-sent to
-`codex exec --json …` and then `kimi -p … --output-format stream-json`, both with the
-inherited environment and from the Oracle control dir. The reply says which provider
-answered. Each provider resumes **its own** conversation for the chat (`codex exec
-resume <thread>`, `kimi -S <session>`); the ids live next to the Claude id in
-`oracle-telegram-sessions.json` and `/new` clears them all. A fallback answer leaves the
+`codex exec --json …` and then `kimi --agent-file … -p …`, both with the inherited
+environment and from the Oracle control dir. The reply says which provider answered.
+Claude and Codex resume **their own** conversation for the chat (`codex exec resume
+<thread>`); the ids live next to the Claude id in `oracle-telegram-sessions.json` and
+`/new` clears them all. Kimi has no send check, so it answers in **text only**: each turn
+is a fresh conversation under an agent profile with `tools: []`. A fallback answer leaves the
 chat's Claude binding untouched, so turns a fallback answered are not in Claude's thread.
 Override binaries with `JUANCODE_CODEX_BIN` / `JUANCODE_KIMI_BIN`. The browser console
 stays Claude-only.

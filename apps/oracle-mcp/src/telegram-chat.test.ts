@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -195,20 +203,15 @@ describe("CLI arguments", () => {
     }
   });
 
-  it("runs kimi in print mode, resuming with -S and passing no mode flag print mode rejects", () => {
-    expect(kimiArgs("PROMPT", null)).toEqual(["-p", "PROMPT", "--output-format", "stream-json"]);
-    expect(kimiArgs("PROMPT", "session_x")).toEqual([
-      "-S",
-      "session_x",
+  it("runs kimi in print mode under the given agent file, with no resume or mode flag", () => {
+    expect(kimiArgs("PROMPT", "/tmp/a.md")).toEqual([
+      "--agent-file",
+      "/tmp/a.md",
       "-p",
       "PROMPT",
       "--output-format",
       "stream-json",
     ]);
-    for (const a of [kimiArgs("P", null), kimiArgs("P", "s")]) {
-      expect(a).not.toContain("--yolo");
-      expect(a).not.toContain("--auto");
-    }
   });
 });
 
@@ -316,49 +319,19 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"pong"}}'`,
     expect(r.reply).toContain("failed to launch");
   });
 
-  it("learns a fresh kimi run's session id from its index, and keeps it on resume", async () => {
-    const home = join(dir, "kimi-home");
-    const work = mkdtempSync(join(tmpdir(), "oracle-kimi-cwd-"));
-    env.KIMI_CODE_HOME = home;
+  it("runs every kimi turn under an agent with no tools, and removes the file", async () => {
     env.JUANCODE_KIMI_BIN = bin(
       "kimi",
-      `mkdir -p "${home}"; printf '%s\\n' "$@" > "${dir}/argv"
-echo '{"sessionId":"session_new","sessionDir":"x","workDir":"'"$(pwd -P)"'"}' >> "${home}/session_index.jsonl"
-echo '{"role":"meta","type":"system.version","version":"2.4.0"}'
+      `printf '%s\\n' "$@" > "${dir}/argv"; cp "$2" "${dir}/agent"
 echo '{"role":"assistant","content":"kimi pong"}'`,
     );
-    try {
-      const fresh = await runKimi("PROMPT", null, work, env);
-      expect(fresh).toEqual({ ok: true, reply: "kimi pong", sessionId: "session_new" });
-      expect(readFileSync(join(dir, "argv"), "utf8").trim().split("\n")).toEqual([
-        "-p",
-        "PROMPT",
-        "--output-format",
-        "stream-json",
-      ]);
-      const resumed = await runKimi("PROMPT", "session_old", work, env);
-      expect(resumed.sessionId).toBe("session_old");
-      expect(readFileSync(join(dir, "argv"), "utf8").trim().split("\n").slice(0, 2)).toEqual([
-        "-S",
-        "session_old",
-      ]);
-    } finally {
-      rmSync(work, { recursive: true, force: true });
-    }
-  });
-
-  it("does not adopt another directory's kimi session", async () => {
-    const home = join(dir, "kimi-home");
-    env.KIMI_CODE_HOME = home;
-    env.JUANCODE_KIMI_BIN = bin(
-      "kimi",
-      `mkdir -p "${home}"
-echo '{"sessionId":"session_elsewhere","sessionDir":"x","workDir":"/some/other/project"}' >> "${home}/session_index.jsonl"
-echo '{"role":"assistant","content":"ok"}'`,
-    );
-    const r = await runKimi("P", null, dir, env);
-    expect(r.ok).toBe(true);
-    expect(r.sessionId).toBeNull();
+    const r = await runKimi("PROMPT", dir, env);
+    expect(r).toEqual({ ok: true, reply: "kimi pong", sessionId: null });
+    const [flag, agentFile, ...rest] = readFileSync(join(dir, "argv"), "utf8").trim().split("\n");
+    expect(flag).toBe("--agent-file");
+    expect(rest).toEqual(["-p", "PROMPT", "--output-format", "stream-json"]);
+    expect(readFileSync(join(dir, "agent"), "utf8")).toMatch(/^tools: \[\]$/m);
+    expect(existsSync(agentFile!)).toBe(false);
   });
 
   it("fails a kimi run that hits its usage limit", async () => {
@@ -368,10 +341,9 @@ echo '{"role":"assistant","content":"ok"}'`,
 echo "error: failed to run prompt: provider.api_error: 429 usage limit" >&2
 exit 1`,
     );
-    const r = await runKimi("P", "session_x", dir, env);
+    const r = await runKimi("P", dir, env);
     expect(r.ok).toBe(false);
     expect(r.reply).toContain("429 usage limit");
-    expect(r.sessionId).toBe("session_x");
   });
 });
 

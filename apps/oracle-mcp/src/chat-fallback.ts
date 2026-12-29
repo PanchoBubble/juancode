@@ -1,7 +1,8 @@
 // Headless fallback providers for the Telegram Oracle chat (juancode-c8m).
 // The Telegram bridge asks `claude -p` first (oracle.ts); when that turn is unusable
 // it falls back to GPT (`codex exec`) and then Kimi (`kimi -p`). Each provider keeps
-// its OWN conversation id per chat, because ids are not portable between CLIs.
+// its OWN conversation id per chat, because ids are not portable between CLIs. Kimi is the
+// exception: it has no send check, so it runs without tools and never resumes.
 //
 // Like every juancode spawn, the CLIs run with the inherited environment untouched —
 // no shadow HOME/CODEX_HOME/KIMI_CODE_HOME, no MCP overrides — so the user's own
@@ -10,9 +11,9 @@
 // telegram-chat.ts. It deliberately imports nothing from oracle.ts (which imports it).
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, constants, readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { accessSync, constants, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 
 export type FallbackProvider = "codex" | "kimi";
 export type ChatProvider = "claude" | FallbackProvider;
@@ -134,10 +135,24 @@ export function codexArgs(prompt: string, resume: string | null): string[] {
   return resume ? ["exec", "resume", ...common, resume, prompt] : ["exec", ...common, prompt];
 }
 
-/** `kimi -p` args. Print mode uses its `auto` permission policy and rejects `--yolo` /
- *  `--auto`, so no permission flag is passed. `-S <id>` resumes. */
-export function kimiArgs(prompt: string, resume: string | null): string[] {
-  return [...(resume ? ["-S", resume] : []), "-p", prompt, "--output-format", "stream-json"];
+/** A Kimi agent profile with an empty tool list: built-in tools, MCP tools and subagents
+ *  are all refused. Print mode runs every tool unasked, and Kimi's pre-tool hook can only
+ *  be set in the owner's config, so this is what keeps a fallback turn from sending.
+ *  Checked against kimi 2.5.2. */
+export const KIMI_TEXT_ONLY_AGENT = `---
+name: juancode-text-only
+description: Text-only fallback turn
+tools: []
+---
+You have no tools in this turn: you cannot send, post, run or change anything. Answer in
+text, never claim to have done something, and if asked to act say you can't right now.
+`;
+
+/** `kimi -p` args. Print mode rejects `--yolo` / `--auto`, so no permission flag is passed.
+ *  Never resumes: `--agent-file` can't be combined with `-S`, and a resumed conversation
+ *  may carry tools. */
+export function kimiArgs(prompt: string, agentFile: string): string[] {
+  return ["--agent-file", agentFile, "-p", prompt, "--output-format", "stream-json"];
 }
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -245,50 +260,6 @@ export function parseKimiRun(code: number, stdout: string, stderr: string): Prov
   return { ok: true, reply, sessionId: null };
 }
 
-/** Kimi records every conversation, including a failed one, as a line of
- *  `<KIMI_CODE_HOME or ~/.kimi-code>/session_index.jsonl` carrying its `workDir`. Its
- *  stdout never names the session, so the id of a fresh run is the new index line for
- *  our cwd. Returns the index lines as `{sessionId, workDir}` in file order. */
-export function readKimiIndex(
-  env: NodeJS.ProcessEnv = process.env,
-  home = homedir(),
-): { sessionId: string; workDir: string }[] {
-  const dir = env.KIMI_CODE_HOME?.trim() || join(home, ".kimi-code");
-  let raw = "";
-  try {
-    raw = readFileSync(join(dir, "session_index.jsonl"), "utf8");
-  } catch {
-    return [];
-  }
-  return jsonLines(raw).flatMap((r) =>
-    typeof r.sessionId === "string" && typeof r.workDir === "string"
-      ? [{ sessionId: r.sessionId, workDir: r.workDir }]
-      : [],
-  );
-}
-
-function realDir(p: string): string {
-  try {
-    return realpathSync(p);
-  } catch {
-    return resolve(p);
-  }
-}
-
-/** The session kimi created for `cwd` since `before` was read, if any. The sidecar's
- *  control dir is its own, so a new entry for it is this run's. Dirs are compared by
- *  real path, since macOS reports `/tmp` dirs under `/private`. */
-export function newKimiSession(
-  before: { sessionId: string }[],
-  after: { sessionId: string; workDir: string }[],
-  cwd: string,
-): string | null {
-  const known = new Set(before.map((s) => s.sessionId));
-  const want = realDir(cwd);
-  const fresh = after.filter((s) => !known.has(s.sessionId) && realDir(s.workDir) === want);
-  return fresh.length > 0 ? fresh[fresh.length - 1]!.sessionId : null;
-}
-
 function stopped(sessionId: string | null): ProviderRun {
   return { ok: false, reply: TURN_STOPPED, sessionId, timedOut: true };
 }
@@ -309,21 +280,23 @@ export async function runCodex(
   return r.timedOut ? stopped(run.sessionId) : run;
 }
 
-/** One headless Kimi turn through `kimi -p`. A fresh run's session id is read back from
- *  kimi's index; a resumed run keeps the id it was given. */
+/** One headless, tool-less Kimi turn through `kimi -p`. */
 export async function runKimi(
   prompt: string,
-  resume: string | null,
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ProviderRun> {
-  const before = resume ? [] : readKimiIndex(env);
-  const r = await captureProcess(resolveProviderBin("kimi", env), kimiArgs(prompt, resume), {
-    cwd,
-    env,
-    timeoutMs: TURN_TIMEOUT_MS,
-  });
-  const run = parseKimiRun(r.code, r.stdout, r.stderr);
-  const sessionId = resume ?? newKimiSession(before, readKimiIndex(env), cwd);
-  return r.timedOut ? stopped(sessionId) : { ...run, sessionId };
+  const dir = mkdtempSync(join(tmpdir(), "juancode-kimi-"));
+  try {
+    const agent = join(dir, "text-only.md");
+    writeFileSync(agent, KIMI_TEXT_ONLY_AGENT);
+    const r = await captureProcess(resolveProviderBin("kimi", env), kimiArgs(prompt, agent), {
+      cwd,
+      env,
+      timeoutMs: TURN_TIMEOUT_MS,
+    });
+    return r.timedOut ? stopped(null) : parseKimiRun(r.code, r.stdout, r.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
