@@ -37,7 +37,7 @@ import Testing
 
     @Test func aRecordDecodesFromTheMessagesRowKeepingOnlyItsTarget() throws {
         let row = #"{"seq":3,"atMs":5,"turn":"t","role":"toolCall","tool":"Bash","text":"{\"command\":\"rm -rf build\\nls\"}"}"#
-        #expect(try JSONDecoder().decode(R.self, from: Data(row.utf8)) == R(role: "toolCall", tool: "Bash", atMs: 5, target: "rm -rf build"))
+        #expect(try JSONDecoder().decode(R.self, from: Data(row.utf8)) == R(role: "toolCall", tool: "Bash", atMs: 5, target: "rm -rf build", seq: 3))
         // Prose rows never keep any of their text.
         let prose = #"{"role":"assistant","text":"{\"file_path\":\"/a/b.swift\"}"}"#
         #expect(try JSONDecoder().decode(R.self, from: Data(prose.utf8)).target == nil)
@@ -91,7 +91,7 @@ import Testing
         let body = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         let frame = try #require(MapCurrentAction.records(frame: body))
         #expect(frame.sessionId == "s-1")
-        #expect(frame.records == [R(role: "user"), R(role: "toolCall", tool: "Edit", atMs: 1000, target: "b.swift")])
+        #expect(frame.records == [R(role: "user", seq: 6), R(role: "toolCall", tool: "Edit", atMs: 1000, target: "b.swift", seq: 7)])
         #expect(MapCurrentAction.from(frame.records, live: true)?.cue(now: Date(timeIntervalSince1970: 3)) == "Edit b.swift · 2s")
         #expect(MapCurrentAction.records(frame: ["sessionId": "s-1"]) == nil)
     }

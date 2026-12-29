@@ -26,20 +26,24 @@ public struct MapCurrentAction: Equatable, Sendable {
         public var tool: String?
         public var atMs: Int?
         public var target: String?
+        /// The row's transcript sequence number: a follower with this one has nothing to read.
+        public var seq: UInt64?
 
-        public init(role: String, tool: String? = nil, atMs: Int? = nil, target: String? = nil) {
+        public init(role: String, tool: String? = nil, atMs: Int? = nil, target: String? = nil, seq: UInt64? = nil) {
+            self.seq = seq
             self.role = role
             self.tool = tool
             self.atMs = atMs
             self.target = target
         }
 
-        private enum CodingKeys: String, CodingKey { case role, tool, atMs, text }
+        private enum CodingKeys: String, CodingKey { case role, tool, atMs, text, seq }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             role = try c.decode(String.self, forKey: .role)
             tool = try c.decodeIfPresent(String.self, forKey: .tool)
+            seq = try c.decodeIfPresent(UInt64.self, forKey: .seq)
             atMs = try c.decodeIfPresent(Int.self, forKey: .atMs)
             target = role == "toolCall" ? (try? c.decodeIfPresent(String.self, forKey: .text)).flatMap { $0 }
                 .flatMap(MapCurrentAction.target(input:)) : nil

@@ -20,6 +20,8 @@ import JuancodeServices
 final class OracleModel {
     private let app: AppModel
     let assistant = AssistantModel()
+    /// The active chat (`oracleSessionId`) as every Assistant surface reads and sends to it.
+    let conversation: AssistantConversation
 
     var workspaceChats: [SessionMeta] {
         app.sessions.filter { $0.cwd == controlDir }.sorted(by: sessionCreationPrecedes)
@@ -36,8 +38,15 @@ final class OracleModel {
     /// Oracles in parallel (all live in the control dir); this points at the active
     /// one (see `oracleSessions`).
     var oracleSessionId: String? {
-        didSet { app.activeOracleSessionId = oracleSessionId }
+        didSet {
+            app.activeOracleSessionId = oracleSessionId
+            conversation.follow(oracleSessionId)
+            if oldValue != oracleSessionId { UserDefaults.standard.set(oracleSessionId, forKey: Self.activeChatKey) }
+        }
     }
+
+    /// The active chat outlives the app.
+    static let activeChatKey = "juancode.activeAssistantChat"
 
     /// What the Daily brief handed the Oracle (a drafted prompt, dropped file paths), typed
     /// into its terminal unsent once one runs.
@@ -123,6 +132,12 @@ final class OracleModel {
 
     init(app: AppModel) {
         self.app = app
+        conversation = AssistantConversation(app: app)
+        conversation.approvals = { [assistant] in assistant.approvals }
+        conversation.start = { [weak self] text in
+            guard let self else { return nil }
+            return await self.spawn(provider: self.oracleProvider, seed: text)
+        }
         app.openAssistantChat = { [weak self] id in self?.openAssistantChat(id) }
     }
 
@@ -149,6 +164,10 @@ final class OracleModel {
                                        offsetFile: OraclePaths.dispatchOffsetFile)
         askOffset = restoreOffset(mailbox: OraclePaths.askFile,
                                   offsetFile: OraclePaths.askOffsetFile)
+        if oracleSessionId == nil, let last = UserDefaults.standard.string(forKey: Self.activeChatKey),
+           let meta = app.core.session(last), meta.cwd == controlDir, !meta.archived {
+            oracleSessionId = last
+        }
         ready = true
         startLoop()
         Task {
@@ -269,39 +288,40 @@ final class OracleModel {
     }
 
     private func spawnAgent(provider: ProviderId, seed: String = "", open: Bool = false) {
+        startingAgents += 1  // before the task runs, so a second tap already sees it
+        Task {
+            defer { startingAgents -= 1 }
+            let id = await spawn(provider: provider, seed: seed)
+            if open, let id { openAssistantChat(id) }
+        }
+    }
+
+    /// Start a chat and make it the active one; nil when it could not start.
+    private func spawn(provider: ProviderId, seed: String) async -> String? {
         // Counted so the chat shows "Starting Oracle…" rather than the start CTA
         // while the pty is coming up — a spawn costs real time here (fork+exec alone
         // is ~250ms), and a CTA over a booting agent invites a second spawn.
         startingAgents += 1
-        Task {
-            defer { startingAgents -= 1 }
-            // Accept-all so Oracle can run bd + manage its mailbox without prompts;
-            // it operates only in its own control dir. Don't steal the selection.
-            let grid = dockGrid
-            let s = await app.create(provider: provider, cwd: controlDir, skipPermissions: true,
-                                     isolateWorktree: false, initialInput: seed,
-                                     select: false, cols: grid.cols, rows: grid.rows)
-            if open, let id = s?.id { openAssistantChat(id) } else { oracleSessionId = s?.id }
-        }
+        defer { startingAgents -= 1 }
+        // Accept-all so Oracle can run bd + manage its mailbox without prompts;
+        // it operates only in its own control dir. Don't steal the selection.
+        let grid = dockGrid
+        let s = await app.create(provider: provider, cwd: controlDir, skipPermissions: true,
+                                 isolateWorktree: false, initialInput: seed,
+                                 select: false, cols: grid.cols, rows: grid.rows)
+        if let s { oracleSessionId = s.id }
+        return s?.id
     }
 
-    /// Deliver a remote ask (drained from `ask.jsonl`, appended by the MCP sidecar)
-    /// to the Oracle agent. Writes into the live session if one is up. A sleeping chat
-    /// gets it through the daemon's durable queue, which wakes it and keeps the text
-    /// if that fails. Only with no chat at all does it spawn one seeded with the ask.
+    /// Deliver a remote ask (drained from `ask.jsonl`, appended by the MCP sidecar) to the
+    /// active conversation, which wakes, queues or starts one as needed.
     func receiveAsk(_ text: String) {
-        if let s = session {
-            // Route through `submit` (bracketed paste + separate Enter), not a raw
-            // `"\(text)\r"` burst — the latter makes the CLI read a multi-line ask
-            // as a paste and keep the CR as a literal newline, leaving it unsent.
-            s.submit(text)
-        } else if let id = oracleSessionId, workspaceChats.contains(where: { $0.id == id }) {
-            Task {
-                // Unconfirmed write: keep it to be typed, unsent, into the chat once it runs.
-                if !(await app.queuePrompt(sessionId: id, text: text)) { handToOracle(text: text) }
-            }
-        } else {
-            spawnAgent(provider: oracleProvider, seed: text)
+        Task {
+            guard !(await conversation.send(text)),
+                  let kept = conversation.pending.last(where: { $0.text == text }) else { return }
+            // No surface shows a failed message yet: type it, unsent, into the chat once it runs.
+            conversation.remove(kept.id)
+            handToOracle(text: text)
         }
     }
 

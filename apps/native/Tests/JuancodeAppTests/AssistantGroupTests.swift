@@ -214,7 +214,8 @@ final class FakeLiveSession: LiveSession, @unchecked Sendable {
     let meta: SessionMeta
     var id: String { meta.id }
     let isRunning = true
-    let activity: SessionActivity = .idle
+    let activityNow = OSAllocatedUnfairLock<SessionActivity>(initialState: .idle)
+    var activity: SessionActivity { activityNow.withLock { $0 } }
     let childPid: pid_t? = nil
     private let onKill: @Sendable (String) -> Void
 
@@ -223,12 +224,14 @@ final class FakeLiveSession: LiveSession, @unchecked Sendable {
         self.onKill = onKill
     }
 
-    func write(_ bytes: [UInt8]) {}
+    let written = OSAllocatedUnfairLock<[[UInt8]]>(initialState: [])
+    func write(_ bytes: [UInt8]) { written.withLock { $0.append(bytes) } }
     func write(_ text: String) {}
+    let submitOutcome = OSAllocatedUnfairLock<PasteOutcome>(initialState: .delivered)
     let submitted = OSAllocatedUnfairLock<[String]>(initialState: [])
     func submit(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {
         submitted.withLock { $0.append(text) }
-        onResult?(.delivered)
+        onResult?(submitOutcome.withLock { $0 })
     }
     func insert(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {}
     func autoSubmit(_ text: String, onResult: (@Sendable (AutoSubmitOutcome) -> Void)?) {}
@@ -339,7 +342,51 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
     func resume(_ meta: SessionMeta, cols: Int, rows: Int,
                 priorScrollback: [UInt8]) throws -> any LiveSession {
         resumedIds.withLock { $0.append(meta.id) }
-        throw Refused()
+        guard resumeWorks.withLock({ $0 }) else { throw Refused() }
+        var running = meta
+        running.status = .running
+        let s = FakeLiveSession(meta: running) { _ in }
+        live.withLock { $0[meta.id] = s }
+        return s
+    }
+    let resumeWorks = OSAllocatedUnfairLock<Bool>(initialState: false)
+
+    /// The daemon's transcript and the limits it was read with.
+    let transcript = OSAllocatedUnfairLock<[ChatTranscript.Message]>(initialState: [])
+    let reads = OSAllocatedUnfairLock<[Int]>(initialState: [])
+    func chatMessages(sessionId: String, limit: Int) async throws -> [ChatTranscript.Message] {
+        reads.withLock { $0.append(limit) }
+        return transcript.withLock { Array($0.suffix(limit)) }
+    }
+    private let recordListener = OSAllocatedUnfairLock<(@Sendable (String, [MapCurrentAction.Record]) -> Void)?>(initialState: nil)
+    func subscribeToolRecords(
+        _ onRecords: @escaping @Sendable (String, [MapCurrentAction.Record]) -> Void) -> @Sendable () -> Void {
+        recordListener.withLock { $0 = onRecords }
+        return {}
+    }
+    /// Append to the transcript and push its tail, as the daemon's pump does.
+    func say(_ id: String, _ role: String, _ text: String, tool: String? = nil) {
+        let tail = transcript.withLock { t -> [MapCurrentAction.Record] in
+            t.append(.init(seq: (t.last?.seq).map { $0 + 1 } ?? 0, role: role, tool: tool, text: text))
+            return t.suffix(12).map { .init(role: $0.role, tool: $0.tool, seq: $0.seq) }
+        }
+        push(id, tail)
+    }
+    func push(_ id: String, _ rows: [MapCurrentAction.Record]) { recordListener.withLock { $0 }?(id, rows) }
+
+    /// The daemon's queue: rows stay until a test delivers them.
+    let queueRows = OSAllocatedUnfairLock<[QueuedMessage]>(initialState: [])
+    private let queueListener = OSAllocatedUnfairLock<MessageQueue.Listener?>(initialState: nil)
+    func setQueue(_ rows: [QueuedMessage]) {
+        queueRows.withLock { $0 = rows }
+        queueListener.withLock { $0 }?(rows)
+    }
+    let queueRefuses = OSAllocatedUnfairLock<Bool>(initialState: false)
+    func queueMessageConfirmed(_ sessionId: String, text: String) async throws -> QueuedMessage {
+        if queueRefuses.withLock({ $0 }) { throw Refused() }
+        let row = queueMessage(sessionId, text: text)
+        setQueue(queueRows.withLock { $0 } + [row])
+        return row
     }
     let reopenedIds = OSAllocatedUnfairLock<[String]>(initialState: [])
     func reopenResult(_ id: String, cols: Int, rows: Int) throws -> any LiveSession {
@@ -384,10 +431,14 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
         queued.withLock { $0.append(sessionId) }
         return QueuedMessage(text: text)
     }
-    func queuedMessages(_ sessionId: String) -> [QueuedMessage] { [] }
+    func queuedMessages(_ sessionId: String) -> [QueuedMessage] { queueRows.withLock { $0 } }
     func dequeueMessage(_ sessionId: String, messageId: String) -> Bool { false }
     func subscribeQueue(_ sessionId: String,
-                        _ listener: @escaping MessageQueue.Listener) -> @Sendable () -> Void { {} }
+                        _ listener: @escaping MessageQueue.Listener) -> @Sendable () -> Void {
+        queueListener.withLock { $0 = listener }
+        listener(queueRows.withLock { $0 })
+        return {}
+    }
     let editorRoots = OSAllocatedUnfairLock<[String]>(initialState: [])
     func openEditorPty(cwd: String, file: String, line: Int?, cols: Int, rows: Int) throws -> EphemeralPty {
         editorRoots.withLock { $0.append(cwd) }

@@ -136,6 +136,8 @@ final class AppModel {
     /// A remote core going away has to be visible: the panes it was feeding just
     /// stop, and a frozen terminal that explains nothing is the worst outcome.
     var coreConnectionDown: String?
+    /// Runs when the core's connection comes back: pushes sent during the gap were missed.
+    @ObservationIgnored var onCoreReconnect: (() -> Void)?
 
     var sessions: [SessionMeta] = [] {
         // A failure acknowledgement lasts only while that failure does (juancode-l4im.8).
@@ -712,7 +714,7 @@ final class AppModel {
 
     /// Sessions with a `--resume` in flight right now, so the launch sweep and a click
     /// on the same row can't spawn two ptys for one session. See `reactivate`.
-    @ObservationIgnored private var revivingIds: Set<String> = []
+    private(set) var revivingIds: Set<String> = []
 
     /// The launch sweep that brings every previously-open session back (`reviveLaunchPlan`).
     @ObservationIgnored private var launchReviveTask: Task<Void, Never>?
@@ -1315,6 +1317,7 @@ final class AppModel {
                 guard let self else { return }
                 let wasDown = self.coreConnectionDown != nil
                 self.coreConnectionDown = up ? nil : (reason ?? "the connection dropped")
+                if up, wasDown { self.onCoreReconnect?() }
                 if !up, !wasDown {
                     self.errorMessage = "Lost the connection to the rust core at "
                         + "\(self.coreSelection.rustCoreURL): \(reason ?? "unknown reason"). "
