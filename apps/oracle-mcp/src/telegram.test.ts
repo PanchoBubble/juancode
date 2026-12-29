@@ -16,6 +16,7 @@ import {
   parseTextMessage,
   quotedReply,
   parseVoiceMessage,
+  type BridgeState,
   readTelegramConfig,
   askKey,
   resolveAnsweredAsks,
@@ -31,6 +32,14 @@ import { join } from "node:path";
 import { markQueuedDispatch, type DispatchResultRecord } from "./dispatch-results.ts";
 import type { SessionSummary } from "./telegram-format.ts";
 import type { ChatReply } from "./oracle.ts";
+import {
+  awaitedReplies,
+  awaitReply,
+  dropAwaited,
+  observerChats,
+  observeSession,
+} from "./telegram-observe.ts";
+import type { Chain, SessionActivityEvent } from "./native-events.ts";
 import { fakeChainDeps } from "./chains-fake.ts";
 import { parseStuckEvent } from "./native-events.ts";
 import { handoffRequestPrompt, ownerReply } from "./session-handoff.ts";
@@ -2332,5 +2341,98 @@ describe("poll loop with a long Oracle turn", () => {
     settle.get("b")!.ok("old-3");
     await vi.waitFor(() => expect(texts()).toEqual(["a", "b", "c"]));
     expect(started.map((t) => t.sessionId)).toEqual(["old", "old-2", null]);
+  });
+});
+
+describe("the answer goes back to the chat that asked", () => {
+  let dir: string;
+  const prev = process.env.JUANCODE_ORACLE_DIR;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "oracle-awaits-test-"));
+    process.env.JUANCODE_ORACLE_DIR = dir;
+  });
+  afterEach(() => {
+    if (prev === undefined) delete process.env.JUANCODE_ORACLE_DIR;
+    else process.env.JUANCODE_ORACLE_DIR = prev;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const stillQueued = new Set<string>();
+  const awaiting = (overrides: Partial<TelegramDeps> = {}) =>
+    makeDeps({
+      awaits: {
+        add: awaitReply,
+        list: awaitedReplies,
+        remove: dropAwaited,
+        queuedIds: async () => stillQueued,
+      },
+      // At the desk the router drops info pings; an awaited answer must not use it.
+      route: vi.fn(async () => "dropped" as const),
+      ...overrides,
+    });
+  const finish: SessionActivityEvent = { sessionId: "aaaa-1111", state: "idle", notify: true };
+  const busy: SessionActivityEvent = { sessionId: "aaaa-1111", state: "busy", notify: false };
+  const turn = async (deps: TelegramDeps, state: BridgeState) => {
+    await notifySessionEvent(busy, deps, state);
+    await notifySessionEvent(finish, deps, state);
+  };
+
+  it("sends a reply's answer once, even after a restart", async () => {
+    const note = { sessionId: "aaaa-1111", title: "fix tests" };
+    const deps = awaiting({
+      outbound: { record: vi.fn(async () => {}), lookup: vi.fn(async () => note) },
+    });
+    const reply = msg(5, "status?");
+    reply.message!.reply_to_message = { message_id: 33 };
+    await handleUpdate(reply, new Set([5]), deps);
+
+    const restarted = awaiting();
+    const state = newBridgeState();
+    await turn(restarted, state);
+    await turn(restarted, state);
+    expect(restarted.send).toHaveBeenCalledTimes(1);
+    expect(restarted.send).toHaveBeenCalledWith(100, expect.stringContaining("fix tests"));
+  });
+
+  it("waits out the turn that was running when the message was queued", async () => {
+    await awaitReply(100, "aaaa-1111", "q1");
+    const deps = awaiting();
+    const state = newBridgeState();
+    stillQueued.add("q1");
+    await turn(deps, state);
+    expect(deps.send).not.toHaveBeenCalled();
+    stillQueued.delete("q1");
+    await turn(deps, state);
+    await turn(deps, state);
+    expect(deps.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the chat that asked about a chain worker, and nobody else", async () => {
+    await awaitReply(100, "aaaa-1111", "q1");
+    const chain = {
+      slug: "c",
+      members: [
+        { kind: "session", ref: "boss", role: "orchestrator" },
+        { kind: "session", ref: "aaaa-1111" },
+      ],
+    } as unknown as Chain;
+    const deps = awaiting({
+      chains: fakeChainDeps({ book: [chain] }),
+      observers: { ...makeDeps().observers, chatsFor: vi.fn(async () => [200]) },
+      originChat: vi.fn(async () => 300),
+    });
+    const state = newBridgeState();
+    await turn(deps, state);
+    await turn(deps, state);
+    expect(vi.mocked(deps.send).mock.calls.map((c) => c[0])).toEqual([100]);
+    expect(deps.route).not.toHaveBeenCalled();
+  });
+
+  it("keeps every record and subscription written at the same time", async () => {
+    const chats = [1, 2, 3, 4, 5, 6];
+    await Promise.all(chats.map((c) => awaitReply(c, "s")));
+    await Promise.all(chats.map((c) => observeSession(c, "s")));
+    expect(await awaitedReplies("s")).toHaveLength(chats.length);
+    expect(await observerChats("s")).toEqual(chats);
   });
 });

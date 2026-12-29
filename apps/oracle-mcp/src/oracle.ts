@@ -721,7 +721,9 @@ export function originSystemPrompt(origin?: ChatOrigin): string {
     `This request came from Telegram chat ${origin.telegramChatId}. ` +
     `When you dispatch via POST /api/dispatch during this turn, include ` +
     `"telegramChatId": ${origin.telegramChatId} in the JSON body so the dispatched ` +
-    `agent's lifecycle pings (needs input / finished) route back to this chat.`
+    `agent's lifecycle pings (needs input / finished) route back to this chat. ` +
+    `When you queue a message to a session (oracle_queue_messages or POST /api/queue), ` +
+    `pass "telegramChatId": ${origin.telegramChatId} too, so its answer comes back here.`
   );
 }
 

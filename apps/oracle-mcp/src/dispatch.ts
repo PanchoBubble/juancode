@@ -52,6 +52,7 @@ import {
   ticketIdsInPrompt,
 } from "./dispatch-guard.ts";
 
+import { awaitReply } from "./telegram-observe.ts";
 import { inspectCheckout, type WorkspaceCheckout } from "./workspace-checkout.ts";
 
 export interface DispatchRequest {
@@ -587,6 +588,13 @@ async function runDispatch(
   switch (reply.kind) {
     case "created":
       await record("started", reply.sessionId, null);
+      // The asking chat is owed the first answer, even from a chain worker whose pings
+      // stay with its orchestrator (juancode-2jso.5).
+      // shortcut: a queued dispatch has no session id yet, so only its ordinary pings apply.
+      if (opts.telegramChatId != null)
+        await awaitReply(opts.telegramChatId, reply.sessionId).catch((e) =>
+          console.warn("awaited-reply write failed:", e instanceof Error ? e.message : e),
+        );
       return {
         modelSelection,
         dispatchId,

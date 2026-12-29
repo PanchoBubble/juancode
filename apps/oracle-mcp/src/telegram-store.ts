@@ -55,7 +55,7 @@ async function readStore(): Promise<TelegramSession[]> {
 }
 
 /** Write through a rename, so a concurrent reader (or a crash) never sees half a file. */
-async function writeAtomic(file: string, value: unknown): Promise<void> {
+export async function writeAtomic(file: string, value: unknown): Promise<void> {
   await ensureDir();
   await writeFile(`${file}.tmp`, JSON.stringify(value, null, 2), "utf8");
   await rename(`${file}.tmp`, file);
@@ -65,7 +65,7 @@ const writeStore = (sessions: TelegramSession[]) => writeAtomic(sessionsFile(), 
 
 let lock: Promise<unknown> = Promise.resolve();
 /** One read-modify-write at a time: turns in different chats finish concurrently. */
-function locked<T>(fn: () => Promise<T>): Promise<T> {
+export function locked<T>(fn: () => Promise<T>): Promise<T> {
   const run = lock.then(fn);
   lock = run.catch(() => {});
   return run;

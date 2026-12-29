@@ -575,13 +575,20 @@ function buildServer(): McpServer {
           .array(z.string().min(1))
           .min(1)
           .describe("One or more messages, delivered in this order, one per turn"),
+        telegramChatId: z
+          .number()
+          .int()
+          .optional()
+          .describe("The Telegram chat that asked: the session's answer is sent back to it"),
       },
     },
     async (args) => {
       try {
-        const r = await queueForSession(args.sessionId, args.messages);
+        const r = await queueForSession(args.sessionId, args.messages, args.telegramChatId);
         const what = `${r.queued} message${r.queued === 1 ? "" : "s"}`;
-        return ok(`Queued ${what} to session ${args.sessionId}: ${r.state}.`);
+        return ok(
+          `Queued ${what} to session ${args.sessionId}: ${r.state}.${r.warning ? ` ${r.warning}` : ""}`,
+        );
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
       }
@@ -1719,7 +1726,8 @@ app.post("/api/keys", async (req: Request, res: Response) => {
 });
 
 // Queue one or more messages to a session (juancode-r82). Accepts `messages: string[]`
-// (or a single `text`). Answers ok only once the daemon shows them in its in-memory queue, with what happens next.
+// (or a single `text`) and an optional `telegramChatId` owed the answers. Answers ok
+// only once the daemon shows them in its in-memory queue, with what happens next.
 app.post("/api/queue", async (req: Request, res: Response) => {
   try {
     const body = req.body ?? {};
@@ -1734,7 +1742,8 @@ app.post("/api/queue", async (req: Request, res: Response) => {
       res.status(400).send("messages (a non-empty string array) or text is required");
       return;
     }
-    res.json({ ok: true, ...(await queueForSession(sessionId, messages)) });
+    const chat = typeof body.telegramChatId === "number" ? body.telegramChatId : undefined;
+    res.json({ ok: true, ...(await queueForSession(sessionId, messages, chat)) });
   } catch (e) {
     sendErr(res, e);
   }

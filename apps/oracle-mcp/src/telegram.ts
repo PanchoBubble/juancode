@@ -13,8 +13,8 @@
 // - Replying (Telegram-native reply) to any session-scoped bot message routes the
 //   text into that exact session: typed straight into the pty when it's waiting
 //   (deliverReply), otherwise queued (queueMessages). Delivery is confirmed by the
-//   daemon, and the confirmation itself is reply-able so the thread stays connected to
-//   the session.
+//   daemon, the confirmation itself is reply-able, and the chat is owed the
+//   session's next answer (oracle-telegram-awaits.json) even if it never observed it.
 //
 // The chat↔session mappings are durable: oracle-telegram-sessions.json (Oracle
 // chat continuity), oracle-telegram-observers.json (observe subscriptions), and
@@ -50,6 +50,10 @@ import {
   type UnfinishedTurn,
 } from "./telegram-store.ts";
 import {
+  awaitReply,
+  awaitedReplies,
+  dropAwaited,
+  type AwaitedReply,
   listObserved,
   lookupOutbound,
   observeSession,
@@ -94,6 +98,7 @@ import {
   sessionsSnapshot,
   type ChatReply,
 } from "./oracle.ts";
+import { queuedIds } from "./notification-delivery.ts";
 import { unknownKey, unknownKeyMessage } from "./keys.ts";
 import {
   attention,
@@ -501,6 +506,13 @@ export interface TelegramDeps {
   /** Queue text for delivery when the session can take it; resolves with the queued
    *  item ids once the daemon shows them, rejects otherwise. */
   queue: (sessionId: string, texts: string[]) => Promise<string[]>;
+  /** Chats owed a session's next answer. Optional — omitted in tests that don't care. */
+  awaits?: {
+    add: (chatId: number, sessionId: string, itemId?: string) => Promise<void>;
+    list: (sessionId: string) => Promise<AwaitedReply[]>;
+    remove: (done: AwaitedReply[]) => Promise<void>;
+    queuedIds: (sessionId: string) => Promise<Set<string> | null>;
+  };
   /** Press named control keys in a session's terminal (juancode-uigs). Unlike
    *  `deliver`, which bracketed-pastes literal text, these arrive as keystrokes —
    *  the only way to interrupt a turn or answer an arrows-driven permission prompt
@@ -608,6 +620,7 @@ function defaultDeps(token: string): TelegramDeps {
     lastReply: async (id) => ownerReply((await fetchMessages(id, 40)).messages),
     deliver: deliverReply,
     queue: queueMessages,
+    awaits: { add: awaitReply, list: awaitedReplies, remove: dropAwaited, queuedIds },
     keys: sendKeys,
     transcribe: makeTranscriber(token),
     pause: {
@@ -1508,9 +1521,10 @@ async function handleSessionReply(
   const typed = activity === "waiting_input" || (pad && activity !== "busy");
   const raw = typed || pad || text.startsWith("/");
   const prompt = raw ? text : withQuote(quote, text);
+  let itemId: string | undefined;
   try {
     if (typed) await deps.deliver(ref.sessionId, prompt);
-    else await deps.queue(ref.sessionId, [prompt]);
+    else [itemId] = await deps.queue(ref.sessionId, [prompt]);
   } catch (e) {
     await deps.send(
       chatId,
@@ -1522,6 +1536,7 @@ async function handleSessionReply(
   // The chat is now waiting on this session's answer; its finish ping must not
   // be deduped against the ping being replied to, even if the busy edge is missed.
   state.lastNotified.delete(`${chatId}:${ref.sessionId}`);
+  await deps.awaits?.add(chatId, ref.sessionId, itemId).catch(logFailure("awaited-reply write"));
   if (messageId !== null) await deps.react(chatId, messageId, "👍");
   const confirmation = typed
     ? `✅ Sent to “${ref.title}”. Reply here to send more.`
@@ -1587,6 +1602,9 @@ function forgetNotified(state: BridgeState, sessionId: string): void {
  * reconnect replays a state). Every non-notify event still lands in the activity
  * cache so /sessions and /status stay accurate. A finish pings once per result: a context
  * handoff turn, or a settle with no new reply, sends nothing.
+ *
+ * A chat that sent this session a message is owed the answer (juancode-2jso.5): it gets
+ * the next finish after delivery, once, past the orchestrator suppression and the router.
  */
 export async function notifySessionEvent(
   ev: SessionActivityEvent,
@@ -1601,25 +1619,33 @@ export async function notifySessionEvent(
   if (ev.state === "busy") forgetNotified(state, ev.sessionId);
   const kind = classifyActivity(ev.state, ev.notify);
   if (!kind) return;
+  // Read first: the daemon types the next queued message only after this idle edge.
+  const awaited = kind === "finished" ? await dueReplies(ev.sessionId, deps) : [];
   // Workers report turn results to their orchestrator; approvals still need the human.
+  let suppressed = false;
   if (kind === "finished") {
     const book = deps.chains.book();
     if (book?.some((c) => c.members.some((m) => m.kind === "session" && m.ref === ev.sessionId))) {
       try {
-        if (decisionOwner(ev.sessionId, book).owner) return;
-        const sessions = await deps.sessions().catch(() => undefined);
-        if (sessions && decisionOwner(ev.sessionId, book, sessions).owner) return;
+        suppressed = !!decisionOwner(ev.sessionId, book).owner;
+        const sessions = suppressed ? undefined : await deps.sessions().catch(() => undefined);
+        if (sessions) suppressed = !!decisionOwner(ev.sessionId, book, sessions).owner;
       } catch {
-        return; // Broken ownership must not silently escalate a worker.
+        suppressed = true; // Broken ownership must not silently escalate a worker.
       }
     }
   }
-  const chats = [...(await deps.observers.chatsFor(ev.sessionId))];
-  if (ev.dispatchId) {
-    const origin = await deps.originChat(ev.dispatchId);
-    if (origin !== null && !chats.includes(origin)) chats.push(origin);
+  const asked = [...new Set(awaited.map((a) => a.chatId))];
+  const chats: number[] = [];
+  if (!suppressed) {
+    chats.push(...(await deps.observers.chatsFor(ev.sessionId)));
+    if (ev.dispatchId) {
+      const origin = await deps.originChat(ev.dispatchId);
+      if (origin !== null && !chats.includes(origin)) chats.push(origin);
+    }
   }
-  if (chats.length === 0) return;
+  const others = chats.filter((c) => !asked.includes(c));
+  if (others.length === 0 && asked.length === 0) return;
 
   // Read before routing: a held ping keeps its own result, and a silent one never
   // replaces it. An unreadable transcript still pings, without the reply.
@@ -1634,7 +1660,7 @@ export async function notifySessionEvent(
   // send() names the session in it, so the Today card says which session (oracle-20h).
   const summary = { title: notifyText(kind), body: "", sessionId: ev.sessionId };
   // Built at send time, so a held ping carries the title as it is when it goes out.
-  const send = async (): Promise<SentMessage[]> => {
+  const send = async (to: number[]): Promise<SentMessage[]> => {
     const sent: SentMessage[] = [];
     // One list fetch per event (only when someone is observing) for title + project.
     let title = ev.sessionId.slice(0, 8);
@@ -1667,7 +1693,7 @@ export async function notifySessionEvent(
     const badge = kind === "finished" ? changesText(ev.changes) : null;
     const text = `${notifyIcon(kind)} ${header}${via}\n${notifyText(kind)}${badge ? `, ${badge}` : ""}${reply && `\n\n${reply}\n`}\n${hint}`;
 
-    for (const chatId of chats) {
+    for (const chatId of to) {
       const key = `${chatId}:${ev.sessionId}`;
       if (state.lastNotified.get(key) === kind) continue;
       state.lastNotified.set(key, kind);
@@ -1679,6 +1705,8 @@ export async function notifySessionEvent(
           kind === "needs_input"
             ? await deps.send(chatId, text, { keyboard: [keyPadRow(ev.sessionId)] })
             : await deps.send(chatId, text);
+        const owed = awaited.filter((a) => a.chatId === chatId);
+        if (owed.length) await deps.awaits!.remove(owed).catch(logFailure("awaited-reply clear"));
         if (mid !== null) {
           // Only the keypad ping has something to clear once answered.
           if (kind === "needs_input") sent.push({ chatId, messageId: mid, text });
@@ -1692,18 +1720,34 @@ export async function notifySessionEvent(
         }
       } catch (e) {
         state.lastTold.delete(ev.sessionId); // not told after all; the next settle may retry
+        state.lastNotified.delete(key);
         console.warn("telegram notify failed:", e instanceof Error ? e.message : e);
       }
     }
     return sent;
   };
+  // An info ping is dropped at the desk; an answer that was asked for still goes out.
+  if (asked.length) await send(asked);
+  if (others.length === 0) return;
   await routeNotification(deps, {
     key: `session:${ev.sessionId}`,
     class: kind === "needs_input" ? "blocking" : "info",
-    send,
+    send: () => send(others),
     summary,
     isResolved: () => state.activity.get(ev.sessionId) !== "waiting_input",
   });
+}
+
+/** The awaited replies this finish answers: all but those whose message is still queued,
+ *  i.e. the turn that just ended is not the one it starts.
+ *  shortcut: the daemon's queue is in memory, so after a daemon restart a dropped message
+ *  reads as delivered; revisit when juancode-2jso.7 persists the queue. */
+async function dueReplies(sessionId: string, deps: TelegramDeps): Promise<AwaitedReply[]> {
+  const all = await deps.awaits?.list(sessionId).catch(() => []);
+  if (!all?.length) return [];
+  if (!all.some((a) => a.itemId)) return all;
+  const queued = await deps.awaits!.queuedIds(sessionId);
+  return all.filter((a) => !a.itemId || (queued !== null && !queued.has(a.itemId)));
 }
 
 /** How much of the agent's last reply a finish ping carries (Telegram caps a message at 4096). */
@@ -1745,6 +1789,10 @@ export async function notifyStuckEvent(
   }
   // No chat still routes: the Mac banners it (notice) whoever observes the session.
   const undelivered = ev.kind === "undelivered";
+  if (undelivered) {
+    for (const a of (await deps.awaits?.list(ev.sessionId)) ?? [])
+      if (!chats.includes(a.chatId)) chats.push(a.chatId);
+  }
 
   const send = async () => {
     if (chats.length === 0) return;

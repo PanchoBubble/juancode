@@ -1,6 +1,7 @@
 import { WebSocket } from "ws";
 import { sessionActivity } from "./native-events.ts";
 import { nativeWsUrl, queuedState, queueMessages, sessionsSnapshot } from "./oracle.ts";
+import { awaitReply } from "./telegram-observe.ts";
 import { parseSessionList } from "./telegram-format.ts";
 
 /** Confirm acceptance from a queue snapshot, rather than treating a socket write
@@ -122,21 +123,21 @@ export function withdrawSessionNotifications(
   });
 }
 
-/** Whether `sessionId` currently has any pending message in its daemon steering queue.
- *  Resolves false on timeout, error, or a core without `queue` capability. */
-export function hasQueuedMessages(sessionId: string): Promise<boolean> {
+/** The ids still in `sessionId`'s daemon steering queue, or null when that can't be read
+ *  (timeout, error, or a core without the `queue` capability). */
+export function queuedIds(sessionId: string): Promise<Set<string> | null> {
   return new Promise((resolve) => {
     const socket = new WebSocket(nativeWsUrl());
-    const finish = (pending: boolean) => {
+    const finish = (ids: Set<string> | null) => {
       clearTimeout(timer);
       socket.removeAllListeners();
       socket.on("error", () => {});
       socket.close();
-      resolve(pending);
+      resolve(ids);
     };
-    const timer = setTimeout(() => finish(false), 3000);
-    socket.on("error", () => finish(false));
-    socket.on("close", () => finish(false));
+    const timer = setTimeout(() => finish(null), 3000);
+    socket.on("error", () => finish(null));
+    socket.on("close", () => finish(null));
     socket.on("message", (data) => {
       let frame: Record<string, unknown>;
       try {
@@ -146,7 +147,7 @@ export function hasQueuedMessages(sessionId: string): Promise<boolean> {
       }
       if (frame.type === "serverInfo") {
         if (!Array.isArray(frame.capabilities) || !frame.capabilities.includes("queue")) {
-          finish(false);
+          finish(null);
           return;
         }
         socket.send(JSON.stringify({ type: "subscribeQueue", sessionId }));
@@ -155,22 +156,42 @@ export function hasQueuedMessages(sessionId: string): Promise<boolean> {
         frame.sessionId === sessionId &&
         Array.isArray(frame.items)
       ) {
-        finish(frame.items.length > 0);
+        finish(new Set(frame.items.map((i: { id?: string }) => String(i.id))));
       } else if (frame.type === "error" && frame.sessionId === sessionId) {
-        finish(false);
+        finish(null);
       }
     });
   });
 }
 
-/** Queue messages to a session and say what happens to them next. Throws only when the
- *  daemon did not confirm. */
+/** Whether `sessionId` currently has any pending message in its daemon steering queue.
+ *  Resolves false when the queue can't be read. */
+export async function hasQueuedMessages(sessionId: string): Promise<boolean> {
+  return !!(await queuedIds(sessionId))?.size;
+}
+
+/** Queue messages to a session and say what happens to them next. With a chat id, that
+ *  chat is owed the answer to each. Throws only when the daemon did not confirm. */
 export async function queueForSession(
   sessionId: string,
   texts: string[],
-): Promise<{ queued: number; state: string }> {
+  telegramChatId?: number,
+): Promise<{ queued: number; state: string; warning?: string }> {
   const ids = await queueMessages(sessionId, texts);
+  let warning: string | undefined;
+  if (telegramChatId !== undefined) {
+    try {
+      for (const id of ids) await awaitReply(telegramChatId, sessionId, id);
+    } catch (e) {
+      // The messages are queued: failing the call now would invite a second send.
+      warning = `Queued, but the answer will not be sent to chat ${telegramChatId}: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
   const list = await sessionsSnapshot().then(parseSessionList, () => undefined);
   const session = list && (list.find((s) => s.id === sessionId) ?? null);
-  return { queued: ids.length, state: queuedState(session, sessionActivity(sessionId)) };
+  return {
+    queued: ids.length,
+    state: queuedState(session, sessionActivity(sessionId)),
+    ...(warning ? { warning } : {}),
+  };
 }

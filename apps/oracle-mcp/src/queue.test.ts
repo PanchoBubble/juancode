@@ -3,6 +3,10 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
 import { queueMessages } from "./oracle.ts";
 import { queueForSession } from "./notification-delivery.ts";
+import { awaitedReplies } from "./telegram-observe.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { startActivityListener, stopActivityListener } from "./native-events.ts";
 
 // `queueMessages` opens a short-lived WS to the native server and sends one
@@ -128,6 +132,22 @@ describe("queueMessages", () => {
       expect(result.state).toMatch(/held: a terminal prompt is open/);
     } finally {
       stopActivityListener();
+    }
+  });
+
+  it("records that the chat given with a queued message is owed the answer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oracle-queue-test-"));
+    const before = process.env.JUANCODE_ORACLE_DIR;
+    process.env.JUANCODE_ORACLE_DIR = dir;
+    try {
+      await queueForSession("sess-9", ["hi"], 100);
+      expect(await awaitedReplies("sess-9")).toEqual([
+        expect.objectContaining({ chatId: 100, itemId: "q0" }),
+      ]);
+    } finally {
+      if (before === undefined) delete process.env.JUANCODE_ORACLE_DIR;
+      else process.env.JUANCODE_ORACLE_DIR = before;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
