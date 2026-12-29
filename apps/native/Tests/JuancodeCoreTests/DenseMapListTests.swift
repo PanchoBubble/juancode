@@ -248,7 +248,7 @@ import JuancodeWire
                       watched: ["old", "mid"]) == ["mid", "old", "new"])
     }
 
-    @Test func runningChildrenKeepAFixedOrder() {
+    @Test func childrenAndTheirSlots() {
         func pebble(_ id: String, _ state: MapState) -> MapSession {
             MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: state == .exited),
                        predecessors: [], children: [], subchains: [])
@@ -258,8 +258,6 @@ import JuancodeWire
             sessions: [pebble("lead", .idle), pebble("done", .done), pebble("w1", .working), pebble("idle", .idle), pebble("w2", .starting)]
         )
         #expect(workingSwarm.children.map(\.id) == ["done", "w1", "idle", "w2"])
-        let started = ["w1": 20, "w2": 10]
-        #expect(workingSwarm.runningChildren { started[$0.id] ?? 0 }.map(\.id) == ["w2", "w1"])
 
         #expect(DenseMapList.childSlots(width: 100, progressWidth: 80) == 0)
         #expect(DenseMapList.childSlots(width: 26 + 6 + 50 + 3 * 17, progressWidth: 50) == 3)

@@ -24,7 +24,7 @@ import Testing
     @Test func crashBlocksOnlyUntilTheChainMovesPast() {
         let crash = s("a", .failed, exit: 1)
         #expect(ChainStatus.of(crash).reason?.contains("exit 1") == true)
-        #expect(ChainStatus.of(siblings: [crash, s("b", .working, gone: false)]) == [.done(endedEarly: true), .working])
+        #expect(ChainStatus.of(siblings: [crash, s("b", .working, gone: false)]) == [.stopped, .working])
         #expect(ChainStatus.of(siblings: [s("b", .done), crash]).last?.needsAttention == true)
     }
 
@@ -34,7 +34,7 @@ import Testing
         let chain = MapChain(slug: "c", name: "c", roots: [lead], subchains: [])
         let map = AgentMap(chains: [chain], unchained: [s("solo", .failed, exit: 3), s("other", .done)], links: [])
         let all = ChainStatus.all(in: map)
-        #expect(all["crashed"] == .done(endedEarly: true))
+        #expect(all["crashed"] == .stopped)
         #expect(all["solo"]?.needsAttention == true)
         #expect(all.count == 5)
     }
@@ -42,27 +42,39 @@ import Testing
     /// juancode-jx9m.17: a kill is not a crash, and a settled (Older) chain blocks nothing.
     @Test func killedAndSettledSessionsAreEndedEarlyNeverBlocked() {
         for code in [129, 137, 143] {
-            #expect(ChainStatus.of(s("a", .failed, exit: code)) == .done(endedEarly: true))
+            #expect(ChainStatus.of(s("a", .failed, exit: code)) == .stopped)
         }
         #expect(ChainStatus.of(s("a", .failed, exit: 1)).needsAttention)
         for settled in [s("a", .failed, exit: 1), s("a", .failed), s("a", .stalled, gone: false)] {
-            #expect(ChainStatus.of(settled, settled: true) == .done(endedEarly: true))
+            #expect(ChainStatus.of(settled, settled: true) == .stopped)
         }
         #expect(ChainStatus.of(s("a", .needsYou), settled: true) == .needsYou)
-        #expect(ChainStatus.of(s("a", .done), settled: true) == .done(endedEarly: false))
+        #expect(ChainStatus.of(s("a", .done), settled: true) == .stopped)
     }
 
     @Test func acknowledgedCrashIsEndedEarlyNotFailed() {
         // AgentMap.build settles an acknowledged crash into exited, keeping its exit code.
-        #expect(ChainStatus.of(s("a", .exited, exit: 2)) == .done(endedEarly: true))
-        #expect(ChainStatus.of(s("a", .exited, exit: 0)) == .done(endedEarly: false))
+        #expect(ChainStatus.of(s("a", .exited, exit: 2)) == .stopped)
+        #expect(ChainStatus.of(s("a", .exited, exit: 0)) == .stopped)
     }
 
     @Test func everyOtherStateMaps() {
         #expect(ChainStatus.of(s("a", .needsYou)) == .needsYou)
         #expect(ChainStatus.of(s("a", .starting, gone: false)) == .working)
-        #expect(ChainStatus.of(s("a", .idle, gone: false)) == .done(endedEarly: false))
-        #expect(ChainStatus.rollup([.done(endedEarly: false), .working, .blocked(reason: "x")]) == .blocked(reason: "x"))
-        #expect(ChainStatus.rollup([]) == nil)
+        #expect(ChainStatus.of(s("a", .idle, gone: false)) == .idle)
+    }
+
+    /// juancode-givn.18: an exited session is Done only with a saved result.
+    @Test func exitedIsDoneOnlyWithASavedResult() {
+        var saved = s("a", .exited, exit: 0)
+        saved.result = "- Exported the logo"
+        #expect(WorkRow.of([saved]) == WorkRow(status: .done, line: "Exported the logo", sessionId: "a"))
+        #expect(WorkRow.of([s("b", .exited, exit: 143)])
+            == WorkRow(status: .stopped, line: "Exit 143. No result saved", sessionId: "b"))
+    }
+
+    @Test func aRunningChildMakesTheRowWorking() {
+        let row = WorkRow.of([s("lead", .idle, gone: false), s("kid", .working, gone: false)])
+        #expect(row == WorkRow(status: .working, line: "Waiting on kid", sessionId: "kid"))
     }
 }

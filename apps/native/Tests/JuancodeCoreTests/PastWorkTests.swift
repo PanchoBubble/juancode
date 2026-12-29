@@ -24,7 +24,6 @@ import JuancodeWire
         }
         #expect(lane(mixed, age: 3 * day) == .active)
         #expect(lane(idle, age: 3 * day, needsYou: true) == .needsYou)
-        #expect([idle.standing, exited.standing, mixed.standing] == ["Idle", "Exited", "Waiting on agents"])
     }
 
     /// Moved by hand: stays in Past work through old questions and a kill's late writes, until something new.

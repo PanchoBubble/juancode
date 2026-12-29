@@ -30,10 +30,48 @@ import JuancodeWire
         let layout = AgentMapDenseList.settled(raw, statuses: ChainStatus.all(in: map))
         let chain = try! #require(layout.live.first { $0.chain == "c" })
         #expect(chain.sessions.first { $0.id == "crashed" }?.status.state == .exited)
-        #expect(AgentMapDenseList.status(chain) == .done(endedEarly: false))
+        #expect(AgentMapDenseList.status(chain) == .stopped)
         #expect(DenseMapList.isCompleted(chain))
         let solo = try! #require(layout.live.first { $0.id == "session:solo" })
         #expect(AgentMapDenseList.status(solo)?.reason?.contains("exit 2") == true)
+    }
+
+    /// juancode-givn.18: the row label and the Needs you count the toolbar and Inbox read agree.
+    @Test func rowLabelAndNeedsYouCountAgree() throws {
+        let meta = SessionMeta(id: "a", provider: .claude, cwd: "/tmp", title: "a", status: .running, exitCode: nil,
+                               createdAt: 1, updatedAt: 1, cliSessionId: nil, skipPermissions: false,
+                               worktreePath: nil, usage: nil)
+        func read(_ activity: SessionActivity, stuck: Set<String>) throws -> (row: ChainStatus?, count: Int) {
+            let map = AgentMap.build(sessions: [meta], activities: ["a": activity], chains: ChainBook(), handoffs: [],
+                                     trackedPrs: [], questionAskers: [], stuck: stuck)
+            let card = try #require(DenseMapList.cards(map).first)
+            let needs = WorkspaceNeedsYou(pending: [], requests: MapAttention.requests(map), prose: [:], replies: .shared)
+            return (AgentMapDenseList.status(card), needs.count)
+        }
+        let stalled = try read(.idle, stuck: ["a"])
+        #expect(stalled.row?.label == "Blocked")
+        #expect(stalled.count == 0)
+        let asking = try read(.waitingInput, stuck: [])
+        #expect(asking.row == .needsYou)
+        #expect(asking.count == 1)
+    }
+
+    /// juancode-givn.18: a saved result reaches the row through the map, as Done and its line.
+    @Test func anExitedSessionWithASavedResultIsDone() throws {
+        let meta = SessionMeta(id: "a", provider: .claude, cwd: "/tmp", title: "a", status: .exited, exitCode: 0,
+                               createdAt: 1, updatedAt: 1, cliSessionId: nil, skipPermissions: false,
+                               worktreePath: nil, usage: nil)
+        let body: [String: Any] = ["id": "r", "sessionId": "a", "kind": "completion", "createdAt": 1, "updatedAt": 1,
+            "acknowledged": false, "resolved": true,
+            "result": ["session": try JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)),
+                       "messages": [], "output": "Exported the logo."] as [String: Any]]
+        let item = try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: body))
+        let map = AgentMap.build(sessions: [meta], activities: [:], chains: ChainBook(), handoffs: [],
+                                 trackedPrs: [], questionAskers: [], pinned: ["a"], results: [item])
+        let card = try #require(DenseMapList.cards(map).first)
+        let row = try #require(WorkRow.of(card.sessions))
+        #expect(row.status == .done)
+        #expect(row.line == "Exported the logo.")
     }
 
     /// juancode-jx9m.17: an Older card is a settled chain; its crash reads ended early, not Blocked.
@@ -42,7 +80,7 @@ import JuancodeWire
                                  predecessors: [], children: [], subchains: [], exitCode: 1)
         let card = DenseMapList.Card(id: "session:a", title: "a", sessions: [crashed])
         let layout = AgentMapDenseList.settled(DenseMapList.Layout(live: [], older: [card], totalOlder: 1), statuses: [:])
-        #expect(AgentMapDenseList.status(layout.older[0]) == .done(endedEarly: true))
+        #expect(AgentMapDenseList.status(layout.older[0]) == .stopped)
         #expect(layout.older[0].sessions[0].status.state == .exited)
     }
 

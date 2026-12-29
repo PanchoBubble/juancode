@@ -52,7 +52,7 @@ private struct AgentMapToolbarContent: View {
             }
             .buttonStyle(.plain).fixedSize().clickCursor().help("Search sessions, chains, PRs and History (⌘K)")
             .accessibilityLabel("Search sessions, chains, PRs and History")
-            let asks = model.agentMap.tally[.needsYou] ?? 0
+            let asks = WorkspaceNeedsYou(model, project: nil).count
             action("Needs you \(asks)", command: .needsYou,
                    on: asks > 0, tint: AgentMapStyle.color(.needsYou))
                 .fixedSize()

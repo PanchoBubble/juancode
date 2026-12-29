@@ -184,14 +184,14 @@ struct PaneBadge: View {
 
 /// How a finished piece of work ended, from what juancode knows: never a guess from its prose.
 enum PastOutcome: Equatable {
-    case done, idle, endedEarly, blocked
+    case done, idle, stopped, blocked
     case prOpen(number: Int, url: String)
 
     var label: String {
         switch self {
         case .done: "Done"
         case .idle: "Idle, still open"
-        case .endedEarly: "Ended early"
+        case .stopped: "Stopped"
         case .blocked: "Stopped, blocked"
         case let .prOpen(number, _): "PR #\(number) open"
         }
@@ -288,7 +288,7 @@ struct PastWorkEntry: Identifiable {
 
     var outcome: PastOutcome {
         if let pr { return .prOpen(number: pr.number, url: pr.url) }
-        if status == .done(endedEarly: true) { return .endedEarly }
+        if status == .stopped { return .stopped }
         if let output = reply?.result?.output, WorkReport.endedBlocked(output) { return .blocked }
         return lead?.status.processGone == false ? .idle : .done
     }

@@ -1,31 +1,34 @@
 import Foundation
 
-/// What a chain shows for one session: does it need the owner, is it blocked and why,
-/// is it working, or is it done (design 'Chain statuses B', designs/sidebar-collapsed-
-/// history-status.fig, juancode-jx9m.15). A failure only stays visible when something is
-/// stuck on it; one nobody has to act on folds into Done as grey 'ended early'.
+/// The one status of a session, a chain and an Agents at work row (design 'Chain statuses B',
+/// juancode-jx9m.15; juancode-givn.18): does it need the owner, is it blocked and why, is it
+/// working, idle, done or stopped. Done takes a saved result: a session that only ended is Stopped.
 public enum ChainStatus: Equatable, Sendable {
     case needsYou
     case blocked(reason: String)
     case working
-    case done(endedEarly: Bool)
+    case idle
+    case done
+    case stopped
 
     /// - superseded: the chain moved past this session (a later sibling took over), so a
     ///   crash here no longer blocks anything.
     /// - settled: the whole chain is over (an Older card): nothing waits on it, so a stall or
-    ///   failure there is ended early, never Blocked (juancode-jx9m.17).
+    ///   failure there has just ended, never Blocked (juancode-jx9m.17).
     public static func of(_ s: MapSession, superseded: Bool = false, settled: Bool = false) -> ChainStatus {
+        let ended: ChainStatus = s.result == nil ? .stopped : .done
         switch s.status.state {
         case .needsYou: return .needsYou
-        case .stalled where settled, .failed where settled: return .done(endedEarly: true)
+        case .stalled where settled, .failed where settled: return ended
         case .stalled: return .blocked(reason: "Stalled: stuck, or a handoff it owns was not picked up")
         case .working, .starting: return .working
-        case .done, .idle: return .done(endedEarly: false)
-        // An acknowledged crash settles into exited with its non-zero code.
-        case .exited: return .done(endedEarly: (s.exitCode ?? 0) != 0)
+        case .idle: return .idle
+        // Marked done by its chain while its process is still up: done only with a result.
+        case .done: return s.result != nil ? .done : s.status.processGone ? .stopped : .idle
+        case .exited: return ended
         case .failed:
             guard let code = s.exitCode else { return .blocked(reason: "Never started: the prompt was not delivered") }
-            return superseded || isKilled(code) ? .done(endedEarly: true) : .blocked(reason: "Crashed (exit \(code)) and nothing took over")
+            return superseded || isKilled(code) ? ended : .blocked(reason: "Crashed (exit \(code)) and nothing took over")
         }
     }
 
@@ -54,21 +57,18 @@ public enum ChainStatus: Equatable, Sendable {
         return out
     }
 
-    /// The most urgent of several (a task branch's sessions); nil when there are none.
-    public static func rollup(_ all: [ChainStatus]) -> ChainStatus? {
-        all.min { $0.rank < $1.rank }
-    }
-
     /// Needs you or Blocked: the attention band.
     public var needsAttention: Bool { rank < 2 }
 
-    /// Sort order: Needs you, Blocked, Working, Done, ended early.
+    /// Sort order: Needs you, Blocked, Working, Idle, Done, Stopped.
     public var rank: Int {
         switch self {
         case .needsYou: 0
         case .blocked: 1
         case .working: 2
-        case .done(let early): early ? 4 : 3
+        case .idle: 3
+        case .done: 4
+        case .stopped: 5
         }
     }
 
@@ -77,12 +77,61 @@ public enum ChainStatus: Equatable, Sendable {
         case .needsYou: "Needs you"
         case .blocked: "Blocked"
         case .working: "Working"
-        case .done(let early): early ? "Ended early" : "Done"
+        case .idle: "Idle"
+        case .done: "Done"
+        case .stopped: "Stopped"
         }
     }
 
     public var reason: String? {
         if case .blocked(let r) = self { return r }
         return nil
+    }
+}
+
+/// What a top-level row says: one status and one latest-activity line (juancode-givn.18).
+public struct WorkRow: Equatable, Sendable {
+    public var status: ChainStatus
+    public var line: String
+    /// The session the status and line speak for: what a click on the request opens.
+    public var sessionId: String
+
+    public init(status: ChainStatus, line: String, sessionId: String) {
+        self.status = status
+        self.line = line
+        self.sessionId = sessionId
+    }
+
+    /// - sessions: the lead first, then everything under it. A child that needs you, is blocked
+    ///   or is working speaks for the row; otherwise the lead does. Nil only when empty.
+    /// - question: the newest open question among them.
+    /// - action: a session's latest tool call, when one has been read.
+    public static func of(_ sessions: [MapSession], question: String? = nil,
+                          action: (String) -> MapCurrentAction? = { _ in nil }) -> WorkRow? {
+        guard let lead = sessions.first else { return nil }
+        var speaker = lead, status = ChainStatus.of(lead)
+        for s in sessions.dropFirst() {
+            let other = ChainStatus.of(s)
+            if other.rank <= ChainStatus.working.rank, other.rank < status.rank { (speaker, status) = (s, other) }
+        }
+        var saved: String? {
+            speaker.result.map { WorkReport($0).did.first ?? "Saved a result" }
+        }
+        let line: String = switch status {
+        case .needsYou: question ?? (speaker.status.terminal ? "Asking in its terminal" : "Has a question for you")
+        case let .blocked(reason): reason
+        case .working:
+            if speaker.id != lead.id {
+                "Waiting on " + sessions.dropFirst().filter(DenseMapList.isWorking).map(\.title).joined(separator: ", ")
+            } else if let call = action(speaker.id) {
+                call.running ? [call.tool, call.target].compactMap { $0 }.joined(separator: " ") : "Thinking"
+            } else {
+                speaker.status.state == .starting ? "Starting" : "Working"
+            }
+        case .idle: saved ?? "No result saved yet"
+        case .done: saved ?? "Saved a result"
+        case .stopped: (speaker.exitCode.map { "Exit \($0). " } ?? "") + "No result saved"
+        }
+        return WorkRow(status: status, line: line, sessionId: speaker.id)
     }
 }
