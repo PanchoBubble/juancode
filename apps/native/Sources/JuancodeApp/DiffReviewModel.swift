@@ -9,7 +9,7 @@ import JuancodeDesktop
 /// last thing it has to tell the user. Comments live here rather than in the panel's
 /// view state so they survive the panel closing, a session switch, and every refresh.
 ///
-/// Separate from the Changes panel's `DiffComment` basket on purpose: these carry the
+/// Separate from the `DiffComment` basket on purpose: these carry the
 /// plugin's labels and excerpt (`ReviewComment`) and are sent with its `formatReview`,
 /// straight into the prompt, not through the message queue.
 @MainActor
@@ -390,7 +390,7 @@ extension AppModel {
     // MARK: - Live refresh
 
     /// Re-diff when the session's tree changes, while the panel is open. Shares the
-    /// Changes panel's FSEvents streams (one per tree).
+    /// app's FSEvents streams (one per tree).
     private func startWatchingDiffReview(_ id: String, cwd: String) {
         guard isDiffReviewLive(id), diffReview.watchTokens[id] == nil else { return }
         let token = worktreeWatchers.watch(path: cwd) { [weak self] in

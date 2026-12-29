@@ -9,7 +9,7 @@ import JuancodeServices
 // 10k-file repo opens instantly; the FSEvents watcher keeps the index fresh. Ranking
 // and match highlighting come from the pure `quickOpenResults`/`fuzzyMatchPath` core.
 // Picking a file opens it in the session's editor pane (Return), inserts its path into
-// the prompt (⌘Return), or — when the file is dirty — reveals it in the Changes panel
+// the prompt (⌘Return), or — when the file is dirty — reveals it in diff review
 // (⌘⇧Return).
 
 /// Presented as a sheet from `RootView`, toggled by `model.showingQuickOpen` (⌘⇧O).

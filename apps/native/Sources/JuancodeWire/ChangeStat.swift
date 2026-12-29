@@ -3,7 +3,7 @@ import Foundation
 /// A cheap whole-tree change summary for a session's working directory: the number
 /// of changed files, total line additions/deletions vs HEAD, and a `signature` of
 /// the name-status list used to debounce the review badge. Distinct from the
-/// ChangesPanel's per-file unified diffs — this is the light rollup the sidebar
+/// diff views' per-file unified diffs — this is the light rollup the sidebar
 /// badge and session banner show once an agent settles a turn.
 public struct ChangeStat: Sendable, Equatable {
     public let files: Int

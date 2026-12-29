@@ -9,10 +9,9 @@ import JuancodeWire
 // focused terminal cannot swallow them) and Hand off, which calls the sidecar's handoff
 // through `handOffSession`.
 //
-// The terminal is the Sessions view's own `GhosttyLive` on the same live session, so every
-// keystroke takes the one input path the Sessions view uses. While the panel hosts it,
-// `AppModel.agentMapTerminalHost` hides that session's pooled pane underneath, so one
-// session never has two live surfaces driving its grid. Pop out (juancode-l4im.25) moves the
+// The terminal is a `GhosttyLive` on the live session, its surface pooled by
+// `GhosttySurfacePool`, so one session never has two live surfaces driving its grid.
+// `AppModel.agentMapTerminalHost` says which session holds the keyboard's terminal. Pop out (juancode-l4im.25) moves the
 // terminal to its own window (`SessionPopOuts`) and leaves a 'Bring back' placeholder here.
 
 /// The panel's two snap widths (no Peek, owner 2026-12-13).
@@ -447,8 +446,7 @@ struct AgentMapSessionPanel: View {
 
 }
 
-/// The session's live terminal: the Sessions view's `GhosttyLive` on the same session, so
-/// input takes the same path. Registers itself as the host so the pooled pane steps aside.
+/// The session's live terminal. Registers itself as `agentMapTerminalHost`.
 struct AgentMapTerminal: View {
     @Environment(AppModel.self) private var model
     let sessionId: String
@@ -494,7 +492,7 @@ struct AgentMapTerminal: View {
                         deferResize: deferResize, passive: !active, onFocused: onFocused)
                 // A reactivation mints a new live session behind the same id: a new surface.
                 .id(ObjectIdentifier(session))
-                // ⌘F on the map finds here (juancode-l4im.63), as it does over the Sessions view's pane.
+                // ⌘F on the map finds here (juancode-l4im.63).
                 .overlay(alignment: .top) {
                     if active, model.showingFindBar { TerminalFindBar(sessionId: sessionId) }
                 }

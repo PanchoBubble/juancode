@@ -394,7 +394,7 @@ public struct BaseDiffResult: Codable, Sendable, Equatable {
     }
 }
 
-/// One commit in the ChangesPanel's commit picker (juancode-5u2), newest first.
+/// One recent commit (juancode-5u2), newest first.
 public struct RecentCommit: Codable, Sendable, Equatable, Identifiable {
     public var id: String { sha }
     public var sha: String         // full %H

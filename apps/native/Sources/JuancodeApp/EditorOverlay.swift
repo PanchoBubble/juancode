@@ -19,8 +19,7 @@ struct EditorTarget: Identifiable {
 /// Floating, resizable host for the one open editor (juancode editor window). Dims
 /// the window and centers a large panel whose size the user can drag to change; the
 /// size is remembered app-wide via `@AppStorage`. Rendered once at the window root
-/// (`RootView`) so it floats over the whole window rather than the ~420pt side
-/// panel a `.sheet` from `ChangesPanel` was confined near.
+/// (`RootView`) so it floats over the whole window.
 struct EditorHost: View {
     @Environment(AppModel.self) private var model
     /// Persisted panel size (drag the right / bottom edge). Clamped to the window.
@@ -124,7 +123,7 @@ struct EditorOverlay: View {
 }
 
 /// SwiftUI wrapper around SwiftTerm's `TerminalView`, driven by a live `EphemeralPty`
-/// (an editor/shell pty). The sibling of `SwiftTermLive` for the non-persisted,
+/// (an editor/shell pty). Hosts the non-persisted,
 /// non-replayed ephemeral ptys: it subscribes to the pty's raw output fan-out, routes
 /// keystrokes/resize back, and reports exit. Output feed + exit both hop to the main
 /// thread (AppKit) since the pty callbacks arrive on a background queue.
@@ -289,7 +288,7 @@ struct SwiftTermEphemeral: NSViewRepresentable {
                 frozenGrid = (newCols, newRows)
                 return
             }
-            // Coalesce resize bursts into one SIGWINCH (see SwiftTermLive).
+            // Coalesce resize bursts into one SIGWINCH (see `TerminalHostView`).
             resizeWork?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.pty.resize(cols: newCols, rows: newRows) }
             resizeWork = work

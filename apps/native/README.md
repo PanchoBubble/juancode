@@ -249,11 +249,11 @@ process's `RustCoreClient` socket, remote clients over the relay's `/ws`.
 | ----------------------------- | -------------------------------------------------------------------------------------------------- |
 | `JuancodeApp` (`@main`)       | connects to the daemon (refusing to launch if it cannot), starts the relay in the background       |
 | `AppModel`                    | observable bridge to the registry/store (sessions, activity, create/reactivate/delete)             |
-| `RootView` / `SidebarView`    | `NavigationSplitView` sidebar + session detail                                                     |
+| `RootView` / `SidebarView`    | `NavigationSplitView` sidebar + Agents at work                                                     |
 | `GhosttyLive`                 | libghostty (GPU) terminal fed by the session's output (replay + live); keystrokes/resize → pty     |
 | `NewSessionView`              | provider + cwd + accept-all + worktree → `registry.create`                                         |
 
-Core shell shipped: sidebar with live activity dots, session view,
+Core shell shipped: sidebar with live activity dots, Agents at work,
 new-session + reactivate + delete.
 
 ### Terminal backend (`juancode-gq9`)
@@ -277,13 +277,11 @@ The `apps/web` panels are now ported to SwiftUI, keyed per work dir off `AppMode
 
 | `Sources/JuancodeApp`         | role                                                                                                      |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `ChangesPanel`                | git diff with vim-like syntax highlighting + click-drag line-range inline comments + 'Review with Claude' |
 | `IssuesPanel`                 | interactive bd/beads issues per folder (grouped via `BeadsGrouping`); `workOnIssue` dispatches a session  |
 | `BottomTerminalPanel`         | per-workdir shell terminal, VS Code-style tabs + split                                                    |
-| Session header terminals     | session-owned shell tabs, resizable side-by-side or stacked splits with the agent, editor, or another shell |
 | `SearchPanel` / `StatusPanel` | FTS5 scrollback search; MCP/auth status                                                                   |
 | `EditorOverlay`               | in-app file editor modal (ephemeral pty)                                                                  |
-| `RootView`                    | tabbed right-side panel switching Changes/Issues, docks the bottom terminal                               |
+| `RootView`                    | window root: hosts Agents at work, the sidebar and the overlays                                           |
 | `DispatchGraphPanel`          | read-only DAG of the work in flight: ticket → dispatch → session → branch → PR/CI (`DispatchGraph`)       |
 
 ## Oracle — global orchestrator (`juancode-wjg`)
@@ -592,15 +590,11 @@ If permission was previously denied, **Enable Native Notifications…** opens ma
 notification settings. Native banners require the bundled app (`dev-app.sh` or the
 packaged `.app`); bare `swift run` uses the Dock bounce instead.
 
-### Terminal tabs within a session
+### Shells and closing panels
 
-Use the **+ rectangle** menu in the session header to open a **New Terminal Tab**
-in that session’s working directory, or choose **New Terminal Side by Side** /
-**New Terminal Stacked** to open a shell beside the selected tab. Right-click an
-existing terminal tab to split it with the selected tab. Drag the divider to resize;
-the split button returns to a single tab. **⌃Tab** cycles the session’s tabs.
+**⌘T** on Agents at work opens a new shell tab, and **⌃T** shows or hides the shells
+under the open session's terminal. Hidden shells keep running. These shells use the
+daemon's normal terminal service and inherited environment.
 
-Tabs keep their shells running when hidden or when switching sessions. Closing a
-terminal tab stops its shell; deleting a session closes its terminal tabs. These
-shells use the daemon’s normal terminal service and inherited environment. The
-folder-shared bottom terminal panel remains available with **⌃T**.
+**⌘W** is **Close Panel**: it puts away what covers Agents at work, or tucks the
+session panel. It never closes a session.

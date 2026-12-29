@@ -1,6 +1,6 @@
 import Foundation
 
-/// SwiftUI-free fallback tokenizer for the native ChangesPanel diff.
+/// SwiftUI-free fallback tokenizer for the native diff views.
 /// Python diff sections use Tree-sitter in PythonHighlight.swift; other languages
 /// and standalone line previews use this lightweight single-line tokenizer covering a
 /// useful common subset — strings, line/block comments, numbers, and a per-language

@@ -194,9 +194,7 @@ final class OracleModel {
     /// isn't running, revive it.
     private func apply(_ action: OracleChatAction) {
         switch action {
-        case .none:
-            return
-        case let .focus(id), let .adopt(id):
+        case let .adopt(id):
             oracleSessionId = id
         case let .revive(id):
             oracleSessionId = id

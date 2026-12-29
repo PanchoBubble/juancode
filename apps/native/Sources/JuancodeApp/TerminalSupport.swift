@@ -76,7 +76,7 @@ func installWheelForwarding(on tv: TerminalView) -> Any? {
         guard let tv,
               // Only consume for the terminal that is genuinely under the pointer.
               // A plain `tv.bounds.contains(...)` is wrong: overlays like the Oracle
-              // dock and Changes panel sit *on top of* the terminal's rectangle (and a
+              // dock sit *on top of* the terminal's rectangle (and a
               // backgrounded pane's detached view reports raw window coords), so bounds
               // alone would swallow scrolls meant for whatever is actually on top and
               // break scrolling over those panels. Hit-test the real view instead, and
@@ -292,7 +292,7 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
            HintActivation.allows(
                modifiers: mods, inEditor: inEditor,
                editingText: window.firstResponder is NSTextView,
-               reviewActive: model.showingDiffReview || model.changesKeyboardActive
+               reviewActive: model.showingDiffReview
                    || window.firstResponder is ReviewKeyCatcherView) {
             performShortcut(.hintMode, model: model, oracle: oracle)
             return true
@@ -355,14 +355,11 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
         // nvim retains Ctrl motions, as with the existing editor shortcut routing.
         if let direction = PaneFocusDirection.matching(
             keyCode: keyCode, modifiers: mods,
-            reviewActive: model.showingDiffReview || model.changesKeyboardActive
+            reviewActive: model.showingDiffReview
                 || window.firstResponder is ReviewKeyCatcherView,
             editingText: window.firstResponder is NSTextView,
             editorFocused: editorHasFocus(window.firstResponder, model: model)),
            focusAdjacentPane(direction, window: window, model: model) { return true }
-        // While the Changes panel holds the keyboard, let its own `.onKeyPress` see
-        // every plain key — don't pre-empt j/k/n/p as sidebar nav.
-        if model.changesKeyboardActive { return false }
         // The diff-review panel reads its own keys (vim motions, ⌃D/⌃U, ⌃H/⌃L) —
         // stand aside entirely while it has the keyboard.
         if window.firstResponder is ReviewKeyCatcherView { return false }
@@ -462,18 +459,9 @@ final class TerminalHostView: NSView {
     var onDrop: ((String) -> Void)?
     /// False while another view covers this terminal (`terminalDropsAllowed`).
     var dropsAllowed = true
-    /// Called with the grid SwiftTerm computed for our real bounds (cols, rows),
-    /// every time we re-pin. Drives the pty SIGWINCH from the *actual* laid-out size
-    /// rather than relying on SwiftTerm's change-only delegate — see `pinTerminal`.
-    var onGrid: ((Int, Int) -> Void)?
     /// When true, grab keyboard focus the first time we land in a window, so opening
-    /// a session puts the cursor in the terminal without a manual click. Set only for
-    /// the live terminal (the read-only replay view leaves it off).
+    /// a session puts the cursor in the terminal without a manual click.
     var focusOnAppear = false
-    /// Height of our own bounds that SwiftUI has translated above the visible area
-    /// (the bottom shell panel's height). Clicks that land there belong to whatever
-    /// is drawn under the pane — see `TerminalHitClip`.
-    var topHitInset: CGFloat = 0
     var onTerminalFocused: (() -> Void)?
     private var responderObservation: NSKeyValueObservation?
     private var didAutoFocus = false
@@ -533,13 +521,6 @@ final class TerminalHostView: NSView {
         }
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = superview.map { convert(point, from: $0) } ?? point
-        if TerminalHitClip.rejects(point: local, bounds: bounds, flipped: isFlipped,
-                                   topInset: topHitInset) { return nil }
-        return super.hitTest(point)
-    }
-
     /// Switch the terminal to the current renderer choice. Metal init can fail
     /// (no device / pipeline error) — fall back to CoreGraphics silently rather
     /// than surfacing an error for a purely cosmetic preference.
@@ -563,30 +544,17 @@ final class TerminalHostView: NSView {
     private static let applyIntervalNs: UInt64 = 80_000_000
     private static let liveResizeIntervalNs: UInt64 = 150_000_000
 
-    /// Route a size toward the terminal. The grid apply (SwiftTerm reflow) and the
-    /// pty winsize (SIGWINCH) always happen TOGETHER in `flushPendingSize` — never
-    /// let the view render at a grid the pty doesn't have yet: the old scheme
-    /// (reflow now, debounced SIGWINCH 90-150ms later) left the CLI painting at the
-    /// stale width into an already-reflowed grid, which is exactly what garbled
-    /// characters on resize (juancode-msnf).
-    ///
-    /// When the size is unchanged there is nothing to apply, but `reportStale`
-    /// callers (layout passes) still report the current grid so a stale pty gets
-    /// re-synced even when SwiftTerm's own delegate stayed quiet; `sendResize`
-    /// dedups it to nothing in steady state. No `needsDisplay` on that path: a
-    /// full-view invalidation rebuilds every visible row's attributed string — a
-    /// main-thread hog under agent streaming (juancode-idq).
-    private func requestSize(_ size: NSSize, reportStale: Bool) {
+    /// Route a size toward the terminal. SwiftTerm's reflow and the pty winsize
+    /// (SIGWINCH, via the view's `sizeChanged` delegate) happen together in
+    /// `flushPendingSize`, so the view never renders at a grid the pty doesn't have
+    /// (juancode-msnf).
+    private func requestSize(_ size: NSSize) {
         guard size.width > 1, size.height > 1 else { return }
         if terminal.frame.size == size {
             // Includes a burst that settled back where it started (net-zero panel
             // toggle): drop the pending intermediate, nothing ever reflowed.
             pendingSize = nil
             settleWork?.cancel(); settleWork = nil
-            let t = terminal.terminalDimensions
-            if reportStale, t.cols > 0, t.rows > 0 {
-                onGrid?(t.cols, t.rows)
-            }
             return
         }
         pendingSize = size
@@ -623,10 +591,8 @@ final class TerminalHostView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(afterMs), execute: work)
     }
 
-    /// Apply the latest pending size atomically: reflow SwiftTerm's grid (setting
-    /// the frame runs `processSizeChange` synchronously) and push the resulting
-    /// grid to the pty in the same step via `onGrid` → `sendResize` → ioctl. The
-    /// view and the CLI never disagree about the grid for more than the ioctl call.
+    /// Apply the latest pending size: setting the frame runs SwiftTerm's
+    /// `processSizeChange` synchronously, which tells the delegate the new grid.
     private func flushPendingSize() {
         settleWork?.cancel(); settleWork = nil
         guard let size = pendingSize else { return }
@@ -637,10 +603,6 @@ final class TerminalHostView: NSView {
         resizeDebugLog.log("applyGrid size=\(Int(size.width))x\(Int(size.height))")
         terminal.frame = f
         terminal.needsDisplay = true
-        let t = terminal.terminalDimensions
-        if t.cols > 0, t.rows > 0 {
-            onGrid?(t.cols, t.rows)
-        }
     }
 
     // `setFrameSize` is the reliable hook — SwiftUI resizing the host (window split,
@@ -650,12 +612,12 @@ final class TerminalHostView: NSView {
     // frozen content stays bottom-anchored — where the CLI's input line lives.
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        requestSize(bounds.size, reportStale: true)
+        requestSize(bounds.size)
     }
 
     override func layout() {
         super.layout()
-        requestSize(bounds.size, reportStale: true)
+        requestSize(bounds.size)
     }
 
     // A live drag (window edge) settled: land the final size immediately —
@@ -663,31 +625,8 @@ final class TerminalHostView: NSView {
     // a trailing timer while the CLI renders at a stale width.
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
-        requestSize(bounds.size, reportStale: true)
+        requestSize(bounds.size)
         flushPendingSize()
-    }
-
-    /// Make the terminal first responder on demand (⌃Space focus request). Deferred
-    /// a tick so it works even if the window isn't key yet at call time.
-    func focusTerminal() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window else { return }
-            window.makeFirstResponder(self.terminal)
-        }
-    }
-
-    /// Apply the authoritative SwiftUI size (from the wrapping GeometryReader, via
-    /// `updateNSView`). Routed through the same throttled `requestSize` path as the
-    /// AppKit layout hooks — grid and pty move together. This is what makes a
-    /// freshly-opened session size correctly instead of staying at 80x24.
-    ///
-    /// `reportStale` is false: `updateNSView` fires on every SwiftUI update that
-    /// touches the representable (activity flips, sidebar churn, …), so a same-size
-    /// call must stay a strict no-op (juancode-idq); stale-pty resync is owned by
-    /// the real layout passes, `Session.reapplyGridWhenReady`, and the reactivation
-    /// drift check.
-    func applySize(_ size: CGSize) {
-        requestSize(size, reportStale: false)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

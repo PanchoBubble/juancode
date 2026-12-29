@@ -3,7 +3,7 @@ import SwiftUI
 
 /// An unobtrusive "review the agent's changes" nudge in the session top bar once the
 /// agent settles a turn with unreviewed changes in a dirty tree. Clicking it (or the
-/// sidebar badge, or ⌥⌘C) opens the Changes panel on the working tree. It lives in
+/// sidebar badge, or ⌥⌘C) opens diff review on the working tree. It lives in
 /// the bar, not over the terminal, so it never covers the CLI's own last line.
 struct ChangeReviewBanner: View {
     let counts: DiffCounts

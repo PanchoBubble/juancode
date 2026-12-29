@@ -86,7 +86,7 @@ import Testing
         app.splitOnAgentMap("left", with: "right")
         await Nap.ms(500)
         #expect(terminals(in: host) == ["left", "right"])
-        #expect(app.agentMapTerminalHost == "left" && app.agentMapTerminalPartner == "right")
+        #expect(app.agentMapTerminalHost == "left" && app.sessionPair(for: "left")?.partner(of: "left") == "right")
         app.agentMapPanelKeys?.handle(.close)
         await Nap.ms(500)
         #expect(terminals(in: host) == ["right"])

@@ -3,7 +3,7 @@ import Foundation
 /// One changed entry in a worktree's `git status --porcelain` output: a path plus
 /// its index (X) and work-tree (Y) status codes. This is the groundwork model a
 /// future file-tree sidebar and Quick Open index consume — a light, whole-tree
-/// change snapshot, distinct from the ChangesPanel's per-file unified diffs.
+/// change snapshot, distinct from diff review's per-file unified diffs.
 public struct WorktreeStatusEntry: Sendable, Equatable, Identifiable {
     public var id: String { path }
     /// Repo-relative path (the new path for a rename).

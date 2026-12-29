@@ -7,7 +7,7 @@ import Foundation
 ///
 /// This covers only PROGRAMMATIC delivery (queued messages, palette inserts,
 /// auto-submit prompts, review submissions). The interactive keystroke / cmd-V
-/// paths owned by the terminal surfaces (GhosttyLive / SwiftTermLive) are left
+/// paths owned by the terminal surfaces (GhosttyLive / EditorOverlay) are left
 /// untouched — they write straight to the pty as the user types.
 ///
 /// The engine is a pure planner: given the text and a policy it returns either a

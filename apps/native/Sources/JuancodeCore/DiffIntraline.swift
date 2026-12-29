@@ -1,6 +1,6 @@
 import Foundation
 
-/// Word-level intraline diffing for the ChangesPanel: given a removed line paired
+/// Word-level intraline diffing for diff cards: given a removed line paired
 /// with the added line that replaced it, compute the character ranges that actually
 /// changed on each side so the view can tint just those spans (GitHub-style) instead
 /// of the whole line. Pure string work — no SwiftUI — so it's unit-tested here.

@@ -441,8 +441,7 @@ struct ChainPrRef {
     var project: String { (cwd as NSString).lastPathComponent }
 }
 
-/// What the detail area shows for a tab that is not a session pane. Opaque, over the
-/// still-mounted session container, so going back to a session tab is instant.
+/// What the detail area shows for a tab that is not a session pane. Opaque, over the map.
 struct ChainMemberCard: View {
     @Environment(AppModel.self) private var model
     let member: ChainMember

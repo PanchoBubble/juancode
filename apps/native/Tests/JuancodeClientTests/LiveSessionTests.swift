@@ -242,13 +242,13 @@ final class LiveSessionTests: XCTestCase {
     func testPooledHandleSurvivesErasureWithItsIdentity() {
         let session = WireBackedSession(id: "s1")
         var pool = LivePanePool<AnyObject>(cap: 2)
-        pool.noteVisible("s1", refresh: 0) { _ in session }
+        pool.noteVisible("s1") { _ in session }
 
         XCTAssertEqual(pool.entries.count, 1)
         XCTAssertTrue(pool.entries[0].live === session)
         let identity = pool.entries[0].id
 
-        pool.noteVisible("s1", refresh: 1) { _ in session }
+        pool.noteVisible("s1") { _ in session }
         XCTAssertEqual(pool.entries[0].id, identity, "an unchanged handle must keep its pane")
     }
 
@@ -261,10 +261,10 @@ final class LiveSessionTests: XCTestCase {
         let second = WireBackedSession(id: "s1")
         var pool = LivePanePool<AnyObject>(cap: 2)
 
-        pool.noteVisible("s1", refresh: 0) { _ in first }
+        pool.noteVisible("s1") { _ in first }
         let before = pool.entries[0].id
 
-        pool.noteVisible("s1", refresh: 1) { _ in second }
+        pool.noteVisible("s1") { _ in second }
         XCTAssertEqual(pool.entries.count, 1)
         XCTAssertTrue(pool.entries[0].live === second)
         XCTAssertNotEqual(pool.entries[0].id, before)

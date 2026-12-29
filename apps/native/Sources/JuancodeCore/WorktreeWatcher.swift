@@ -3,8 +3,8 @@ import Foundation
 import CoreServices
 #endif
 
-/// Live change awareness for a session's worktree, so the Changes panel (and,
-/// later, a file-tree sidebar / Quick Open index) reflects edits the moment they
+/// Live change awareness for a session's worktree, so diff review and
+/// Quick Open reflect edits the moment they
 /// land — the agent mid-turn, an embedded editor, or the user externally — instead
 /// of only on a busy→idle activity edge or a manual Refresh.
 ///

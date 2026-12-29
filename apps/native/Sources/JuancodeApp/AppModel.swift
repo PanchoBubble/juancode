@@ -195,7 +195,7 @@ final class AppModel {
 
     /// Remember the session for the next launch to revive first (`restorePlan.focus`).
     private func rememberLastFocused(_ id: String?) {
-        guard let id, pendingCreate(id) == nil else { return }
+        guard let id else { return }
         UserDefaults.standard.set(id, forKey: lastFocusedSessionKey)
     }
     @ObservationIgnored lazy var workspaceEntry = WorkspaceEntryModel(
@@ -204,26 +204,6 @@ final class AppModel {
             NewSessionChoice.lastProvider(among: self?.pickableProviders ?? ProviderId.pickable)
         })
     var showingNewSession = false
-
-    /// A session the user asked for whose `core.create` hasn't returned yet. Worktree
-    /// cutting plus the spawn takes seconds here, and with nothing on screen in the
-    /// meantime the click looked ignored, so a selected create shows a placeholder
-    /// row and pane under this id until the real session replaces it.
-    struct PendingCreate: Identifiable, Equatable {
-        let id: String
-        let provider: ProviderId
-        let cwd: String
-        let isolateWorktree: Bool
-        /// The session that was open when the create started. Its container stays
-        /// mounted under the placeholder so the keep-alive panes aren't torn down.
-        let backdrop: String?
-    }
-    private(set) var pendingCreates: [PendingCreate] = []
-    func pendingCreate(_ id: String) -> PendingCreate? {
-        guard id.hasPrefix(Self.pendingCreatePrefix) else { return nil }
-        return pendingCreates.first { $0.id == id }
-    }
-    private static let pendingCreatePrefix = "pending-create:"
 
     /// Sessions whose exited pane is currently being resumed (async `reactivate` in
     /// flight), so the sidebar row can show a spinner instead of the idle dot until
@@ -301,7 +281,7 @@ final class AppModel {
     private var stoppedPanes: Set<String> = []
 
     /// Live window content width, published by `RootView`. Drives the screen-size-
-    /// proportional *default* widths of the sidebar / Changes panel / Oracle dock —
+    /// proportional *default* widths of the sidebar / Oracle dock —
     /// only until the user drags a panel edge, after which the persisted manual
     /// width wins (see `PanelAutoSize`).
     var windowWidth: CGFloat = 0
@@ -325,40 +305,11 @@ final class AppModel {
     /// Bumped to request the sidebar's "Filter sessions…" field grab focus (⌘F).
     /// Drives a `@FocusState` in `SidebarView`.
     var sessionSearchFocusToken = 0
-    /// True while the Changes panel's diff pane owns the keyboard (j/k/n/p/space/v).
-    /// The window key monitor bails when set, so the panel's own `.onKeyPress` sees
-    /// the plain keys instead of them being swallowed as sidebar nav.
-    var changesKeyboardActive = false
-    /// A one-shot request for the Changes diff pane to grab keyboard focus, carrying
-    /// the session it targets (juancode-qce.3). Only the explicit "open changes" paths
-    /// (⌥⌘C, the review badge/banner) set it; a plain panel re-appear (e.g. switching
-    /// sessions with the panel open) does NOT, so the diff pane never steals focus from
-    /// the terminal on a session switch. The panel consumes and clears it.
-    var changesFocusRequest: String?
-    /// A one-shot git-action request from the diff pane's single keys (`c` = commit,
-    /// shift-P = push+PR). GitActionsView watches it and opens the matching flow for
-    /// its session, so acting on a review needs no mouse.
-    struct GitFlowRequest: Equatable { let token: Int; let session: String; let flow: GitFlow }
-    enum GitFlow: Equatable { case commit, pr }
-    private var gitFlowToken = 0
-    var gitFlowRequest: GitFlowRequest?
-
-    /// Ask the diff pane for `session` to take keyboard focus on its next appear /
-    /// change. Paired with the explicit open paths only.
-    func requestChangesFocus(_ session: String) { changesFocusRequest = session }
-
-    /// Fire a commit (`c`) or push+PR (shift-P) flow for `session` from the diff pane.
-    func requestGitFlow(_ session: String, _ flow: GitFlow) {
-        gitFlowToken &+= 1
-        gitFlowRequest = GitFlowRequest(token: gitFlowToken, session: session, flow: flow)
-    }
     /// Bumped to request the live terminal re-measure its bounds and force a genuine
     /// SIGWINCH — the manual "recalculate geometry" escape hatch for when a resize
     /// left the pane mis-sized (black margins / clipped render) and the automatic
     /// resync was missed. Threaded into `GhosttyLive.resyncToken`.
     var terminalResyncToken = 0
-    /// The refresh count a pooled pane starts at; `mapStore.terminalRefresh` counts the rebuilds.
-    let terminalRefreshToken = 0
     /// Keep-alive pool of main terminal panes (juancode-073): the surfaces of the
     /// most recently viewed live sessions stay alive (parked, rendering
     /// suspended) across session switches, so returning to one never replays raw
@@ -586,12 +537,9 @@ final class AppModel {
     /// panels) hold `changesWatchTokens`; the stream is torn down when the last is
     /// released, so idle CPU stays at zero with many worktrees open.
     let worktreeWatchers = WorktreeWatcherRegistry()
-    /// sessionId → live worktree-watch subscription while its Changes panel is open.
-    private var changesWatchTokens: [String: WorktreeWatchToken] = [:]
-
     /// Latest whole-tree `git status --porcelain` snapshot per worktree path,
     /// refreshed by the watcher. Groundwork for a file-tree sidebar / Quick Open
-    /// index; the ChangesPanel itself reads the richer `diffBySession`.
+    /// index.
     private(set) var worktreeStatusByPath: [String: [WorktreeStatusEntry]] = [:]
 
     /// The watched change snapshot for `path` (empty until first refresh).
@@ -1564,11 +1512,11 @@ final class AppModel {
         // A paired session's partner is on screen too, so it must not be the one the
         // pool evicts. Noted first, so `id` still ends up at the MRU front.
         if let partner = sessionPair(for: id)?.partner(of: id) {
-            livePanes.noteVisible(partner, refresh: terminalRefreshToken) { [core] in
+            livePanes.noteVisible(partner) { [core] in
                 core.pooledSession($0)
             }
         }
-        livePanes.noteVisible(id, refresh: terminalRefreshToken) { [core] in
+        livePanes.noteVisible(id) { [core] in
             core.pooledSession($0)
         }
     }
@@ -1725,18 +1673,8 @@ final class AppModel {
                    !(kind == .waitingForInput && self.needsYouDismissals.isWaitingIgnored(s.id)) {
                     self.postAgentNotification(sessionId: s.id, kind: kind)
                 }
-                // The agent stays `busy` through a turn (including any file edits) and
-                // flips to idle / waiting-input when it finishes — so a busy → non-busy
-                // transition is the moment the working tree has settled. Re-diff then so
-                // the Changes panel reflects the agent's edits without a manual Refresh.
-                // Scoped to sessions whose diff is already cached (panel has been opened)
-                // or the selected one, to avoid shelling out to git for every background
-                // session on every turn.
-                if prev == .busy, st != .busy,
-                   self.diffBySession[s.id] != nil || self.currentSessionId == s.id {
-                    self.loadChanges(s.id)
-                }
-                // Review nudge: on that same settle edge, compute a cheap change
+                // The agent stays `busy` through a turn and settles when it finishes, so
+                // that edge is when the working tree has settled. Compute a cheap change
                 // summary for every agent session so a dirty tree surfaces a badge
                 // (sidebar) + banner even for background work no panel has opened.
                 if shouldComputeChangeBadge(prev: prev, next: st, notify: notify, isEditor: isEditor) {
@@ -3001,7 +2939,6 @@ final class AppModel {
         raw.append(contentsOf: worktreeGroups.map(\.main.path))
         raw.append(contentsOf: worktreeByProject.keys)
         raw.append(contentsOf: runCommandsByProject.keys)
-        raw.append(contentsOf: pendingCreates.map(\.cwd))
         raw.append(contentsOf: gitStateByCwd.keys)
         raw.append(contentsOf: beadsByCwd.keys)
         raw.append(contentsOf: repoNwoByCwd.keys)
@@ -3250,8 +3187,8 @@ final class AppModel {
         }
     }
 
-    /// Open the in-app GitHub view for this session's branch PR (the session-header
-    /// button). Scopes to the session's repo root and deep-links the branch's open
+    /// Open the in-app GitHub view for this session's branch PR (the session panel's
+    /// PR button). Scopes to the session's repo root and deep-links the branch's open
     /// PR, deferring the select via `githubPendingBranchSelect` when the list hasn't
     /// loaded yet. Uses `meta.cwd`'s branch (the worktree's) with the repo root's PRs.
     func openGitHubForSession(_ meta: SessionMeta) {
@@ -3345,9 +3282,8 @@ final class AppModel {
     // MARK: - Per-folder / per-worktree branch (sidebar labels)
 
     /// Working-tree git state keyed by folder cwd, backing the sidebar's project
-    /// branch label (main checkout) and the worktree-session row branch. Distinct
-    /// from `gitStateBySession` (keyed by session id, loaded by the ChangesPanel):
-    /// this one is cheap, folder-scoped, and refreshed on header/row appear.
+    /// branch label (main checkout) and the worktree-session row branch. This one is
+    /// cheap, folder-scoped, and refreshed on header/row appear.
     var gitStateByCwd: [String: GitState] = [:]
     /// cwds with a folder git-state fetch in flight, so appears don't stampede.
     private var gitStateCwdLoading: Set<String> = []
@@ -5023,127 +4959,24 @@ final class AppModel {
         sessionHealth[id] = nil
     }
 
-    // MARK: - Changes panel (working-tree diff + inline comments + git actions) — juancode-3bq
+    // MARK: - Change badge and staged review comments
 
-    /// Per-session working-tree diff cache, loaded lazily by the ChangesPanel and
-    /// refreshed on demand. Mirrors the web's per-session `useQuery(["diff", …])`.
-    var diffBySession: [String: DiffResult] = [:]
-    /// Per-session git state (branch / ahead / dirty / remote) backing the git CTAs.
-    var gitStateBySession: [String: GitState] = [:]
-    /// Per-session inline review comments. Held in-memory (in-process, no server
-    /// round-trip) — they're a staging area pasted into the agent on "submit".
+    /// Inline review comments staged per diff, held in memory until they are sent.
     var commentsBySession: [String: [DiffComment]] = [:]
-    /// Per-session archive of comment batches already sent to the agent (juancode-qce.3).
-    /// A sent review no longer silently vanishes — it moves here so it stays retrievable
-    /// (restore re-stages it) instead of being dropped on submit.
-    private(set) var archivedCommentsBySession: [String: [DiffComment]] = [:]
-    /// Sessions whose diff is currently loading, so the panel can show a spinner.
-    var diffLoading: Set<String> = []
-    /// A transient git-action status line per session (commit/push result or error).
-    var gitNoteBySession: [String: GitNote] = [:]
-
-    private var diffInFlight: Set<String> = []
+    func comments(_ id: String) -> [DiffComment] { commentsBySession[id] ?? [] }
 
     /// Cheapest whole-tree change summary per session, recomputed when the agent
     /// settles a turn in a dirty tree. Drives the sidebar review badge + the
     /// session-view banner. Nil / absent ⇒ clean, no badge.
     private(set) var changeStatBySession: [String: ChangeStat] = [:]
-    /// The change signature each session's Changes panel last showed — the debounce
+    /// The change signature each session's review last showed — the debounce
     /// key. A badge appears only while the latest stat differs from this.
     private var viewedChangeSignatureBySession: [String: String] = [:]
 
-    /// Per-session 'Review with Claude' result (juancode-7ha). The last AI review
-    /// pass over the working-tree diff, cached so findings stay overlaid until the
-    /// next run — the native analogue of the web's `useQuery(["review", …])`.
-    var reviewBySession: [String: ReviewResult] = [:]
-    /// Sessions whose review pass is currently running, so the panel can show a
-    /// "Reviewing…" spinner and disable the button.
-    var reviewRunning: Set<String> = []
-
-    /// What the ChangesPanel is diffing for a session (juancode-49w): the working
-    /// tree (default), the current branch vs its base, or an existing PR. Held per
-    /// session so the choice survives view rebuilds and `Refresh`.
-    enum ChangesSource: Equatable, Sendable {
-        case workingTree
-        /// Current branch vs its base/merge-base (base inferred when nil).
-        case base
-        /// An existing PR's diff, loaded via `gh pr diff`.
-        case pr(PullRequest)
-        /// A single commit's diff (juancode-5u2). Full sha + subject for labels.
-        case commit(sha: String, subject: String)
-    }
-    /// Per-session diff source. Absent ⇒ `.workingTree`.
-    var changesSourceBySession: [String: ChangesSource] = [:]
-    /// The base ref a `.base` diff resolved to (e.g. `origin/main`), for the header.
-    var changesBaseBySession: [String: String] = [:]
-    /// A per-session diff-load error (base/PR fetch failures), shown in the panel.
-    var changesErrorBySession: [String: String] = [:]
-    /// Per-session failing-CI logs for the PR currently shown in its ChangesPanel
-    /// (juancode-49w), read from the core already parsed into steps and folds.
-    ///
-    /// The core reads and parses it, not this process (juancode-52e8.14.6). A red
-    /// build is exactly the thing somebody wants to ask about from a phone, and a
-    /// phone cannot shell out to `gh run view`.
-    var prCiLogsBySession: [String: ActionsLog] = [:]
-    /// Sessions whose CI-log fetch is in flight (for the banner spinner).
-    private var prCiLogsLoading: Set<String> = []
-    /// Recent commits for the ChangesPanel's commit picker (juancode-5u2), per session.
-    var recentCommitsBySession: [String: [RecentCommit]] = [:]
-    /// Sessions whose commit-list fetch is in flight (for the picker spinner).
-    private var recentCommitsLoading: Set<String> = []
-
-    struct GitNote: Equatable { var ok: Bool; var text: String }
-
-    func diff(_ id: String) -> DiffResult? { diffBySession[id] }
-    func gitState(_ id: String) -> GitState? { gitStateBySession[id] }
-    func comments(_ id: String) -> [DiffComment] { commentsBySession[id] ?? [] }
-    func review(_ id: String) -> ReviewResult? { reviewBySession[id] }
-    func isReviewing(_ id: String) -> Bool { reviewRunning.contains(id) }
-    func changesSource(_ id: String) -> ChangesSource { changesSourceBySession[id] ?? .workingTree }
-    func changesBaseLabel(_ id: String) -> String? { changesBaseBySession[id] }
-    func changesError(_ id: String) -> String? { changesErrorBySession[id] }
-    func prCiLogs(_ id: String) -> ActionsLog? { prCiLogsBySession[id] }
-    func isLoadingPrCiLogs(_ id: String) -> Bool { prCiLogsLoading.contains(id) }
-    func recentCommits(_ id: String) -> [RecentCommit] { recentCommitsBySession[id] ?? [] }
-    func isLoadingRecentCommits(_ id: String) -> Bool { recentCommitsLoading.contains(id) }
-
-    /// Load (or refresh) the last ~50 commits for the ChangesPanel's commit picker
-    /// (juancode-5u2). Off the main actor; coalesces concurrent requests.
-    func loadRecentCommits(_ id: String) {
-        guard let cwd = gitCwd(of: id), !recentCommitsLoading.contains(id) else { return }
-        recentCommitsLoading.insert(id)
-        Task {
-            let commits = (try? await core.recentCommits(cwd: cwd, limit: 50)) ?? []
-            recentCommitsBySession[id] = commits
-            recentCommitsLoading.remove(id)
-        }
-    }
-
-    /// Fetch the failing-step CI logs for a PR shown in a session's ChangesPanel,
-    /// already parsed into steps and folds by the core. Coalesces.
-    ///
-    /// An empty log is an answer and is stored as one: a green PR has no failing
-    /// build, and the panel says so rather than spinning. A core with no `github`
-    /// capability stores nothing, and the banner reads the reason off the capability.
-    func loadPrCiLogs(_ id: String, number: Int) {
-        guard let cwd = cwd(of: id), !prCiLogsLoading.contains(id) else { return }
-        guard let reads = core.github else { return }
-        prCiLogsLoading.insert(id)
-        Task {
-            let log = await reads.actionsLog(cwd: cwd, number: number)
-            prCiLogsBySession[id] = log ?? ActionsLog()
-            prCiLogsLoading.remove(id)
-        }
-    }
-
-    /// The cwd a session's changes panel operates on (its own working directory).
+    /// A session's own working directory.
     private func cwd(of id: String) -> String? {
         liveSession(id)?.meta.cwd ?? core.session(id)?.cwd
     }
-
-    /// The working folder of a session — for the ChangesPanel's PR picker and CI
-    /// affordances (open PRs are keyed by folder cwd).
-    func sessionCwd(_ id: String) -> String? { cwd(of: id) }
 
     // MARK: - Agent-created worktrees (juancode-0sw)
 
@@ -5175,25 +5008,7 @@ final class AppModel {
         guard let session = liveSession(id), let pid = session.childPid else { return }
         let cwd = session.meta.cwd
         let detected = try? await core.agentWorktree(cwd: cwd, childPid: pid)
-        let previous = agentWorktreeBySession[id]
         agentWorktreeBySession[id] = detected
-        // The diff watcher is rooted at gitCwd — re-arm it when that just moved.
-        if detected != previous, changesWatchTokens[id] != nil {
-            stopWatchingChanges(id)
-            startWatchingChanges(id)
-        }
-    }
-
-    /// Switch what a session's ChangesPanel diffs and reload. No-op when the source
-    /// is unchanged. Clears the stale diff so the panel shows a spinner, not the
-    /// previous source's files, while the new one loads.
-    func setChangesSource(_ id: String, _ source: ChangesSource) {
-        guard changesSource(id) != source else { return }
-        changesSourceBySession[id] = source
-        diffBySession[id] = nil
-        changesErrorBySession[id] = nil
-        prCiLogsBySession[id] = nil
-        loadChanges(id)
     }
 
     /// The effective working directory an agent edits in — its linked worktree when
@@ -5203,7 +5018,7 @@ final class AppModel {
     }
 
     /// The review badge for a session: the latest change summary, but only while it
-    /// differs from what its Changes panel last showed (else nil — cleared/clean).
+    /// differs from what its diff review last showed (else nil — cleared/clean).
     func changeBadge(_ id: String) -> ChangeStat? {
         let stat = changeStatBySession[id]
         guard changeBadgeVisible(latest: stat, viewedSignature: viewedChangeSignatureBySession[id])
@@ -5212,7 +5027,7 @@ final class AppModel {
     }
 
     /// Recompute a session's change summary off the main actor (the busy → settled
-    /// edge). If its Changes panel is already open on the working tree, mark the
+    /// edge). If its diff review is already open, mark the
     /// result seen so a session you're actively reviewing never re-badges itself.
     private func refreshChangeStat(_ id: String) {
         guard effectiveCwd(of: id) != nil else { return }
@@ -5233,7 +5048,7 @@ final class AppModel {
     }
 
     /// Record that a session's changes have been viewed — clears its badge by taking
-    /// the latest signature as seen. Called when the Changes panel appears.
+    /// the latest signature as seen. Called when the review opens.
     func markChangesViewed(_ id: String) {
         viewedChangeSignatureBySession[id] = changeStatBySession[id]?.signature ?? ""
     }
@@ -5244,67 +5059,6 @@ final class AppModel {
     func openChanges(for id: String) {
         if !showingDiffReview || diffReviewTargetId != id { openDiffReview(id) }
         markChangesViewed(id)
-    }
-
-    /// Load (or refresh) the diff + git state for a session, off the main actor
-    /// (both shell out). The diff source (working tree / base branch / PR) is read
-    /// from `changesSource`. Coalesces concurrent calls. Mirrors `loadPrs`.
-    func loadChanges(_ id: String) {
-        guard cwd(of: id) != nil, !diffInFlight.contains(id) else { return }
-        // A core with no working tree to read is said out loud, once, in the panel's
-        // own error slot — rather than by an empty diff, which reads as "the agent
-        // changed nothing" and is the one wrong thing this panel can say.
-        if let reason = core.unavailableReason(.changes) {
-            changesErrorBySession[id] = reason
-            diffLoading.remove(id)
-            return
-        }
-        let source = changesSource(id)
-        diffInFlight.insert(id)
-        diffLoading.insert(id)
-        Task {
-            // The agent may have entered (or left) its own worktree since the last
-            // load — re-resolve so the diff follows the tree it actually edits.
-            await resolveAgentWorktree(id)
-            guard let cwd = gitCwd(of: id) else {
-                diffLoading.remove(id); diffInFlight.remove(id); return
-            }
-            let loaded = await loadDiffForSource(core, cwd, source)
-            let state = (try? await core.gitState(cwd: cwd)) ?? GitState.unknown
-            if let d = loaded.diff { diffBySession[id] = d }
-            if let base = loaded.base { changesBaseBySession[id] = base }
-            changesErrorBySession[id] = loaded.error
-            gitStateBySession[id] = state
-            diffLoading.remove(id)
-            diffInFlight.remove(id)
-        }
-    }
-
-    /// Begin live-watching a session's worktree while its Changes panel is open, so
-    /// external edits (the agent mid-turn, an embedded editor, the user) refresh the
-    /// diff within ~1s without a manual Refresh. Shares one FSEvents stream per
-    /// worktree path across sessions; idempotent per session.
-    func startWatchingChanges(_ id: String) {
-        guard changesWatchTokens[id] == nil, let cwd = gitCwd(of: id) else { return }
-        let token = worktreeWatchers.watch(path: cwd) { [weak self] in
-            Task { @MainActor in self?.onWorktreeChanged(sessionId: id, path: cwd) }
-        }
-        if let token { changesWatchTokens[id] = token }
-    }
-
-    /// Stop live-watching a session's worktree (its Changes panel closed or the
-    /// session went away). Idempotent.
-    func stopWatchingChanges(_ id: String) {
-        changesWatchTokens.removeValue(forKey: id)?.cancel()
-    }
-
-    private func onWorktreeChanged(sessionId: String, path: String) {
-        // A base/PR/commit diff isn't moved by local edits — only re-diff when the
-        // panel is showing the working tree, so background sources don't re-shell git.
-        if case .workingTree = changesSource(sessionId) {
-            loadChanges(sessionId)
-        }
-        refreshWorktreeStatus(path)
     }
 
     private func refreshWorktreeStatus(_ path: String) {
@@ -5375,7 +5129,7 @@ final class AppModel {
         showingQuickOpen = false
     }
 
-    /// Reveal a (dirty) Quick Open result in the Changes panel — opens the working-tree
+    /// Reveal a (dirty) Quick Open result in diff review — opens the working-tree
     /// diff for the selected session and clears its review badge.
     func quickOpenReveal(_ path: String) {
         guard let sel = quickOpenSessionId else { return }
@@ -5492,12 +5246,10 @@ final class AppModel {
         editing.pty.write(Array("\u{1c}\u{0e}:confirm qa\r".utf8))
     }
 
-    /// Dismiss the editor overlay (idempotent), refresh the session's diff, since the editor
-    /// may have changed the file, and give typing back to the open session's terminal.
+    /// Dismiss the editor overlay (idempotent) and give typing back to the open session's terminal.
     func closeEditorOverlay(_ id: UUID) {
         guard let target = editing, target.id == id else { return }
         editing = nil
-        if let sessionId = target.sessionId { loadChanges(sessionId) }
         if currentSessionId != nil { focusTerminal() } // never onto a covered terminal
     }
 
@@ -5717,16 +5469,10 @@ final class AppModel {
                     body: String, quote: String? = nil) {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var c = DiffComment(
+        let c = DiffComment(
             id: UUID().uuidString, sessionId: id, file: file, side: side,
             line: min(line, endLine), endLine: max(line, endLine),
             body: trimmed, createdAt: Int(Date().timeIntervalSince1970 * 1000), quote: quote)
-        // Comments staged on a commit diff point at that commit (juancode-5u2), so
-        // the review composer can label them and the panel can scope rendering.
-        if case let .commit(sha, subject) = changesSource(id) {
-            c.commitSha = sha
-            c.commitSubject = subject
-        }
         commentsBySession[id, default: []].append(c)
     }
 
@@ -5740,272 +5486,7 @@ final class AppModel {
         commentsBySession[id] = []
     }
 
-    /// A session's archived (already-sent) comment batches (juancode-qce.3).
-    func archivedComments(_ id: String) -> [DiffComment] { archivedCommentsBySession[id] ?? [] }
-
-    /// Re-stage a session's archived comments so a sent review can be pulled back and
-    /// edited/resent — the "not silently vanishing" retrieval path.
-    func restoreArchivedComments(_ id: String) {
-        let archived = archivedCommentsBySession[id] ?? []
-        guard !archived.isEmpty else { return }
-        commentsBySession[id, default: []].append(contentsOf: archived)
-        archivedCommentsBySession[id] = []
-    }
-
-    /// Submit the batched review (juancode-ck4, reworked for juancode-qce.3): compose
-    /// the staged line annotations into one deterministic feedback prompt (file:line +
-    /// quoted hunk + comment) and deliver it through the per-session MESSAGE QUEUE —
-    /// NOT a direct pty paste. The queue flushes on the next idle edge (kicked here in
-    /// case the session is already idle), so review feedback never interrupts the agent
-    /// mid-turn. The sent batch is archived (retrievable), the basket cleared, the
-    /// change badge cleared, and focus returned to the terminal so you watch the agent
-    /// respond. No-op without a live session.
-    ///
-    /// Every one of those happens only AFTER the core has confirmed the
-    /// queue write, and none of them if it refuses or if nothing answers (juancode-rzl7):
-    /// a cleared basket and archived comments over a review the agent never received is
-    /// the worst outcome this surface has, because the work looks filed. On a failure
-    /// the note says what the core said and the comments are exactly where they were.
-    func submitReview(_ id: String) {
-        guard let session = liveSession(id) else {
-            gitNoteBySession[id] = GitNote(ok: false, text: "Session isn't live — can't send review.")
-            return
-        }
-        if let reason = unavailable(.queue) {
-            gitNoteBySession[id] = GitNote(ok: false, text: reason)
-            return
-        }
-        let staged = comments(id)
-        let prompt = composeReviewFeedback(staged)
-        guard !prompt.isEmpty else { return }
-        Task {
-            do {
-                _ = try await core.queueMessageConfirmed(id, text: prompt)
-            } catch {
-                gitNoteBySession[id] = GitNote(
-                    ok: false,
-                    text: "Review not sent: \(error.localizedDescription). Your comments are still staged.")
-                return
-            }
-            session.kickQueue()
-            // Archive instead of dropping, so a sent review stays retrievable.
-            if !staged.isEmpty { archivedCommentsBySession[id, default: []].append(contentsOf: staged) }
-            // By id, not by clearing the basket: the confirmation is a round trip, and a
-            // comment staged while it was in flight was never in this batch.
-            let sent = Set(staged.map(\.id))
-            commentsBySession[id]?.removeAll { sent.contains($0.id) }
-            markChangesViewed(id)
-            focusTerminal()
-        }
-    }
-
-    /// Turn one AI review finding into a staged inline comment and drop it from the
-    /// overlay (juancode-qce.3) — the "accept" half of the per-finding treatment.
-    func acceptFinding(_ id: String, _ finding: ReviewFinding) {
-        let line = finding.line ?? 1
-        let body: String
-        if finding.title.isEmpty { body = finding.note }
-        else if finding.note.isEmpty { body = finding.title }
-        else { body = "\(finding.title)\n\(finding.note)" }
-        addComment(id, file: finding.file, side: finding.side, line: line, endLine: line, body: body)
-        dismissFinding(id, finding)
-    }
-
-    /// Drop one AI review finding from the overlay without acting on it — "dismiss".
-    func dismissFinding(_ id: String, _ finding: ReviewFinding) {
-        guard var r = reviewBySession[id] else { return }
-        r.findings.removeAll { $0 == finding }
-        reviewBySession[id] = r
-    }
-
-    /// Accept every finding on `file` as comments (the selected-file batch key).
-    func acceptFindings(_ id: String, file: String) {
-        for f in (reviewBySession[id]?.findings ?? []).filter({ $0.file == file }) {
-            acceptFinding(id, f)
-        }
-    }
-
-    /// Dismiss every finding on `file` (the selected-file batch key).
-    func dismissFindings(_ id: String, file: String) {
-        guard var r = reviewBySession[id] else { return }
-        r.findings.removeAll { $0.file == file }
-        reviewBySession[id] = r
-    }
-
-    /// Whether `file` currently has any AI review findings — gates the finding keys.
-    func hasFindings(_ id: String, file: String) -> Bool {
-        (reviewBySession[id]?.findings ?? []).contains { $0.file == file }
-    }
-
-    /// Discard the uncommitted changes to one file (juancode-qce.3) — destructive, so
-    /// the UI gates it behind an explicit confirm. Runs the scoped `git checkout` off
-    /// the main actor and refreshes the diff.
-    func revertFile(_ id: String, path: String) async {
-        guard let cwd = gitCwd(of: id) else { return }
-        do {
-            let r = try await core.revert(sessionId: id, cwd: cwd, path: path, hunkIndex: nil)
-            gitNoteBySession[id] = GitNote(ok: true, text: "Reverted \(r.path)")
-            loadChanges(id)
-        } catch {
-            gitNoteBySession[id] = GitNote(ok: false, text: gitErrorText(error))
-        }
-    }
-
-    /// Discard one hunk of a file's uncommitted change (juancode-qce.3) — destructive,
-    /// confirm-gated. Reverse-applies exactly that hunk off the main actor.
-    func revertHunk(_ id: String, path: String, hunkIndex: Int) async {
-        guard let cwd = gitCwd(of: id) else { return }
-        do {
-            let r = try await core.revert(sessionId: id, cwd: cwd, path: path,
-                                         hunkIndex: hunkIndex)
-            gitNoteBySession[id] = GitNote(ok: true, text: "Reverted a hunk in \(r.path)")
-            loadChanges(id)
-        } catch {
-            gitNoteBySession[id] = GitNote(ok: false, text: gitErrorText(error))
-        }
-    }
-
-    /// Run an AI review pass over the session's working-tree diff (juancode-7ha).
-    ///
-    /// The pass belongs to the core now (juancode-52e8.14.6): it reads the tree, builds
-    /// the prompt and launches the user's own `claude` with their environment untouched
-    /// — the same promise this app made when it ran the pass itself, kept by the
-    /// process that outlives the app rather than by the app. What changes here is who
-    /// can ask: a review started from the phone lands in the same cached row.
-    ///
-    /// The staged basket is pushed across first. The core reviews the comments IT
-    /// holds, which is the only arrangement in which the phone and the desktop are
-    /// steering the same pass; leaving them here would mean a review that silently
-    /// ignored what the reviewer had already written down.
-    ///
-    /// Coalesces concurrent runs. A core with no `github` capability surfaces the
-    /// capability's own sentence rather than running nothing and saying nothing.
-    func runReview(_ id: String) {
-        guard gitCwd(of: id) != nil, !reviewRunning.contains(id) else { return }
-        let staged = comments(id)
-        reviewRunning.insert(id)
-        Task {
-            do {
-                try await pushStagedComments(id, staged)
-                let pass = try await core.review(sessionId: id, refresh: true)
-                reviewBySession[id] = pass.map(Self.reviewResult(from:))
-            } catch {
-                reviewBySession[id] = ReviewResult(
-                    status: .error, findings: [], summary: nil,
-                    createdAt: Int(Date().timeIntervalSince1970 * 1000),
-                    error: error.localizedDescription)
-            }
-            reviewRunning.remove(id)
-        }
-    }
-
-    /// Replace the core's staged comments with this session's basket.
-    ///
-    /// Replace rather than merge: the basket here is the one the reviewer is looking
-    /// at, and a merge would re-add comments they had already unstaged.
-    private func pushStagedComments(_ id: String, _ staged: [DiffComment]) async throws {
-        try await core.removeDiffComments(sessionId: id, commentId: nil)
-        for c in staged {
-            try await core.addDiffComment(
-                sessionId: id, file: c.file, side: c.side.rawValue, line: c.line,
-                endLine: c.endLine, body: c.body, quote: c.quote,
-                commitSha: c.commitSha, commitSubject: c.commitSubject)
-        }
-    }
-
-    /// One review pass off the wire, in the shape the diff overlay already renders.
-    ///
-    /// A mapping rather than a shared type because the two are owned by different
-    /// sides: `ReviewResult` is what this app's panels are written against, and
-    /// `ReviewPass` is what the core serves to every client including the phone.
-    private static func reviewResult(from pass: ReviewPass) -> ReviewResult {
-        let status: ReviewResult.Status
-        switch pass.status {
-        case .ok: status = .ok
-        case .empty: status = .empty
-        case .error: status = .error
-        }
-        return ReviewResult(
-            status: status,
-            findings: pass.findings.map { f in
-                ReviewFinding(
-                    file: f.file,
-                    side: f.side == "old" ? .old : .new,
-                    line: f.line,
-                    severity: ReviewSeverity(rawValue: f.severity.rawValue) ?? .info,
-                    title: f.title, note: f.note)
-            },
-            summary: pass.summary,
-            createdAt: pass.createdAt,
-            error: pass.error)
-    }
-
-    /// Stage everything and commit, off the main actor. Refreshes the diff + git
-    /// state and surfaces a status note on success/failure. Mirrors the web commit
-    /// mutation in GitActions.
-    func commit(_ id: String, message: String) async {
-        guard let cwd = gitCwd(of: id) else { return }
-        let msg = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !msg.isEmpty else { return }
-        do {
-            let r = try await core.commitAll(sessionId: id, cwd: cwd, message: msg)
-            gitNoteBySession[id] = GitNote(ok: true, text: "Committed \(r.sha) · \(r.subject)")
-            loadChanges(id)
-        } catch {
-            gitNoteBySession[id] = GitNote(ok: false, text: gitErrorText(error))
-        }
-    }
-
-    /// Push the current branch, off the main actor.
-    func push(_ id: String) async {
-        guard let cwd = gitCwd(of: id) else { return }
-        do {
-            let r = try await core.push(sessionId: id, cwd: cwd)
-            gitNoteBySession[id] = GitNote(ok: true, text: "Pushed \(r.branch).")
-            loadChanges(id)
-        } catch {
-            gitNoteBySession[id] = GitNote(ok: false, text: gitErrorText(error))
-        }
-    }
-
-    /// Open a PR for the session's branch (pushes first via gh), off the main actor.
-    /// Returns the result for the UI to show the URL, or nil on failure (note set).
-    func createPullRequest(_ id: String, title: String, body: String, draft: Bool) async -> PrCreateResult? {
-        guard let cwd = gitCwd(of: id) else { return nil }
-        guard let reads = core.github else {
-            gitNoteBySession[id] = GitNote(ok: false, text: core.unavailableReason(.github)
-                                           ?? "This core cannot open pull requests.")
-            return nil
-        }
-        do {
-            let r = try await reads.createPr(cwd: cwd, title: title, body: body, draft: draft)
-            gitNoteBySession[id] = GitNote(
-                ok: true, text: r.created ? "Pull request created." : "A PR already exists for this branch.")
-            loadChanges(id)
-            if let cwd = liveSession(id)?.meta.cwd ?? core.session(id)?.cwd { loadPrs(cwd) }
-            return r
-        } catch {
-            gitNoteBySession[id] = GitNote(ok: false, text: gitErrorText(error))
-            return nil
-        }
-    }
-
-    /// Draft a commit message with Claude for the session's current diff, off the
-    /// main actor. Returns the message, or nil on failure (note set).
-    func generateCommitMessage(_ id: String) async -> String? {
-        guard let cwd = gitCwd(of: id) else { return nil }
-        do {
-            // Drafted from the diff the CORE reads, not the one this panel happens to
-            // be holding: a message written against a snapshot taken a minute ago
-            // describes changes that may no longer be there.
-            return try await core.draftCommitMessage(sessionId: id, cwd: cwd)
-        } catch {
-            gitNoteBySession[id] = GitNote(ok: false, text: gitErrorText(error))
-            return nil
-        }
-    }
-
-    /// First useful line of any git/gh/commit error, for a clean status note.
+    /// The clean message from a GitHub or changes error.
     private func gitErrorText(_ error: Error) -> String {
         if let e = error as? GitHubError { return e.message }
         if let e = error as? ChangesError { return e.reason }
@@ -6049,7 +5530,6 @@ final class AppModel {
     private(set) var savedResultSessionIds: Set<String> = []
     private(set) var unreadResultSessionIds: Set<String> = []
     var unreadResults: [AttentionItem] { savedResults.filter(\.isUnreadResult) }
-    var unreadResultCount: Int { unreadResults.count }
     func result(id: String) -> AttentionItem? { savedResults.first { $0.id == id } }
     /// Rendering a saved result never restores a daemon row. Only an explicit open can.
     /// Stored, refreshed only when `sessions` or `savedResults` change: views and
@@ -6829,10 +6309,6 @@ final class AppModel {
     /// view before the old one goes, and the old one must not clear what the new one set.
     @ObservationIgnored var agentMapTerminalHostOwner: UUID?
     @ObservationIgnored var agentMapPanelKeysOwner: UUID?
-    /// The session in the map's other pane when two are open side by side.
-    var agentMapTerminalPartner: String? {
-        agentMapTerminalHost.flatMap { sessionPair(for: $0)?.partner(of: $0) }
-    }
     /// ⌘F on the Past work page, set while it is up: puts the keyboard in its search field.
     @ObservationIgnored var pastWorkFind: (() -> Void)?
 
@@ -7383,7 +6859,6 @@ final class AppModel {
         core.deleteSession(id)
         activityCancels[id]?(); activityCancels[id] = nil
         metaCancels[id]?(); metaCancels[id] = nil
-        stopWatchingChanges(id)
         agentWorktreeBySession.removeValue(forKey: id)
         stoppedPanes.remove(id)
         sessionPairs.remove(session: id)
@@ -7441,7 +6916,6 @@ final class AppModel {
             core.kill(id)
             core.deleteSession(id)
             activityCancels[id]?(); activityCancels[id] = nil
-            stopWatchingChanges(id)
             agentWorktreeBySession.removeValue(forKey: id)
             stoppedPanes.remove(id)
             sessionPairs.remove(session: id)
@@ -7980,60 +7454,6 @@ final class AppModel {
         }
         if raised { NSApp.requestUserAttention(.informationalRequest) }
     }
-}
-
-/// Outcome of loading a diff for a ChangesPanel source — the files, the resolved
-/// base ref (for `.base`), and a user-facing error if the fetch failed.
-private struct LoadedDiff: Sendable {
-    var diff: DiffResult?
-    var base: String?
-    var error: String?
-}
-
-/// Resolve a `ChangesSource` to its diff (juancode-49w). All four come from the core
-/// that owns the session's tree — the PR one off the `github` capability, which is why
-/// it is the one that can be refused by name.
-///
-/// The working-tree path keeps the old "swallow errors, keep the prior diff"
-/// behaviour; the base/PR/commit paths surface a clean error string the panel shows.
-private func loadDiffForSource(_ core: any CoreClient, _ cwd: String,
-                               _ source: AppModel.ChangesSource) async -> LoadedDiff {
-    switch source {
-    case .workingTree:
-        return LoadedDiff(diff: try? await core.diff(cwd: cwd), base: nil, error: nil)
-    case .base:
-        do {
-            let bd = try await core.baseDiff(cwd: cwd, base: nil)
-            return LoadedDiff(diff: bd.result, base: bd.base, error: nil)
-        } catch {
-            return LoadedDiff(diff: nil, base: nil, error: diffErrorMessage(error))
-        }
-    case .pr(let pr):
-        guard let reads = core.github else {
-            return LoadedDiff(diff: nil, base: nil,
-                              error: core.unavailableReason(.github)
-                                  ?? "This core cannot read a PR's diff.")
-        }
-        do {
-            return LoadedDiff(diff: try await reads.prDiff(cwd: cwd, number: pr.number),
-                              base: nil, error: nil)
-        } catch {
-            return LoadedDiff(diff: nil, base: nil, error: diffErrorMessage(error))
-        }
-    case .commit(let sha, _):
-        do {
-            return LoadedDiff(diff: try await core.commitDiff(cwd: cwd, sha: sha),
-                              base: nil, error: nil)
-        } catch {
-            return LoadedDiff(diff: nil, base: nil, error: diffErrorMessage(error))
-        }
-    }
-}
-
-/// The clean message from a GitHubError, else a generic description.
-private func diffErrorMessage(_ error: Error) -> String {
-    if let e = error as? GitHubError { return e.message }
-    return String(describing: error)
 }
 
 /// Fold a session, worktree or project path to its standardized main repo root when

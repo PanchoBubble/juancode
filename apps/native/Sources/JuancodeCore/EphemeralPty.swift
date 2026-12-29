@@ -130,8 +130,3 @@ public final class EphemeralPty: @unchecked Sendable {
         return { [weak self] in self?.lock.withLock { _ = self?.exitListeners.removeValue(forKey: token) } }
     }
 }
-
-public enum EphemeralPtyError: Error {
-    case spawnFailed
-    case outsideWorkingDir
-}

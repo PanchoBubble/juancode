@@ -560,7 +560,6 @@ private struct SidebarGroupsKey: Equatable {
     var pinned: Set<String>
     var hidden: Set<String>
     var projectOrder: [String]
-    var pendingCwds: [String]
     var repoRoots: [String: String]
     var chains: ChainBook
     var pairs: SessionPairs
@@ -1485,8 +1484,7 @@ struct SidebarView: View {
             sessions: groupsCache.groupingSessions, externals: groupsCache.groupingExternals, live: live,
             waiting: live.filter { model.isWaitingForNeedsYou($0) },
             pinned: model.pinnedSessions, hidden: model.hiddenProjects,
-            projectOrder: model.projectOrder, pendingCwds: model.pendingCreates.map(\.cwd),
-            repoRoots: model.worktreeRepoRoots, chains: model.chains, pairs: model.sessionPairs,
+            projectOrder: model.projectOrder, repoRoots: model.worktreeRepoRoots, chains: model.chains, pairs: model.sessionPairs,
             unread: model.unreadSessions.union(model.unreadResultSessionIds),
             unseen: model.unseenCompletions, gitState: model.gitStateByCwd,
             mergedVersion: model.mergedBranchesVersion, query: query, bodyHits: bodyHits,
@@ -1620,13 +1618,6 @@ struct SidebarView: View {
         var byCwd = Dictionary(grouping: filtered, by: {
             showingHistory ? String(historyDays[$0.id]!) : cachedProjectKey($0.cwd)
         })
-        // A first session in a folder the sidebar has no section for yet still needs
-        // somewhere for its placeholder row to sit.
-        for p in model.pendingCreates where !showingHistory
-            && (model.agentMapProject == nil || cachedProjectKey(p.cwd) == model.agentMapProject) {
-            let key = cachedProjectKey(p.cwd)
-            if byCwd[key] == nil { byCwd[key] = [] }
-        }
         // A session started in a subfolder of a project the sidebar already lists
         // (`juancode/apps/native`) joins that project instead of listing as its own
         // "native" (juancode-42ku).
@@ -1700,8 +1691,7 @@ struct SidebarView: View {
                 allDone: body.more.map(\.item).filter(isDone),
                 olderCount: showingHistory ? 0 : Set(sessions.map { projectCwd(for: $0.cwd) })
                     .reduce(0) { $0 + (model.olderSessionCounts[$1] ?? 0) },
-                isOpen: showingHistory || filterActive || sessions.contains { model.isLive($0.id) }
-                    || model.pendingCreates.contains { cachedProjectKey($0.cwd) == cwd })
+                isOpen: showingHistory || filterActive || sessions.contains { model.isLive($0.id) })
         }
         .sorted { a, b in
             if showingHistory { return Int(a.cwd)! > Int(b.cwd)! }
@@ -1761,8 +1751,6 @@ struct SidebarView: View {
         return c.foldChoices
     }
 
-    private func holdsFoldOpen(_ meta: SessionMeta) -> Bool { filterActive }
-
     /// Loose nested sessions fold like a chain's members (juancode-cd1v.7): open while
     /// something below waits, else folded, the user's choice overriding; the selection
     /// or a filter holds a fold open. Not on exits: closing a session from the sidebar
@@ -1771,7 +1759,7 @@ struct SidebarView: View {
         ChainFold.rows(nested, base: 0, id: \.id, choices: foldChoices(),
                        running: { model.isLive($0.id) },
                        waiting: { model.isLive($0.id) && model.isWaitingForNeedsYou($0.id) },
-                       selected: holdsFoldOpen)
+                       selected: { _ in filterActive })
     }
 
     /// Does one session carry this facet? Everything here reads state the model
@@ -1928,7 +1916,7 @@ struct SidebarView: View {
                        choices: foldChoices(),
                        running: { model.isLive($0.id) },
                        waiting: { model.isLive($0.id) && model.isWaitingForNeedsYou($0.id) },
-                       selected: holdsFoldOpen,
+                       selected: { _ in filterActive },
                        chainOpens: .live)
     }
 
@@ -2387,13 +2375,7 @@ struct SidebarView: View {
 
     private func sidebarProjectKey(_ cwd: String) -> String { model.sidebarProjectKey(cwd) }
 
-    private func pendingCreates(in group: FolderGroup) -> [AppModel.PendingCreate] {
-        model.pendingCreates.filter {
-            sidebarProjectKey($0.cwd) == group.cwd
-        }
-    }
-
-    /// A project's header, its pending creates and (open) its rows.
+    /// A project's header and (open) its rows.
     @ViewBuilder
     private func projectRows(_ group: FolderGroup, divided: Bool,
                              chainProgress: [String: ChainProgress]) -> some View {
@@ -2441,16 +2423,8 @@ struct SidebarView: View {
         .listRowSeparator(.hidden)
         .selectionDisabled()
         .background(NativeListSelectionSuppressor())
-        let pending = pendingCreates(in: group)
-        ForEach(pending) { p in
-            PendingSessionRow(pending: p)
-                .modifier(SidebarRowChrome(selected: nil))
-                .bodyRail(top: p.id == pending.first?.id)
-                .modifier(SidebarListRow())
-                .tag(p.id)
-        }
         if !isCollapsed(group.cwd) {
-            sessionList(group, railTop: pending.isEmpty, chainProgress: chainProgress)
+            sessionList(group, railTop: true, chainProgress: chainProgress)
         }
     }
 
@@ -4200,23 +4174,6 @@ private struct SessionLoadingCard: View {
 
     private var folderName: String {
         URL(fileURLWithPath: meta.effectiveCwd).lastPathComponent
-    }
-}
-
-/// Sidebar placeholder for a session whose create is still in flight.
-private struct PendingSessionRow: View {
-    let pending: AppModel.PendingCreate
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ProgressView().controlSize(.mini)
-            Text("New \(Providers.spec(for: pending.provider).label) session")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-        }
-        .padding(.vertical, 2)
     }
 }
 

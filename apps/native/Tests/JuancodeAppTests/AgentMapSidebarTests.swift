@@ -19,8 +19,6 @@ import JuancodeWire
         app.openInSplit("right")
         #expect(app.showingAgentMap)
         #expect(app.sessionPair(for: "left")?.second == "right")
-        #expect(app.agentMapTerminalPartner == "right")
-        #expect(app.sessionPopOuts.owner(of: "right", mapPanelHost: "left", mapPanelPartner: "right") == .mapPanel)
     }
 
     @Test func editorTargetsMountedWorktreeAndOpensNothingWithoutASession() {

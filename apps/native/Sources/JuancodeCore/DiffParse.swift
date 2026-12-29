@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// Pure unified-diff parsing for the native ChangesPanel — the SwiftUI analogue of
+/// Pure unified-diff parsing for the native diff views — the SwiftUI analogue of
 /// the web's `react-diff-view` `parseDiff` + change-key machinery. Given the raw
 /// per-file unified diff that `getDiff` already produces, it yields hunks of typed
 /// lines, each carrying its old/new line numbers and a stable anchor (side+line)
@@ -134,7 +134,7 @@ private let MAX_FILE_DIFF_BYTES = 400_000
 
 /// Split a combined unified diff (e.g. `gh pr diff` / `git diff`, many files in
 /// one stream) into per-file `DiffFile`s — the same wire shape `getDiff` produces,
-/// so a PR's diff can be loaded into the ChangesPanel exactly like the working
+/// so a PR's diff can be shown exactly like the working
 /// tree (juancode-49w). Pure string parsing — no git/gh — which is why it lives
 /// here. Lines before the first `diff --git` header (any tool preamble) are
 /// ignored. Returns `[]` for an empty/headerless patch.

@@ -39,7 +39,7 @@ public func shouldComputeChangeBadge(prev: SessionActivity?, next: SessionActivi
 }
 
 /// Whether a computed stat should surface as a badge, given what the session's
-/// Changes panel last showed. Hidden when clean or unchanged since last viewed.
+/// diff review last showed. Hidden when clean or unchanged since last viewed.
 public func changeBadgeVisible(latest: ChangeStat?, viewedSignature: String?) -> Bool {
     guard let latest, !latest.isEmpty else { return false }
     return latest.signature != viewedSignature

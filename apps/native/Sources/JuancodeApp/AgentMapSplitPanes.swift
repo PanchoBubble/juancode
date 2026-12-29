@@ -4,7 +4,7 @@ import JuancodeWire
 import SwiftUI
 
 /// Two sessions side by side in the session panel's place (designs/list-view-split.fig,
-/// 'Split open'). The pair is the Sessions view's own `SessionPairs`, so it reads the same there.
+/// 'Split open'). The pairs live in `SessionPairs`.
 /// The active pane is the map's selected session: it has the keyboard and the orange border.
 struct AgentMapSplitPanes: View {
     let pair: SessionPair
@@ -27,7 +27,7 @@ struct AgentMapSplitPanes: View {
     var body: some View {
         AgentMapShellStack { GeometryReader { geometry in
             let width = geometry.size.width
-            let minimum = max(SessionPaneLayout.fractionRange.lowerBound, 340 / max(1, width - SessionSplitFrames.gap))
+            let minimum = max(SessionPaneLayout.fractionRange.lowerBound, 340 / max(1, width - SessionPaneLayout.gap))
             let single = backCount != nil || minimum > 0.5
             let fraction = max(minimum, min(pair.fraction, 1 - minimum))
             let frames = SessionPairFrames.layout(size: geometry.size, fraction: fraction, bottomInset: 0)

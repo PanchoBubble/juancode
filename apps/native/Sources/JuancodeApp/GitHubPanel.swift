@@ -441,19 +441,19 @@ private enum PrDetailTab: String, CaseIterable {
 }
 
 /// The PR diff, rendered with the same syntax-highlighted, comment-able `FileCard`
-/// as the working-tree Changes panel — click a line (or drag-select a range) to
+/// — click a line (or drag-select a range) to
 /// stage an inline note. Notes live in a per-PR review basket (keyed by the PR key,
 /// so they survive tab and PR switches) and are handed to the agent in one batch via
 /// the bar at the bottom. Fetched lazily via `GitHubModel.loadDiff` and cached.
 ///
-/// Layout mirrors the Changes panel: a resizable file tree on the left, the diff
+/// Layout: a resizable file tree on the left, the diff
 /// cards on the right. A path filter hides non-matching files everywhere; a content
 /// filter washes matching diff lines and steps the selection between matching files.
 private struct PrDiffTab: View {
     @Environment(AppModel.self) private var model
     let pr: PullRequest
     let cwd: String
-    /// Which files are expanded — everything starts collapsed, like the Changes panel.
+    /// Which files are expanded — everything starts collapsed.
     @State private var expandedPaths: Set<String> = []
     /// Free-text filter over changed-file paths (hides non-matching files in the tree
     /// and the diff list).
@@ -466,8 +466,7 @@ private struct PrDiffTab: View {
     @State private var selectedPath: String?
     /// Index into `matchingPaths` for the content-search jump buttons.
     @State private var matchCursor = 0
-    /// Persisted width of the tree pane and whether it's shown (shared defaults with
-    /// the Changes panel so the split feels consistent across the two diff surfaces).
+    /// Persisted width of the tree pane and whether it's shown.
     @AppStorage("changes.treeWidth") private var treeWidth: Double = 260
     @AppStorage("changes.treeShown") private var treeShown: Bool = true
 
@@ -630,7 +629,6 @@ private struct PrDiffTab: View {
                             FileTreeRows(
                                 node: node,
                                 depth: 0,
-                                viewedPaths: [],
                                 selectedPath: $selectedPath,
                                 expanded: $treeExpanded)
                         }
@@ -686,8 +684,6 @@ private struct PrDiffTab: View {
                                     && !matches.contains(file.path),
                                 selected: file.path == selectedPath,
                                 onToggleCollapse: { toggle(file.path) },
-                                viewable: false,
-                                editable: false,
                                 contentMatch: contentQ)
                                 .id(file.path)
                         }

@@ -2,7 +2,7 @@ import Foundation
 
 /// Compose staged inline diff comments into a single, deterministic review-feedback
 /// prompt for the agent (juancode-ck4) — the "Annotate AI Diffs" loop that turns the
-/// Changes panel into a review surface. Each comment becomes a numbered
+/// diff views into a review surface. Each comment becomes a numbered
 /// `<file>:<line> — <comment>` entry with the annotated diff line (its +/- marker
 /// intact) quoted beneath it, so the agent sees exactly which line each note lands on.
 /// Comments staged against a commit diff (juancode-5u2) are grouped under an

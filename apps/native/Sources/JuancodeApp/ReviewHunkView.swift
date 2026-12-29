@@ -9,7 +9,7 @@ import JuancodeServices
 /// looking) with a click to unfold the rest.
 ///
 /// Deliberately read-only and gesture-free: the click-to-comment diff rows live in
-/// `ChangesPanel`'s Diff tab, and mixing that interaction into a comment card would
+/// `FileCard`, and mixing that interaction into a comment card would
 /// fight the card's own Reply affordance.
 struct ReviewHunkView: View {
     /// GitHub's raw `@@ … @@` hunk for the comment.
@@ -71,7 +71,7 @@ struct ReviewHunkView: View {
 
 /// One line of a review comment's hunk: line-number gutter, then the tinted
 /// +/-/space marker and the syntax-highlighted content, over an add/remove wash.
-/// Mirrors `ChangesPanel`'s `DiffLineRow` at the GitHub panel's smaller type size,
+/// Mirrors `FileCard`'s `DiffLineRow` at the GitHub panel's smaller type size,
 /// minus the comment gestures and the drag-select overlays.
 private struct ReviewHunkLineRow: View {
     let line: DiffLine

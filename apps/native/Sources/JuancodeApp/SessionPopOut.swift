@@ -4,24 +4,13 @@ import JuancodeClient
 
 // Pop out (juancode-l4im.25): the map session panel moves a session's live terminal into
 // its own window. A session grid has exactly one visible surface at a time: the popped-out
-// window, else the map panel hosting it, else the Sessions view's pooled pane. Popping out
-// never spawns or reattaches a pty; it only moves which `GhosttyLive` is mounted and visible.
-
-/// The one surface that shows and takes input for a session's grid.
-enum TerminalSurfaceOwner: Equatable, CaseIterable {
-    case pool, mapPanel, window
-}
+// window, else the map panel hosting it. Popping out never spawns or reattaches a pty; it only moves which `GhosttyLive` is mounted and visible.
 
 /// The sessions popped out into their own windows, one window each.
 @MainActor @Observable
 final class SessionPopOuts: NSObject, NSWindowDelegate {
     private(set) var poppedOut: Set<String> = []
     @ObservationIgnored private var windows: [String: NSWindow] = [:]
-
-    func owner(of sessionId: String, mapPanelHost: String?, mapPanelPartner: String? = nil) -> TerminalSurfaceOwner {
-        if poppedOut.contains(sessionId) { return .window }
-        return mapPanelHost == sessionId || mapPanelPartner == sessionId ? .mapPanel : .pool
-    }
 
     /// Moves the session into its window, made by `make` the first time; a second call
     /// only brings that window forward.

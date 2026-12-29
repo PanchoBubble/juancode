@@ -134,8 +134,8 @@ enum HintKeyRouter {
 /// Whether the hint shortcut may open hint mode from where the keyboard is.
 ///
 /// The editor (nvim in a terminal pane) owns every ⌃-key as a vim motion, and
-/// ⌃F there is page-down; the window key monitor already hands it all of them but
-/// ⌃Tab (see `installPaneNavigation`). A hint shortcut bound to ⌃ follows that rule,
+/// ⌃F there is page-down; the window key monitor already hands it all of them
+/// (see `installPaneNavigation`). A hint shortcut bound to ⌃ follows that rule,
 /// so from the editor it is nvim's, and a ⌘ binding still opens hints there. Text
 /// fields keep ⌃F as cursor-forward, and the diff review reads its own keys.
 enum HintActivation {

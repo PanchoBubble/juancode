@@ -1,6 +1,6 @@
 import Foundation
 
-/// Pure flat-file-list → directory-tree construction for the native ChangesPanel's
+/// Pure flat-file-list → directory-tree construction for the diff views'
 /// VS Code-style "Source Control" file tree (juancode-dxg). Given the flat
 /// `[DiffFile]` that `getDiff` produces, it builds a directory hierarchy of
 /// collapsible folder nodes and file leaves. No SwiftUI / git here — pure data so

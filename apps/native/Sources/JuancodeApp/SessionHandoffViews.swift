@@ -1,35 +1,6 @@
 import JuancodeCore
 import SwiftUI
 
-/// The titlebar's Hand off… (juancode-npx3.5): shown for a live agent past the
-/// configured handoff line. It says what will happen before anything starts; the row
-/// menu's Hand Off to Fresh Session stays.
-struct HandoffTitlebarButton: View {
-    @Environment(AppModel.self) private var model
-    let meta: SessionMeta
-    @AppStorage(contextHandoffTokensKey) private var handoffTokens = ContextPressure.defaultHandoffTokens
-    @State private var confirming = false
-
-    var body: some View {
-        if meta.kind == .agent, model.isLive(meta.id), !model.handoffsInFlight.contains(meta.id),
-           meta.usage?.contextPressure(handoffTokens: handoffTokens) == .handoff {
-            Button("Hand off…") { confirming = true }
-                .controlSize(.small)
-                .help("Start a fresh session with a short note from this one")
-                .clickCursor()
-                .confirmationDialog("Hand off “\(meta.title)” to a fresh session?",
-                                    isPresented: $confirming, titleVisibility: .visible) {
-                    Button("Hand Off") { model.handOffSession(meta.id) }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("\(Providers.spec(for: meta.provider).label) writes a short note first, which can take "
-                         + "up to 15 minutes; you can switch sessions meanwhile. The new session starts in the "
-                         + "same checkout with the note, then this one goes to sleep.")
-                }
-        }
-    }
-}
-
 /// The source session's handoff card: in progress, refused, unknown, or the link to
 /// the successor, which stays for as long as the handoff is on record.
 struct HandoffStatusCard: View {

@@ -1,4 +1,19 @@
+import CoreGraphics
 import Foundation
+
+/// Limits on how two panes share their area.
+public enum SessionPaneLayout {
+    /// Neither pane may be dragged narrower than this share: a few-column TUI is
+    /// unreadable and its reflow garbles it.
+    public static let fractionRange: ClosedRange<Double> = 0.2...0.8
+    /// Width of the gap the divider sits in.
+    public static let gap: CGFloat = 8
+
+    public static func clamp(_ fraction: Double) -> Double {
+        guard fraction.isFinite else { return 0.5 }
+        return min(fractionRange.upperBound, max(fractionRange.lowerBound, fraction))
+    }
+}
 
 /// Two agent sessions shown side by side in one pane, made by dragging a
 /// sidebar session onto the open one (juancode-8rk). Symmetric: selecting either
@@ -43,9 +58,8 @@ public enum SessionDropZone: Equatable, Sendable {
     }
 }
 
-/// Every session pair, a session in at most one. Pure bookkeeping, like
-/// `SessionEditorTabs`: the panes live in the view, this only records who is
-/// beside whom.
+/// Every session pair, a session in at most one. Pure bookkeeping: the panes live
+/// in the view, this only records who is beside whom.
 public struct SessionPairs: Equatable, Sendable {
     public private(set) var pairs: [SessionPair] = []
 
@@ -115,7 +129,7 @@ public struct SessionPairFrames: Equatable, Sendable {
         let w = max(0, size.width), h = max(0, size.height)
         let inset = min(max(0, bottomInset), h)
         let f = CGFloat(SessionPaneLayout.clamp(fraction))
-        let gap = SessionSplitFrames.gap
+        let gap = SessionPaneLayout.gap
         let usable = max(0, w - gap)
         let firstW = (usable * f).rounded()
         return SessionPairFrames(

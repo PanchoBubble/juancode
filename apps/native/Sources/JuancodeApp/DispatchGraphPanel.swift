@@ -174,11 +174,8 @@ struct DispatchGraphPanel: View {
             }
             dismiss()
         case .ticket(let cwd, _):
-            // bd issues live in the session side panel's Issues tab, so "jump to the
-            // ticket" means: land on a session in that project with that tab up.
+            // "Jump to the ticket" lands on a session in that project.
             guard let session = latestSession(inProject: cwd) else { return }
-            UserDefaults.standard.set("Issues", forKey: "session.sidePanel.tab")
-            UserDefaults.standard.set(true, forKey: "session.sidePanel.shown")
             model.loadBeads(session.cwd)
             model.revealSession(session.id)
             dismiss()

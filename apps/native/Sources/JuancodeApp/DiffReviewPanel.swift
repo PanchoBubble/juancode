@@ -146,8 +146,8 @@ struct DiffReviewPanel: View {
     /// opened by hand (`drawerPeek`).
     @AppStorage("diffReview.drawerShown") private var drawerShown = true
     @State private var drawerPeek = false
-    /// Files marked read: path → the diff hash it was read at (the Changes panel's
-    /// viewed state, same store), so a file that changes again reads as unread.
+    /// Files marked read: path → the diff hash it was read at (the persisted
+    /// viewed state), so a file that changes again reads as unread.
     @State private var viewedHashes: [String: String] = [:]
     @AppStorage("diffReview.hideRead") private var hideRead = false
     /// The tree / % toggle: % lists files by AI risk score once scored.
@@ -2837,7 +2837,7 @@ struct RenderedReviewFile: Equatable, Sendable {
     /// Pure — safe to run in `Task.detached`.
     static func compute(_ file: DiffFile, generation: Int, expandedRows: [ReviewRow]? = nil) -> RenderedReviewFile {
         let rows = reviewRows(for: file)
-        // `RenderedFileDiff` already has the Changes panel's highlighting (syntax,
+        // `RenderedFileDiff` already does the diff cards' highlighting (syntax,
         // marker tint, word-level intraline); its lines are ours in the same order.
         let highlighted = RenderedFileDiff.compute(diff: file.diff, path: file.path, generation: 0).rendered
         var k = 0

@@ -103,8 +103,8 @@ import JuancodeServices
             while !condition(), Date() < deadline { await Nap.ms(10) }
         }
         publish([first, other])
-        await waitFor { app.unreadResultCount == 2 }
-        #expect(app.unreadResultCount == 2)
+        await waitFor { app.unreadResults.count == 2 }
+        #expect(app.unreadResults.count == 2)
         #expect(core.acknowledgedAttention.withLock { $0 }.isEmpty)
         #expect(window.makeFirstResponder(terminal))
         await waitFor { core.acknowledgedAttention.withLock { !$0.isEmpty } }
@@ -124,7 +124,7 @@ import JuancodeServices
         let publish = try #require(core.attentionListener.withLock { $0 })
         publish([first, second])
         await Nap.ms(10)
-        #expect(app.unreadResultCount == 2)
+        #expect(app.unreadResults.count == 2)
         #expect(app.sessions.isEmpty)
         let project = app.agentMapProject
         defer { app.agentMapProject = project }
@@ -132,14 +132,14 @@ import JuancodeServices
         #expect(app.result(id: first.id)?.result?.output == "Saved solo")
         app.hoverOnAgentMap("orchestrator")
         app.focusTerminal()
-        #expect(app.unreadResultCount == 2)
+        #expect(app.unreadResults.count == 2)
         #expect(core.acknowledgedAttention.withLock { $0 }.isEmpty)
         publish(nil)
         await Nap.ms(10)
-        #expect(app.unreadResultCount == 2)
+        #expect(app.unreadResults.count == 2)
         publish([first, second])
         await Nap.ms(10)
-        #expect(app.unreadResultCount == 2)
+        #expect(app.unreadResults.count == 2)
         try await app.markResultRead(id: first.id)
         #expect(core.acknowledgedAttention.withLock { $0 } == [first.id])
         publish([try completion("solo", read: true), second])

@@ -80,10 +80,6 @@ struct GhosttyLive: View {
     /// unfreeze, one fit at the live bounds, re-claim + flush the grid (deduped),
     /// and a settled-frame repaint. Mirrors `GhosttyEphemeral.hidden`.
     var hidden: Bool = false
-    /// How much of the pane is translated above the visible area by the caller's
-    /// `.offset` (the bottom shell panel's height). Clicks in that band fall through
-    /// to the views drawn under the pane — see `TerminalHitClip`.
-    var topHitInset: CGFloat = 0
     /// On screen but not the pane holding the keyboard: the second session of a
     /// pair (juancode-8rk). It renders and sizes like any visible pane, but never
     /// takes focus on its own, so focus requests reach only the selected session.
@@ -118,7 +114,7 @@ struct GhosttyLive: View {
                     pool: pool, poolKey: poolKey, session: session, targetSize: proxy.size,
                     remembersSize: remembersSize, focusToken: focusToken, resyncToken: resyncToken,
                     autoFocusOnAppear: autoFocusOnAppear, hidden: hidden, passive: passive,
-                    topHitInset: topHitInset, onFocused: onFocused, onGrid: onGrid,
+                    onFocused: onFocused, onGrid: onGrid,
                     onOpenRef: onOpenRef, onOpenPath: onOpenPath, deferResize: deferResize, signpostOpen: signpostOpen
                 )
             } else {
@@ -126,7 +122,7 @@ struct GhosttyLive: View {
                                      remembersSize: remembersSize, focusToken: focusToken,
                                      resyncToken: resyncToken,
                                      autoFocusOnAppear: autoFocusOnAppear,
-                                     hidden: hidden, passive: passive, topHitInset: topHitInset,
+                                     hidden: hidden, passive: passive,
                                      onFocused: onFocused, onGrid: onGrid, onOpenRef: onOpenRef,
                                      deferResize: deferResize)
             }
@@ -262,10 +258,8 @@ final class GhosttySurfacePool {
     }
 
     static func key(for session: any LiveSession, sessionId: String, in model: AppModel) -> Key {
-        let poolRefresh = model.livePanes.entries.first { $0.sessionId == sessionId }?.refresh
-            ?? model.terminalRefreshToken
-        let mapRefresh = model.mapStore.terminalRefresh[sessionId, default: 0]
-        return Key(session: session as AnyObject, refresh: poolRefresh &+ mapRefresh)
+        Key(session: session as AnyObject,
+            refresh: model.mapStore.terminalRefresh[sessionId, default: 0])
     }
 
     private weak var model: AppModel?
@@ -353,7 +347,7 @@ final class GhosttySurfacePool {
         var keys = Set<Key>()
         keys.reserveCapacity(model.livePanes.entries.count)
         for entry in model.livePanes.entries {
-            let refresh = entry.refresh &+ model.mapStore.terminalRefresh[entry.sessionId, default: 0]
+            let refresh = model.mapStore.terminalRefresh[entry.sessionId, default: 0]
             keys.insert(Key(session: entry.session, refresh: refresh))
         }
         return keys
@@ -389,7 +383,6 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
     var autoFocusOnAppear: Bool = true
     var hidden: Bool = false
     var passive: Bool = false
-    var topHitInset: CGFloat = 0
     var onFocused: (() -> Void)? = nil
     var onGrid: ((Int, Int) -> Void)? = nil
     var onOpenRef: ((String) -> Bool)? = nil
@@ -436,7 +429,6 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
                 entry.coordinator.onGrid = onGrid
                 entry.coordinator.onOpenRef = onOpenRef
                 entry.coordinator.onOpenPath = onOpenPath
-                entry.host.topHitInset = topHitInset
                 entry.host.onTerminalFocused = onFocused
                 entry.host.resizeDeferred = deferResize
                 _ = entry.coordinator.setHidden(true, host: entry.host)
@@ -481,7 +473,6 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
         entry.coordinator.onGrid = onGrid
         entry.coordinator.onOpenRef = onOpenRef
         entry.coordinator.onOpenPath = onOpenPath
-        entry.host.topHitInset = topHitInset
         entry.host.onTerminalFocused = onFocused
         entry.host.resizeDeferred = deferResize
 
@@ -546,10 +537,6 @@ final class GhosttyHostView: NSView {
     var layoutFrozen = false {
         didSet { if layoutFrozen { cancelGateSettle() } }
     }
-    /// Height of our own bounds that SwiftUI has translated above the visible area
-    /// (the bottom shell panel's height). Clicks that land there belong to whatever
-    /// is drawn under the pane — see `TerminalHitClip`.
-    var topHitInset: CGFloat = 0
     /// See `GhosttyLive.deferResize`.
     var resizeDeferred = false
     /// See `GhosttyLive.onFocused`.
@@ -591,13 +578,6 @@ final class GhosttyHostView: NSView {
             guard let self, let window = self.window else { return }
             window.makeFirstResponder(self.terminal)
         }
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = superview.map { convert(point, from: $0) } ?? point
-        if TerminalHitClip.rejects(point: local, bounds: bounds, flipped: isFlipped,
-                                   topInset: topHitInset) { return nil }
-        return super.hitTest(point)
     }
 
     /// Pin the surface to our exact bounds, then let Ghostty re-measure. Unlike
@@ -758,7 +738,6 @@ struct GhosttyRepresentable: NSViewRepresentable {
     var autoFocusOnAppear: Bool = true
     var hidden: Bool = false
     var passive: Bool = false
-    var topHitInset: CGFloat = 0
     var onFocused: (() -> Void)? = nil
     var onGrid: ((Int, Int) -> Void)? = nil
     var onOpenRef: ((String) -> Bool)? = nil
@@ -796,7 +775,6 @@ struct GhosttyRepresentable: NSViewRepresentable {
         context.coordinator.onGrid = onGrid
         context.coordinator.onOpenRef = onOpenRef
         context.coordinator.onOpenPath = onOpenPath
-        nsView.topHitInset = topHitInset
         nsView.onTerminalFocused = onFocused
         nsView.resizeDeferred = deferResize
         // Hide/reveal first: on hide the freeze must land before this pass's

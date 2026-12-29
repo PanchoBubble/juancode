@@ -130,7 +130,7 @@ struct BeadsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color.appSurface)
-        // The window key monitor in SwiftTermLive mirrors this for when a terminal
+        // The window key monitor in TerminalSupport mirrors this for when a terminal
         // underneath still holds first responder.
         .onExitCommand { model.beadsBack() }
     }
