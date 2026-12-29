@@ -86,6 +86,8 @@ export async function telegramChat(
   claudeSessionId: string | null,
   chatId: number,
   deps: TelegramChatDeps = defaultDeps(),
+  /** False once `/new` left this turn's thread: its ids must not bind the fresh one. */
+  isCurrent: () => boolean = () => true,
 ): Promise<ChatReply> {
   const origin: ChatOrigin = { telegramChatId: chatId };
   const first = await deps.claude(text, claudeSessionId, origin);
@@ -104,7 +106,7 @@ export async function telegramChat(
     if (!result.ok && resume && looksLikeStaleSession(result.reply)) {
       result = await run(prompt, null, deps.cwd);
     }
-    if (result.sessionId && (result.ok || result.timedOut)) {
+    if (result.sessionId && (result.ok || result.timedOut) && isCurrent()) {
       await deps.setFallbackSession(chatId, provider, result.sessionId);
     }
     if (result.timedOut) {

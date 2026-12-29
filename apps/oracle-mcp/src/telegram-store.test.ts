@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  claimUpdate,
   clearTelegramSession,
   getTelegramSession,
   setTelegramSession,
@@ -53,6 +54,17 @@ describe("telegram session store", () => {
 
   it("rejects an empty session id", async () => {
     await expect(setTelegramSession(42, "")).rejects.toThrow();
+  });
+
+  it("keeps every chat when turns finish at the same time", async () => {
+    await Promise.all([1, 2, 3].map((chat) => setTelegramSession(chat, `s-${chat}`)));
+    expect(await Promise.all([1, 2, 3].map(getTelegramSession))).toEqual(["s-1", "s-2", "s-3"]);
+  });
+
+  it("claims an update once, and accepts a lower id when Telegram renumbers", async () => {
+    expect(await claimUpdate(900)).toBe(true);
+    expect(await claimUpdate(900)).toBe(false);
+    expect(await claimUpdate(12)).toBe(true);
   });
 
   it("tolerates a corrupt store file", async () => {

@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chunkMessage,
-  handleUpdate,
+  handleUpdate as routeUpdate,
   keyPadRow,
   isAllowed,
   notifyGateEvent,
@@ -20,6 +20,7 @@ import {
   askKey,
   resolveAnsweredAsks,
   startDispatchResultRelay,
+  startTelegramBridge,
   STUCK_COOLDOWN_MS,
   type TelegramDeps,
   type TgUpdate,
@@ -43,6 +44,26 @@ import {
   type RoutingConfig,
 } from "./notify-router.ts";
 import { Presence } from "./presence.ts";
+import {
+  beginTurn,
+  claimUpdate,
+  clearTelegramSession,
+  finishTurn,
+  getTelegramSession,
+  setTelegramSession,
+  unfinishedTurns,
+} from "./telegram-store.ts";
+
+/** Route one update and wait for the Oracle turn it may have queued. */
+async function handleUpdate(
+  update: TgUpdate,
+  allowed: Set<number>,
+  deps: TelegramDeps,
+  state = newBridgeState(),
+): Promise<void> {
+  await routeUpdate(update, allowed, deps, state);
+  await Promise.all([...state.lanes.values()].map((lane) => lane.tail));
+}
 
 describe("readTelegramConfig", () => {
   it("returns null without a token", () => {
@@ -297,7 +318,7 @@ describe("handleUpdate", () => {
       chat: vi.fn(async () => ({ reply: "the answer", isError: false, sessionId: "new-session" })),
     });
     await handleUpdate(msg(5, "what's up"), allowed, deps);
-    expect(deps.chat).toHaveBeenCalledWith("what's up", "prev-session", 100);
+    expect(deps.chat).toHaveBeenCalledWith("what's up", "prev-session", 100, expect.any(Function));
     expect(deps.setSession).toHaveBeenCalledWith(100, "new-session");
     expect(deps.send).toHaveBeenCalledWith(100, "the answer");
   });
@@ -557,7 +578,7 @@ describe("reply-to-notification routing", () => {
     const deps = makeDeps();
     await handleUpdate(replyMsg("hello", 12345), allowed, deps);
     expect(deps.deliver).not.toHaveBeenCalled();
-    expect(deps.chat).toHaveBeenCalledWith("hello", null, 100);
+    expect(deps.chat).toHaveBeenCalledWith("hello", null, 100, expect.any(Function));
   });
 
   const quoting = (text: string, replied: object, extra: object = {}): TgUpdate => ({
@@ -1059,7 +1080,12 @@ describe("handleUpdate — voice messages", () => {
     expect(deps.transcribe).toHaveBeenCalledWith("FILE123");
     // Transcript echoed with a mic marker, then the real reply.
     expect(deps.send).toHaveBeenNthCalledWith(1, 100, "🎙️ what's the deploy status");
-    expect(deps.chat).toHaveBeenCalledWith("what's the deploy status", null, 100);
+    expect(deps.chat).toHaveBeenCalledWith(
+      "what's the deploy status",
+      null,
+      100,
+      expect.any(Function),
+    );
     expect(deps.setSession).toHaveBeenCalledWith(100, "sid");
     expect(deps.send).toHaveBeenLastCalledWith(100, "all green");
   });
@@ -2090,5 +2116,200 @@ describe("presence-aware routing of observer pings", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("poll loop with a long Oracle turn", () => {
+  let dir: string;
+  let bridge: AbortController | null = null;
+  const prevDir = process.env.JUANCODE_ORACLE_DIR;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "telegram-loop-"));
+    process.env.JUANCODE_ORACLE_DIR = dir;
+  });
+
+  afterEach(() => {
+    bridge?.abort();
+    bridge = null;
+    vi.unstubAllGlobals();
+    if (prevDir === undefined) delete process.env.JUANCODE_ORACLE_DIR;
+    else process.env.JUANCODE_ORACLE_DIR = prevDir;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A Bot API holding `updates`: like Telegram, it drops one only once a later poll's
+   *  offset passes it, so a new bridge gets the unconfirmed ones again. */
+  function fakeTelegram(updates: TgUpdate[]) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const offset = Number(new URL(url).searchParams.get("offset"));
+        await new Promise((done) => setTimeout(done, 2));
+        const result = updates.filter((u) => u.update_id >= offset);
+        return new Response(JSON.stringify({ ok: true, result }));
+      }),
+    );
+  }
+
+  /** `chat` turns that end only when the test says so. */
+  function heldChat() {
+    const started: { text: string; sessionId: string | null; chatId: number }[] = [];
+    const settle = new Map<string, { ok: (sessionId: string) => void; fail: () => void }>();
+    const chat: TelegramDeps["chat"] = (text, sessionId, chatId) => {
+      started.push({ text, sessionId, chatId });
+      return new Promise((resolve, reject) =>
+        settle.set(text, {
+          ok: (id) => resolve({ reply: `re: ${text}`, isError: false, sessionId: id }),
+          fail: () => reject(new Error("turn blew up")),
+        }),
+      );
+    };
+    return { chat, started, settle, texts: () => started.map((t) => t.text) };
+  }
+
+  const inbox: TelegramDeps["inbox"] = {
+    claim: claimUpdate,
+    begin: beginTurn,
+    finish: finishTurn,
+    unfinished: unfinishedTurns,
+  };
+
+  const start = (deps: TelegramDeps) => {
+    const none = () => {};
+    const config = { token: "tok", allowedUserIds: new Set([5]) };
+    bridge = startTelegramBridge(config, deps, none, none, none, none, none);
+  };
+
+  const at = (id: number, text: string, chatId = 100): TgUpdate => ({
+    ...msg(5, text, chatId, id),
+    update_id: id,
+  });
+
+  it("handles replies, buttons and commands while a turn runs, in its chat and others", async () => {
+    const { chat, texts } = heldChat();
+    const deps = makeDeps({
+      chat,
+      inbox,
+      outbound: {
+        record: vi.fn(async () => {}),
+        lookup: vi.fn(async (_chat: number, id: number) =>
+          id === 33 ? { sessionId: "aaaa-1111", title: "fix tests" } : null,
+        ),
+      },
+    });
+    const reply = at(2, "ship it");
+    reply.message!.reply_to_message = { message_id: 33 };
+    fakeTelegram([
+      at(1, "long job"),
+      reply,
+      {
+        update_id: 3,
+        callback_query: {
+          id: "cb",
+          from: { id: 5 },
+          message: { message_id: 3, chat: { id: 100 } },
+          data: "k:esc:aaaa-1111",
+        },
+      },
+      at(4, "/help"),
+      at(5, "/help", 200),
+      at(6, "hi from elsewhere", 200),
+    ]);
+    start(deps);
+
+    await vi.waitFor(() => expect(texts()).toEqual(["long job", "hi from elsewhere"]));
+    expect(deps.deliver).toHaveBeenCalledWith("aaaa-1111", "ship it");
+    expect(deps.keys).toHaveBeenCalledWith("aaaa-1111", ["esc"]);
+    expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("/sessions"));
+    expect(deps.send).toHaveBeenCalledWith(200, expect.stringContaining("/sessions"));
+  });
+
+  it("runs one chat's messages one at a time and in order", async () => {
+    const { chat, texts, settle, started } = heldChat();
+    const deps = makeDeps({
+      chat,
+      inbox,
+      getSession: getTelegramSession,
+      setSession: setTelegramSession,
+    });
+    const voice = { ...voiceMsg(5, "F", { messageId: 2 }), update_id: 2 };
+    fakeTelegram([at(1, "first"), voice, at(3, "third"), at(4, "/help")]);
+    start(deps);
+
+    await vi.waitFor(() =>
+      expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("/sessions")),
+    );
+    expect(texts()).toEqual(["first"]);
+    expect(deps.react).toHaveBeenCalledWith(100, 3, "👀"); // waiting, but received
+    settle.get("first")!.ok("s-1");
+    await vi.waitFor(() => expect(texts()).toEqual(["first", "transcribed text"]));
+    settle.get("transcribed text")!.ok("s-1");
+    await vi.waitFor(() => expect(texts()).toHaveLength(3));
+    expect(started[2]).toEqual({ text: "third", sessionId: "s-1", chatId: 100 });
+  });
+
+  it("survives a turn that throws: the chat's queue and the loop both go on", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const updates = [at(1, "bad"), at(2, "next")];
+    const { chat, texts, settle } = heldChat();
+    const deps = makeDeps({ chat, inbox });
+    fakeTelegram(updates);
+    start(deps);
+
+    await vi.waitFor(() => expect(texts()).toEqual(["bad"]));
+    settle.get("bad")!.fail();
+    await vi.waitFor(() => expect(texts()).toEqual(["bad", "next"]));
+    updates.push(at(3, "/help"));
+    await vi.waitFor(() =>
+      expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("/sessions")),
+    );
+  });
+
+  it("never re-runs a redelivered turn after a restart, and tells the chat", async () => {
+    // Every poll returns everything: the confirmation of the first poll never arrived.
+    const updates = [at(1, "book it"), at(2, "and this")];
+    const before = heldChat();
+    fakeTelegram(updates);
+    start(makeDeps({ chat: before.chat, inbox }));
+    await vi.waitFor(async () => {
+      expect(before.texts()).toEqual(["book it"]);
+      expect(await unfinishedTurns()).toHaveLength(2);
+    });
+    bridge!.abort(); // the process dies with one turn running and one queued
+
+    const after = heldChat();
+    const deps = makeDeps({ chat: after.chat, inbox });
+    updates.push(at(3, "new one"));
+    start(deps);
+    await vi.waitFor(() => expect(after.texts()).toEqual(["new one"]));
+    expect(deps.send).toHaveBeenCalledTimes(2);
+    expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("book it"));
+    expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("and this"));
+    expect((await unfinishedTurns()).map((t) => t.updateId)).toEqual([3]);
+  });
+
+  it("keeps /new fresh: turns accepted before it finish in the old thread", async () => {
+    await setTelegramSession(100, "old");
+    const { chat, started, settle, texts } = heldChat();
+    const updates = [at(1, "a"), at(2, "b"), at(3, "/new")];
+    const deps = makeDeps({
+      chat,
+      inbox,
+      getSession: getTelegramSession,
+      setSession: setTelegramSession,
+      clearSession: clearTelegramSession,
+    });
+    fakeTelegram(updates);
+    start(deps);
+    await vi.waitFor(() =>
+      expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("fresh Oracle thread")),
+    );
+    updates.push(at(4, "c"));
+    settle.get("a")!.ok("old-2");
+    await vi.waitFor(() => expect(texts()).toEqual(["a", "b"]));
+    settle.get("b")!.ok("old-3");
+    await vi.waitFor(() => expect(texts()).toEqual(["a", "b", "c"]));
+    expect(started.map((t) => t.sessionId)).toEqual(["old", "old-2", null]);
   });
 });

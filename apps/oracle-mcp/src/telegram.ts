@@ -21,6 +21,12 @@
 // oracle-telegram-outbound.json (bot-message → session correlation) all live in
 // `JUANCODE_ORACLE_DIR` and survive restarts.
 //
+// Oracle turns (typed or voice) run off the poll loop, one at a time and in order per
+// chat, so a long turn never delays session replies, buttons or commands. Delivery is
+// at most once: an update's id is saved (oracle-telegram-inbox.json) BEFORE it is
+// handled, so neither a restart nor a Telegram redelivery runs it twice. A turn the
+// restart cut off, or that was still queued, is reported to its chat, never re-run.
+//
 // Transport is long-poll `getUpdates` (no webhook), so it works behind the
 // existing cloudflared `oracle` tunnel without exposing an inbound port. On
 // startup, if TELEGRAM_BOT_TOKEN is unset the bridge is a no-op; ALLOWED_USER_IDS
@@ -33,7 +39,16 @@ import { telegramChat } from "./telegram-chat.ts";
 import { fetchMessages } from "./session-reads.ts";
 import { ownerReply } from "./session-handoff.ts";
 import { extractResultBlock } from "./result-block.ts";
-import { clearTelegramSession, getTelegramSession, setTelegramSession } from "./telegram-store.ts";
+import {
+  beginTurn,
+  claimUpdate,
+  clearTelegramSession,
+  finishTurn,
+  getTelegramSession,
+  setTelegramSession,
+  unfinishedTurns,
+  type UnfinishedTurn,
+} from "./telegram-store.ts";
 import {
   listObserved,
   lookupOutbound,
@@ -370,6 +385,31 @@ export interface BridgeState {
    *  Lives on the bridge state, not per chat: the crossing is a property of the
    *  session, and every chat observing it hears about the same one. */
   usageLatch: UsageAlertLatch;
+  /** Each chat's queue of Oracle turns. */
+  lanes: Map<number, ChatLane>;
+}
+
+/** The Oracle conversation a turn belongs to. `/new` gives the chat another one, while
+ *  turns already accepted finish in the thread they were sent to. */
+interface OracleThread {
+  /** What to resume once this is no longer the chat's stored thread. */
+  resume: string | null;
+}
+
+interface ChatLane {
+  /** Settles when every accepted turn has; never rejects. */
+  tail: Promise<void>;
+  pending: number;
+  thread: OracleThread;
+}
+
+function laneFor(state: BridgeState, chatId: number): ChatLane {
+  let lane = state.lanes.get(chatId);
+  if (!lane) {
+    lane = { tail: Promise.resolve(), pending: 0, thread: { resume: null } };
+    state.lanes.set(chatId, lane);
+  }
+  return lane;
 }
 
 export function newBridgeState(
@@ -383,6 +423,7 @@ export function newBridgeState(
     lastTold: new Map(),
     lastStuck: new Map(),
     usageLatch: new UsageAlertLatch(thresholds),
+    lanes: new Map(),
   };
 }
 
@@ -390,8 +431,22 @@ export function newBridgeState(
  *  is unit-testable without a real Telegram API or `claude` process. */
 export interface TelegramDeps {
   /** One Oracle turn. `chatId` is the originating Telegram chat — threaded into
-   *  the Oracle so dispatches it makes are attributed to that chat. */
-  chat: (text: string, sessionId: string | null, chatId: number) => Promise<ChatReply>;
+   *  the Oracle so dispatches it makes are attributed to that chat. `isCurrent`
+   *  turns false when `/new` leaves the turn's thread. */
+  chat: (
+    text: string,
+    sessionId: string | null,
+    chatId: number,
+    isCurrent: () => boolean,
+  ) => Promise<ChatReply>;
+  /** Durable record of taken updates and unfinished turns. Optional: tests of one
+   *  update need no dedupe. */
+  inbox?: {
+    claim: (updateId: number) => Promise<boolean>;
+    begin: (turn: UnfinishedTurn) => Promise<void>;
+    finish: (updateId: number) => Promise<void>;
+    unfinished: () => Promise<UnfinishedTurn[]>;
+  };
   getSession: (chatId: number) => Promise<string | null>;
   setSession: (chatId: number, sessionId: string) => Promise<void>;
   clearSession: (chatId: number) => Promise<void>;
@@ -521,7 +576,14 @@ function defaultDeps(token: string): TelegramDeps {
     editMessageText(token, chatId, messageId, text);
   notifyRouter.edit = edit;
   return {
-    chat: telegramChat,
+    chat: (text, sessionId, chatId, isCurrent) =>
+      telegramChat(text, sessionId, chatId, undefined, isCurrent),
+    inbox: {
+      claim: claimUpdate,
+      begin: beginTurn,
+      finish: finishTurn,
+      unfinished: unfinishedTurns,
+    },
     getSession: getTelegramSession,
     setSession: setTelegramSession,
     clearSession: clearTelegramSession,
@@ -585,8 +647,9 @@ const HELP_TEXT = [
 
 /** Handle one update: enforce the allowlist, route commands and session replies,
  *  and send everything else through the shared Oracle backend, persisting the
- *  returned session id so the chat stays continuous. Non-allowed users are ignored
- *  (logged, no reply) so the private bot doesn't announce itself to strangers. */
+ *  returned session id so the chat stays continuous. An Oracle turn is only queued here
+ *  (`state.lanes`), not awaited. Non-allowed users are ignored (logged, no reply) so the
+ *  private bot doesn't announce itself to strangers. */
 export async function handleUpdate(
   update: TgUpdate,
   allowed: Set<number>,
@@ -615,7 +678,13 @@ export async function handleUpdate(
     const repliedId = update.message?.reply_to_message?.message_id;
     const about =
       repliedId === undefined ? null : await deps.outbound.lookup(voice.chatId, repliedId);
-    await handleVoiceMessage(voice, quotedReply(update, about), deps);
+    const quote = quotedReply(update, about);
+    await enqueueTurn(
+      { ...voice, updateId: update.update_id, text: "(voice message)" },
+      deps,
+      state,
+      (lane, thread) => handleVoiceMessage(voice, quote, deps, lane, thread),
+    );
     return;
   }
 
@@ -639,6 +708,10 @@ export async function handleUpdate(
 
   const command = text.toLowerCase();
   if (command === "/new" || command === "/start") {
+    const lane = laneFor(state, chatId);
+    const old = lane.thread;
+    lane.thread = { resume: null };
+    if (lane.pending > 0) old.resume = await deps.getSession(chatId);
     await deps.clearSession(chatId);
     await deps.send(
       chatId,
@@ -703,7 +776,58 @@ export async function handleUpdate(
     return;
   }
 
-  await runOracleTurn(chatId, messageId, withQuote(quotedReply(update, ref), text), deps);
+  const prompt = withQuote(quotedReply(update, ref), text);
+  await enqueueTurn(
+    { updateId: update.update_id, chatId, messageId, text },
+    deps,
+    state,
+    (lane, thread) => runOracleTurn(chatId, messageId, prompt, deps, lane, thread),
+  );
+}
+
+const logFailure = (what: string) => (e: unknown) =>
+  console.error(`telegram ${what} failed:`, e instanceof Error ? e.message : e);
+
+/** Queue a turn behind the chat's earlier ones and return once it is recorded. */
+async function enqueueTurn(
+  { updateId, chatId, messageId, text }: UnfinishedTurn,
+  deps: TelegramDeps,
+  state: BridgeState,
+  run: (lane: ChatLane, thread: OracleThread) => Promise<void>,
+): Promise<void> {
+  await deps.inbox
+    ?.begin({ updateId, chatId, messageId, text: text.slice(0, 200) })
+    .catch(logFailure("inbox write"));
+  const lane = laneFor(state, chatId);
+  const { thread } = lane;
+  // A turn that has to wait says it was received; one that starts now says so itself.
+  if (lane.pending > 0 && messageId !== null) void deps.react(chatId, messageId, "👀");
+  lane.pending++;
+  lane.tail = lane.tail
+    .then(() => run(lane, thread))
+    .catch(logFailure("Oracle turn"))
+    .then(async () => {
+      lane.pending--;
+      await deps.inbox?.finish(updateId).catch(logFailure("inbox write"));
+    });
+}
+
+/** Tell each chat which of its messages the previous process never finished. They are
+ *  not run again: any of them may already have acted. */
+async function reportUnfinishedTurns(deps: TelegramDeps): Promise<void> {
+  for (const turn of (await deps.inbox?.unfinished()) ?? []) {
+    try {
+      if (turn.messageId !== null) await deps.react(turn.chatId, turn.messageId, null);
+      await deps.send(
+        turn.chatId,
+        "⚠️ I restarted before finishing this message, so it may be partly done or not " +
+          `started. I did not run it again; check, then resend it if you still need it:\n\n${turn.text}`,
+      );
+      await deps.inbox?.finish(turn.updateId);
+    } catch (e) {
+      logFailure("unfinished-turn report")(e);
+    }
+  }
 }
 
 /** List the active chains (numbered), every chain with `all`, or show one chain by its
@@ -827,7 +951,10 @@ async function runOracleTurn(
   messageId: number | null,
   text: string,
   deps: TelegramDeps,
+  lane: ChatLane,
+  thread: OracleThread,
 ): Promise<void> {
+  const isCurrent = () => lane.thread === thread;
   // Immediate "Oracle is working" feedback before the (often slow) backend call: a 👀
   // reaction on the user's message plus a "typing…" chat action, refreshed every few
   // seconds since Telegram clears typing after ~5s. Both are best-effort and never throw.
@@ -835,17 +962,20 @@ async function runOracleTurn(
   await deps.typing(chatId);
   const typingTimer = setInterval(() => void deps.typing(chatId), 4000);
 
-  const sessionId = await deps.getSession(chatId);
   let reply: ChatReply;
   try {
-    reply = await deps.chat(text, sessionId, chatId);
+    const sessionId = isCurrent() ? await deps.getSession(chatId) : thread.resume;
+    reply = await deps.chat(text, sessionId, chatId, isCurrent);
   } finally {
     clearInterval(typingTimer);
     // Clear the working indicator now that the turn is done (typing stops on its own
     // once we send the reply, but the reaction must be removed explicitly).
     if (messageId !== null) await deps.react(chatId, messageId, null);
   }
-  if (reply.sessionId) await deps.setSession(chatId, reply.sessionId);
+  if (reply.sessionId) {
+    if (isCurrent()) await deps.setSession(chatId, reply.sessionId);
+    else thread.resume = reply.sessionId;
+  }
 
   const body = reply.reply.trim() || "(no reply)";
   const out = reply.isError ? `⚠️ ${body}` : body;
@@ -862,6 +992,8 @@ async function handleVoiceMessage(
   voice: NonNullable<ReturnType<typeof parseVoiceMessage>>,
   quote: string | null,
   deps: TelegramDeps,
+  lane: ChatLane,
+  thread: OracleThread,
 ): Promise<void> {
   const { chatId, messageId, durationSec } = voice;
 
@@ -900,7 +1032,7 @@ async function handleVoiceMessage(
 
   // Show what was heard, then feed it to the Oracle exactly as if it had been typed.
   await deps.send(chatId, `🎙️ ${transcript}`);
-  await runOracleTurn(chatId, messageId, withQuote(quote, transcript), deps);
+  await runOracleTurn(chatId, messageId, withQuote(quote, transcript), deps, lane, thread);
 }
 
 // ── Session commands ─────────────────────────────────────────────────────────
@@ -1868,8 +2000,10 @@ async function getUpdates(token: string, offset: number): Promise<TgUpdate[]> {
   return data.result as TgUpdate[];
 }
 
-/** Background long-poll loop: drain updates, advance the offset past each handled
- *  one, and isolate per-update failures so one bad message can't stall the loop.
+/** Background long-poll loop: drain updates and isolate per-update failures so one bad
+ *  message can't stall the loop. The offset advances, and the id is saved, before an
+ *  update is handled: Telegram only learns the offset on the next poll, so without the
+ *  saved id a crash in between would redeliver a turn that may have acted.
  *  Backs off briefly on a poll error (e.g. transient network/Telegram outage). */
 async function pollLoop(
   config: TelegramConfig,
@@ -1878,6 +2012,7 @@ async function pollLoop(
   signal: AbortSignal,
 ): Promise<void> {
   let offset = 0;
+  await reportUnfinishedTurns(deps).catch(logFailure("unfinished-turn report"));
   while (!signal.aborted) {
     let updates: TgUpdate[];
     try {
@@ -1888,9 +2023,13 @@ async function pollLoop(
       await new Promise((r) => setTimeout(r, 3000));
       continue;
     }
+    if (signal.aborted) return; // not claimed, so the next bridge gets them
     for (const update of updates) {
       offset = update.update_id + 1;
       try {
+        // An unwritable inbox must not make the bot deaf, so only a known repeat is skipped.
+        const claimed = await deps.inbox?.claim(update.update_id).catch(logFailure("inbox write"));
+        if (claimed === false) continue;
         await handleUpdate(update, config.allowedUserIds, deps, state);
       } catch (e) {
         console.error("telegram handleUpdate failed:", e instanceof Error ? e.message : e);

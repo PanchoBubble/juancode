@@ -8,7 +8,7 @@
 // flat JSON array under `JUANCODE_ORACLE_DIR` (same control dir as the chat/push
 // stores), tolerant of a missing/corrupt file, and unit-tested in telegram-store.test.ts.
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FallbackProvider } from "./chat-fallback.ts";
 import { oracleDir } from "./oracle.ts";
@@ -54,9 +54,21 @@ async function readStore(): Promise<TelegramSession[]> {
   }
 }
 
-async function writeStore(sessions: TelegramSession[]): Promise<void> {
+/** Write through a rename, so a concurrent reader (or a crash) never sees half a file. */
+async function writeAtomic(file: string, value: unknown): Promise<void> {
   await ensureDir();
-  await writeFile(sessionsFile(), JSON.stringify(sessions, null, 2), "utf8");
+  await writeFile(`${file}.tmp`, JSON.stringify(value, null, 2), "utf8");
+  await rename(`${file}.tmp`, file);
+}
+
+const writeStore = (sessions: TelegramSession[]) => writeAtomic(sessionsFile(), sessions);
+
+let lock: Promise<unknown> = Promise.resolve();
+/** One read-modify-write at a time: turns in different chats finish concurrently. */
+function locked<T>(fn: () => Promise<T>): Promise<T> {
+  const run = lock.then(fn);
+  lock = run.catch(() => {});
+  return run;
 }
 
 /** Every Telegram chat id that has an Oracle binding. This is the fan-out target
@@ -93,20 +105,22 @@ export async function setFallbackSession(
   now = Date.now(),
 ): Promise<void> {
   if (!sessionId) throw new Error("sessionId is required");
-  const sessions = await readStore();
-  const existing = sessions.find((s) => s.chatId === chatId);
-  if (existing) {
-    existing.fallbackSessions = { ...existing.fallbackSessions, [provider]: sessionId };
-    existing.updatedAt = now;
-  } else {
-    sessions.push({
-      chatId,
-      sessionId: "",
-      fallbackSessions: { [provider]: sessionId },
-      updatedAt: now,
-    });
-  }
-  await writeStore(sessions);
+  await locked(async () => {
+    const sessions = await readStore();
+    const existing = sessions.find((s) => s.chatId === chatId);
+    if (existing) {
+      existing.fallbackSessions = { ...existing.fallbackSessions, [provider]: sessionId };
+      existing.updatedAt = now;
+    } else {
+      sessions.push({
+        chatId,
+        sessionId: "",
+        fallbackSessions: { [provider]: sessionId },
+        updatedAt: now,
+      });
+    }
+    await writeStore(sessions);
+  });
 }
 
 /** Bind (or rebind) a Telegram chat to a `claude` session id, bumping `updatedAt`. */
@@ -116,21 +130,89 @@ export async function setTelegramSession(
   now = Date.now(),
 ): Promise<void> {
   if (!sessionId) throw new Error("sessionId is required");
-  const sessions = await readStore();
-  const existing = sessions.find((s) => s.chatId === chatId);
-  if (existing) {
-    existing.sessionId = sessionId;
-    existing.updatedAt = now;
-  } else {
-    sessions.push({ chatId, sessionId, updatedAt: now });
-  }
-  await writeStore(sessions);
+  await locked(async () => {
+    const sessions = await readStore();
+    const existing = sessions.find((s) => s.chatId === chatId);
+    if (existing) {
+      existing.sessionId = sessionId;
+      existing.updatedAt = now;
+    } else {
+      sessions.push({ chatId, sessionId, updatedAt: now });
+    }
+    await writeStore(sessions);
+  });
 }
 
 /** Forget a Telegram chat's binding (the `/new` command), so the next message starts
  *  a fresh Oracle conversation on every provider. No-op if the chat had no binding. */
 export async function clearTelegramSession(chatId: number): Promise<void> {
-  const sessions = await readStore();
-  const next = sessions.filter((s) => s.chatId !== chatId);
-  if (next.length !== sessions.length) await writeStore(next);
+  await locked(async () => {
+    const sessions = await readStore();
+    const next = sessions.filter((s) => s.chatId !== chatId);
+    if (next.length !== sessions.length) await writeStore(next);
+  });
 }
+
+// ── Update inbox ─────────────────────────────────────────────────────────────
+
+/** An Oracle turn that was accepted but has not finished. */
+export interface UnfinishedTurn {
+  updateId: number;
+  chatId: number;
+  messageId: number | null;
+  text: string;
+}
+
+interface Inbox {
+  /** Recent update ids, not a high-water mark: Telegram may restart its numbering lower. */
+  seen: number[];
+  unfinished: UnfinishedTurn[];
+}
+
+/** Telegram redelivers at most the last unconfirmed batch, which is 100 updates. */
+const SEEN_CAP = 200;
+
+const inboxFile = () => join(oracleDir(), "oracle-telegram-inbox.json");
+
+async function readInbox(): Promise<Inbox> {
+  try {
+    const v = JSON.parse(await readFile(inboxFile(), "utf8")) as Partial<Inbox> | null;
+    return {
+      seen: Array.isArray(v?.seen) ? v.seen : [],
+      unfinished: Array.isArray(v?.unfinished) ? v.unfinished : [],
+    };
+  } catch {
+    return { seen: [], unfinished: [] };
+  }
+}
+
+/** Record an update as taken, before anything acts on it. False = already taken. */
+export function claimUpdate(updateId: number): Promise<boolean> {
+  return locked(async () => {
+    const inbox = await readInbox();
+    if (inbox.seen.includes(updateId)) return false;
+    inbox.seen = [...inbox.seen, updateId].slice(-SEEN_CAP);
+    await writeAtomic(inboxFile(), inbox);
+    return true;
+  });
+}
+
+export function beginTurn(turn: UnfinishedTurn): Promise<void> {
+  return locked(async () => {
+    const inbox = await readInbox();
+    inbox.unfinished.push(turn);
+    await writeAtomic(inboxFile(), inbox);
+  });
+}
+
+export function finishTurn(updateId: number): Promise<void> {
+  return locked(async () => {
+    const inbox = await readInbox();
+    inbox.unfinished = inbox.unfinished.filter((t) => t.updateId !== updateId);
+    await writeAtomic(inboxFile(), inbox);
+  });
+}
+
+/** Turns a previous process accepted and never finished. */
+export const unfinishedTurns = async (): Promise<UnfinishedTurn[]> =>
+  (await readInbox()).unfinished;

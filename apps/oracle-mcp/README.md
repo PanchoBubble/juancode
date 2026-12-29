@@ -306,6 +306,12 @@ Transport is long-poll `getUpdates` (no webhook), so it works behind the existin
 `/start`) resets it. Replies are chunked to Telegram's 4096-char limit. Only users in
 `ALLOWED_USER_IDS` are answered; everyone else is silently ignored.
 
+Oracle turns run off the poll loop, one at a time and in order per chat, so session
+replies, buttons and commands are handled while a turn runs. Each update is handled **at
+most once**: its id is saved in `oracle-telegram-inbox.json` before anything acts on it, so
+a restart or a Telegram redelivery never repeats it. A turn that was running or queued when
+the sidecar stopped is reported to its chat on the next start, to resend if still wanted.
+
 #### Provider fallback (juancode-c8m)
 
 Telegram turns try **Claude → GPT → Kimi**. A turn that Claude cannot answer (CLI

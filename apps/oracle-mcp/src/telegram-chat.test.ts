@@ -152,6 +152,12 @@ describe("telegramChat per-provider continuity", () => {
     expect(saved.get("7:codex")).toBe("thread-new");
   });
 
+  it("does not bind the fresh thread when /new came while the fallback ran", async () => {
+    const { deps, saved } = makeDeps({ codex: async () => ok("late", "thread-old") });
+    await telegramChat("q", null, 7, deps, () => false);
+    expect(saved.has("7:codex")).toBe(false);
+  });
+
   it("does not burn a second attempt on a usage limit", async () => {
     const seen: (string | null)[] = [];
     const { deps, saved } = makeDeps({
