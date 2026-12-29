@@ -267,16 +267,7 @@ struct AgentMapQuestionCard: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.red.opacity(0.35)))
             }
 
-            HStack(spacing: 8) {
-                Button("Open terminal", action: openTerminal)
-                    .controlSize(.regular)
-                    .clickCursor()
-                Button("Ignore") { model.ignoreQuestion(question) }
-                    .controlSize(.regular)
-                    .disabled(draft.sending)
-                    .help("Ignore this question without replying")
-                    .clickCursor()
-                Spacer(minLength: 4)
+            Actions(open: openTerminal, ignore: { model.ignoreQuestion(question) }, sending: draft.sending) {
                 Button { send(question) } label: {
                     HStack(spacing: 5) {
                         Text(draft.sending ? "Sending…" : "Send")
@@ -300,6 +291,32 @@ struct AgentMapQuestionCard: View {
         .contentShape(RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(session.title) asks a question")
+    }
+
+    struct Actions<Primary: View>: View {
+        let open: (() -> Void)?
+        let ignore: () -> Void
+        var sending = false
+        @ViewBuilder let primary: () -> Primary
+
+        var body: some View {
+            HStack(spacing: 12) {
+                primary()
+                Button("Ignore", action: ignore)
+                    .disabled(sending)
+                    .help("Ignore this question without replying")
+                Spacer(minLength: 0)
+                if let open {
+                    Button(action: open) {
+                        HStack(spacing: 5) {
+                            Text("Open")
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                    }.help("Open session")
+                }
+            }
+            .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.secondary)
+        }
     }
 
     private var terminalCardBody: some View {

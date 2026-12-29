@@ -7250,7 +7250,7 @@ final class AppModel {
     var agentMapActivePanel: MapPanelTab? {
         didSet { if agentMapActivePanel != oldValue { clearUnreadOnMap() } }
     }
-    /// Toolbar projection of the map's inbox, nil when the compact Outputs bar owns it.
+    /// Toolbar projection of the map's inbox, nil while the map is unmounted.
     var agentMapInboxOpen: Bool?
 
     func agentMap(_ command: AgentMapCommand) {

@@ -7,6 +7,7 @@ struct WorkspaceNotesSection: View {
     @Environment(AppModel.self) private var model
     /// Nil shows every project.
     let project: String?
+    @State private var expanded = false
     @State private var chainSlug: String?
     @State private var notes: [ChainNote] = []
 
@@ -19,35 +20,33 @@ struct WorkspaceNotesSection: View {
         VStack(alignment: .leading, spacing: 4) {
             Divider().padding(.bottom, 6)
             HStack(spacing: 8) {
-                Text("Notes").font(.system(size: 13, weight: .semibold))
-                if !notes.isEmpty {
-                    WorkspaceBadge(text: "\(notes.count)", accessibilityLabel: "\(notes.count) notes")
-                }
-                Spacer(minLength: 0)
-                if let chainSlug, !notes.isEmpty {
-                    Button { model.notesModal = NotesModalTarget(chainSlug: chainSlug) } label: {
-                        HStack(spacing: 8) {
-                            Text("View all").fontWeight(.semibold)
-                            Image(systemName: "chevron.right")
-                        }
-                        .foregroundStyle(WorkspaceTheme.accent).contentShape(Rectangle())
+                Button { expanded.toggle() } label: {
+                    HStack {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption)
+                        Text("Notes").font(.system(size: 15, weight: .semibold))
                     }
-                    .buttonStyle(.plain).clickCursor()
-                    .help("All notes in \(model.chains[chainSlug]?.name ?? "this chain")")
                 }
+                .buttonStyle(.plain).clickCursor()
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                Spacer(minLength: 0)
+                Button {
+                    if let chainSlug { model.notesModal = NotesModalTarget(chainSlug: chainSlug, adding: true) }
+                } label: { Label("Add a note", systemImage: "plus") }
+                    .buttonStyle(WorkspaceButtonStyle()).disabled(chainSlug == nil)
+                    .help(chainSlug == nil ? "Select a chain to add a note" : "Add a note")
             }
-            .padding(.bottom, 6)
-            if notes.isEmpty {
-                Text("No notes yet. Notes your agents post, and requests you add, show here.")
-                    .foregroundStyle(WorkspaceTheme.secondary).fixedSize(horizontal: false, vertical: true)
-                if let chainSlug {
-                    Button {
-                        model.notesModal = NotesModalTarget(chainSlug: chainSlug, adding: true)
-                    } label: { Label("Add a note", systemImage: "plus") }
-                        .buttonStyle(WorkspaceButtonStyle(role: .secondary)).padding(.top, 6)
+            if expanded {
+                if let chainSlug, !notes.isEmpty {
+                    Button("View all (\(notes.count))") { model.notesModal = NotesModalTarget(chainSlug: chainSlug) }
+                        .buttonStyle(.plain).clickCursor()
+                        .help("All notes in \(model.chains[chainSlug]?.name ?? "this chain")")
                 }
+                if notes.isEmpty {
+                    Text("No notes yet. Notes your agents post, and requests you add, show here.")
+                        .foregroundStyle(WorkspaceTheme.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(notes.reversed().filter { !$0.isSummary }.prefix(3)) { card($0) }
             }
-            ForEach(notes.reversed().filter { !$0.isSummary }.prefix(3)) { card($0) }
         }
         .padding(.top, 8)
         .task(id: [selectedChain, project]) {

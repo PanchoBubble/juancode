@@ -208,11 +208,10 @@ struct AgentMapView: View {
     /// Follow the repo of the session selected in the sidebar.
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
-    @AppStorage("workspace.outputs.allProjects") private var allOutputProjects = true
     @State private var compactInboxOpen = false
     /// The output inbox beside the list in a wide window; a narrow one overlays it.
-    @AppStorage("agentMap.outputs.open") private var wideInboxOpen = false
-    @FocusState private var inboxToggleFocused: Bool
+    @AppStorage("agentMap.outputs.open") private var wideInboxOpen = true
+    @FocusState private var inboxFocused: Bool
     // The PRs panel (juancode-l4im.9).
     @AppStorage("agentMap.prsPanel.width") private var prsWidth = AgentMapPanelWidth.peekWidth
     @AppStorage("agentMap.designsPanel.width") private var designsWidth = 320.0
@@ -272,7 +271,7 @@ struct AgentMapView: View {
         let f = Frame(map: map, shown: shown, nav: nav, shownById: shownById, groups: groups, lens: focusLens)
         GeometryReader { outer in
             // Desktop keeps the output inbox beside tools and the selected terminal.
-            // Below the room for a terminal, PR panel and inbox (480 + 320 + 276),
+            // Below the room for a terminal, PR panel and inbox (480 + 320 + at least 276),
             // tools and outputs overlay the same mounted terminal instead of resizing it.
             let design = model.designs.shown
             let tab = panel ?? (design != nil ? .designs : nil)
@@ -281,7 +280,8 @@ struct AgentMapView: View {
             let pebble = selectedSession
             let split = pebble.flatMap(splitPair)
             let inboxOpen = compact ? compactInboxOpen : wideInboxOpen
-            let railWidth = compact || wideInboxOpen ? min(276.0, total) : 0
+            let inboxWidth = min(360, total, compact ? total : total - 800)
+            let railWidth = compact || wideInboxOpen ? inboxWidth : 0
             let freeWidth = split == nil ? panelFreeWidth : splitFreeWidth
             let toolRoom = compact ? total : max(0, total - railWidth)
             let toolWidth: Double = switch tab {
@@ -326,30 +326,12 @@ struct AgentMapView: View {
             let panelAnimation = AgentMapPanelMotion.animation(reduceMotion: reduceMotion)
             let panelResizing = !reduceMotion && panelMotion.sessionOpen
                 && (panelResizeSettling || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion))
-            let panelHeight = max(0, outer.size.height - (compact ? 32 : 0))
+            let panelHeight = outer.size.height
             // With no session open, a project's shells sit under the list.
             let soloShell = pebble == nil && design == nil && model.bottomTerminalShown && visibleMapWidth > 1
                 ? model.mapShellCwd : nil
             let soloShellHeight = soloShell == nil ? 0 : AgentMapShellArea.height(shellHeight, available: panelHeight)
             VStack(spacing: 0) {
-                if compact {
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
-                        Button {
-                            compactInboxOpen.toggle()
-                        } label: {
-                            Label("Outputs \(model.savedResults.filter { $0.isUnreadResult }.count) · Needs you \(WorkspaceNeedsYou(model, project: allOutputProjects ? nil : project).count)",
-                                  systemImage: "sidebar.right")
-                        }
-                        .buttonStyle(WorkspaceButtonStyle(role: compactInboxOpen ? .selected : .quiet))
-                        .keyboardShortcut("i", modifiers: [.command, .option])
-                        .focused($inboxToggleFocused)
-                        .help("Toggle output inbox and pending decisions (⌥⌘I)")
-                        .accessibilityIdentifier("workspace.outputInbox.toggle")
-                    }
-                    .padding(.horizontal, 8).frame(height: 32)
-                    .background(WorkspaceTheme.panel)
-                }
                 ZStack(alignment: .topTrailing) {
                     if total > 0 {
                         ZStack(alignment: .topLeading) {
@@ -469,10 +451,11 @@ struct AgentMapView: View {
                     if total > 0 {
                         WorkspaceOutputRail(openSession: { id in
                             compactInboxOpen = false
-                            openTerminal(id)
+                            model.openOnAgentMap(id)
                         })
-                            .frame(width: min(276.0, total), height: panelHeight)
-                            .offset(x: inboxOpen ? 0 : 276)
+                            .frame(width: inboxWidth, height: panelHeight)
+                            .focusable(compact && inboxOpen).focused($inboxFocused).focusEffectDisabled()
+                            .offset(x: inboxOpen ? 0 : inboxWidth)
                             .allowsHitTesting(inboxOpen)
                             .accessibilityHidden(!inboxOpen)
                             .clipped()
@@ -502,11 +485,11 @@ struct AgentMapView: View {
                 .frame(width: outer.size.width, height: panelHeight, alignment: .topTrailing)
                 .background(AgentMapStyle.canvas)
                 .clipped()
-                .onChange(of: compact ? nil : wideInboxOpen, initial: true) { _, open in
+                .onChange(of: inboxOpen, initial: true) { _, open in
                     model.agentMapInboxOpen = open
                 }
                 .onChange(of: compactInboxOpen) { _, open in
-                    inboxToggleFocused = open
+                    inboxFocused = open
                     if !open && tab == nil, !model.shellFocusPending { model.focusTerminal() }
                 }
                 .onChange(of: panel) { _, tab in
@@ -611,9 +594,8 @@ struct AgentMapView: View {
         .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } }
         .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
         .background {
-            // The narrow layout's own bar carries the shortcut there.
-            Button("Toggle output inbox") { wideInboxOpen.toggle() }
-                .keyboardShortcut("i", modifiers: [.command, .option]).disabled(latest.containerWidth < 1080)
+            Button("Toggle output inbox") { toggleInbox() }
+                .keyboardShortcut("i", modifiers: [.command, .option])
                 .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
         // Model reads that only panels and drafts need, in a part of their own: a new question,
@@ -1178,7 +1160,7 @@ struct AgentMapView: View {
             let asks = MapAttention.requests(f.map).map(\.id).filter { f.shownById[$0] != nil }
             guard !asks.isEmpty else { return }
             travel(selected.flatMap(asks.firstIndex(of:)).map { asks[($0 + 1) % asks.count] } ?? asks[0], f)
-        case .inbox: wideInboxOpen.toggle()
+        case .inbox: toggleInbox()
         case .prs: toggle(.prs)
         case .assistant:
             if panel == .assistant { closePanel() } else { showAssistant() }
@@ -1210,6 +1192,11 @@ struct AgentMapView: View {
     private func showAssistant() {
         if panel != .assistant { LocalAnalytics.track("map.panel.assistant") }
         panel = .assistant
+    }
+
+    private func toggleInbox() {
+        if latest.containerWidth < 1080 { compactInboxOpen.toggle() }
+        else { wideInboxOpen.toggle() }
     }
 
     /// The work composer aimed at what the map shows: Flow A for the focused chain on ⌘⇧N,

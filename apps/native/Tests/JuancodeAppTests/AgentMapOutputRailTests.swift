@@ -55,10 +55,11 @@ import JuancodeCore
             modifierFlags: [.command, .option], timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: "i", charactersIgnoringModifiers: "i", isARepeat: false, keyCode: 34))
         #expect(window.performKeyEquivalent(with: shortcut))
-        await Nap.ms(100)
+        await Nap.ms(AgentMapPanelMotion.settleDelayMs)
         #expect(app.agentMapTerminalHost == meta.id)
         #expect(self.terminal(in: host) === terminal)
         #expect(window.firstResponder !== terminal.terminal)
+        #expect(app.agentMapInboxOpen == true)
         try capture(host, "compact-keyboard-inbox")
         #expect(window.performKeyEquivalent(with: shortcut))
         await Nap.ms(100)
@@ -120,7 +121,7 @@ import JuancodeCore
         await Nap.ms(400)
         #expect(app.agentMapTerminalHost == meta.id)
         #expect(self.terminal(in: host) === terminal)
-        #expect(app.agentMapInboxOpen == nil)
+        #expect(app.agentMapInboxOpen == false)
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }
 

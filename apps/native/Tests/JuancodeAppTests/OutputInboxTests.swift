@@ -135,15 +135,17 @@ import JuancodeWire
         #expect(prompt.runs.compactMap { $0.link?.absoluteString } == links)
     }
 
-    @Test func commandReturnReservesAnswerAndOnlyRecordedRepliesDisappear() async throws {
+    @Test(arguments: [false, true])
+    func commandReturnReservesAnswerAndOnlyRecordedRepliesDisappear(typed: Bool) async throws {
         _ = NSApplication.shared
         let meta = SessionMeta(id: "reply-test", provider: .codex, cwd: "/tmp", title: "Recovery",
             status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
             skipPermissions: false, worktreePath: nil, usage: nil)
         let chain = Chain(slug: "reply", members: [.init(kind: .session, ref: meta.id, role: "orchestrator")])
         let question = ChainHandoff(id: "reply-key", chainSlug: chain.slug, source: .session(meta.id),
-            target: .human, summary: "❓ Recover?\n1. Keep lines (recommended)\n2. Discard lines")
-        let app = AppModel(core: FakeOracleCore([meta], liveIds: [meta.id], chains: [chain], handoffs: [question]))
+            target: .human, summary: typed ? "Recover?" : "❓ Recover?\n1. Keep lines (recommended)\n2. Discard lines")
+        let core = FakeOracleCore([meta], liveIds: [meta.id], chains: [chain], handoffs: [question])
+        let app = AppModel(core: core)
         app.sessions = [meta]
         let replies = WorkspaceReplyStore(defaults: try defaults())
         let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 680, height: 640),
@@ -153,6 +155,15 @@ import JuancodeWire
             openSession: { _ in }, replyStore: replies).environment(app))
         window.orderBack(nil)
         defer { window.close() }
+        if typed {
+            for _ in 0..<100 where !(window.firstResponder is NSTextView) { await Nap.ms(20) }
+            let editor = try #require(window.firstResponder as? NSTextView)
+            editor.insertText("Recover only complete lines", replacementRange: editor.selectedRange())
+            let result = try item("new-output")
+            core.attentionListener.withLock { $0 }?([result])
+            for _ in 0..<100 where app.savedResults.isEmpty { await Nap.ms(20) }
+            #expect(app.savedResults.first?.id == result.id)
+        }
         let shortcut = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
             modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
@@ -162,7 +173,7 @@ import JuancodeWire
         }
         // FakeOracleCore rejects closeHandoff, leaving the answer available for inspection.
         for _ in 0..<100 where replies.receipts[question.id]?.state != "uncertain" { await Nap.ms(20) }
-        #expect(replies.receipts[question.id]?.answer == "Keep lines")
+        #expect(replies.receipts[question.id]?.answer == (typed ? "Recover only complete lines" : "Keep lines"))
         #expect(replies.receipts[question.id]?.state == "uncertain")
         #expect(WorkspaceNeedsYou(app, project: nil, replies: replies).count == 1)
         replies.finish(question.id, recorded: true)
@@ -172,14 +183,28 @@ import JuancodeWire
     @Test func captureIsolatedRail() async throws {
         guard let path = ProcessInfo.processInfo.environment["JUANCODE_OUTPUT_SNAPSHOTS"] else { return }
         _ = NSApplication.shared
-        let core = FakeOracleCore([])
+        let sessions = ["Sean’s brief", "Saatchi feedback email"].map { title in
+            SessionMeta(id: title, provider: .codex, cwd: "/tmp", title: title, status: .running,
+                exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
+                skipPermissions: false, worktreePath: nil, usage: nil)
+        }
+        let chain = Chain(slug: "capture", members: sessions.map { .init(kind: .session, ref: $0.id, role: "worker") })
+        let asks = ["Should I include the revised timeline in Sean’s brief?", "Send the feedback email now or keep it as a draft?"]
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        let handoffs = zip(sessions, asks).map { session, ask in
+            ChainHandoff(id: session.id, chainSlug: chain.slug, source: .session(session.id), target: .human,
+                         summary: ask, createdAt: now - 180_000)
+        }
+        let core = FakeOracleCore(sessions, liveIds: Set(sessions.map(\.id)), chains: [chain], handoffs: handoffs)
         let app = AppModel(core: core)
-        let outputs = try (1...8).map { try item("capture\($0)", version: $0) }
+        app.sessions = sessions
+        app.agentMapProject = nil
+        let outputs = try (1...8).map { try item("capture\($0)", version: now - $0 * 3_600_000) }
         core.attentionListener.withLock { $0 }?(outputs)
         await Nap.ms(50)
         let host = NSHostingView(rootView: WorkspaceOutputRail(openSession: { _ in }, readStore: OutputInboxStore(defaults: try defaults()),
             replyStore: WorkspaceReplyStore(defaults: try defaults())).environment(app).defaultAppStorage(try defaults()))
-        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 276, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 360, height: 1246), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderBack(nil)
