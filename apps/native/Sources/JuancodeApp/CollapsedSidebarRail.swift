@@ -57,8 +57,12 @@ struct CollapsedSidebarRail: View {
             .help("Expand Sidebar")
             .accessibilityLabel("Expand Sidebar")
             hairline
-            total(layout.open, "OPEN", WorkspaceTheme.accent, help: "Open sessions across every project")
-            total(layout.working, "WORKING", SidebarStyle.working, help: "Sessions working right now")
+            HStack(spacing: 8) {
+                total(layout.open, WorkspaceTheme.accent, help: "Open sessions across every project")
+                total(layout.working, SidebarStyle.working, help: "Sessions working right now")
+            }
+            .lineLimit(1).minimumScaleFactor(0.7)
+            .frame(width: 52, height: 22)
             hairline
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 4) {
@@ -86,16 +90,11 @@ struct CollapsedSidebarRail: View {
         Rectangle().fill(SidebarStyle.columnDivider).frame(width: 28, height: 1).padding(.vertical, 2)
     }
 
-    private func total(_ count: Int, _ label: String, _ color: Color, help: String) -> some View {
-        VStack(spacing: 1) {
-            Text("\(count)").font(.system(size: 13, weight: .bold).monospacedDigit())
-            Text(label).font(.system(size: 8, weight: .semibold))
-        }
-        .foregroundStyle(color)
-        .frame(width: 44).padding(.vertical, 5)
-        .background(color.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .help("\(count) · \(help)")
-        .accessibilityElement(children: .combine)
+    private func total(_ count: Int, _ color: Color, help: String) -> some View {
+        Text("\(count)").font(.system(size: 13, weight: .bold).monospacedDigit())
+            .foregroundStyle(color)
+            .help("\(count) · \(help)")
+            .accessibilityLabel("\(count) · \(help)")
     }
 
     /// The project the window is on: the map's focused project, else the selected session's.

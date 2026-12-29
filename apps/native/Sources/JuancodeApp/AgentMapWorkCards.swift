@@ -136,6 +136,11 @@ struct SecondaryClick: NSViewRepresentable {
         private var monitor: Any?
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+        /// Bounds too: an unclipped view's visibleRect can reach over its neighbours.
+        func claims(_ windowPoint: NSPoint) -> Bool {
+            visibleRect.intersection(bounds).contains(convert(windowPoint, from: nil))
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
@@ -147,7 +152,7 @@ struct SecondaryClick: NSViewRepresentable {
                 let handled = MainActor.assumeIsolated {
                     guard let self, let action = self.action, !right || !self.controlOnly,
                           self.window?.windowNumber == number,
-                          !self.isHiddenOrHasHiddenAncestor, self.visibleRect.contains(self.convert(point, from: nil)) else { return false }
+                          !self.isHiddenOrHasHiddenAncestor, self.claims(point) else { return false }
                     action()
                     return true
                 }
