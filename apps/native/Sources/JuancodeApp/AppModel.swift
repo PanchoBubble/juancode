@@ -4658,6 +4658,8 @@ final class AppModel {
             if !panesReviving.contains(id) { activatingSessions.remove(id) }
             return
         }
+        // Both views can be mounted with a Resume button; one click's worth of work at a time.
+        guard !panesReviving.contains(id) else { return }
         // Reopening a killed pane resumes it, so its stopped card has served its
         // purpose — drop the flag now so the revived pty renders, not the card.
         stoppedPanes.remove(id)
@@ -4669,27 +4671,34 @@ final class AppModel {
             activatingSessions.remove(id)
             panesReviving.remove(id)
         }
+        if await reviveAnnouncing(id) { return }
+        // Couldn't resume the prior conversation (most often: the session never
+        // completed a turn, so Claude wrote no transcript). Rather than leave a dead
+        // replay-only pane, boot a fresh live session in place — re-pinning the same
+        // id means the first completed turn writes a transcript and future revives
+        // resume cleanly. Clear any resume error first.
+        errorMessage = nil
+        await startFreshInPlace(id)
+    }
+
+    /// `reactivate` for a pane being opened, with the "restored from disk" banner on a
+    /// restored session's first revival this run.
+    private func reviveAnnouncing(_ id: String) async -> Bool {
         let announce = launchRestoredIds.contains(id) && !revivedRestoresThisRun.contains(id)
         if announce {
             revivedRestoresThisRun.insert(id)
             applyRestoredBannerEvent(id, .restoreBegan)
         }
         let resumed = await reactivate(id, settleMs: ResumeGrace.settleMs)
-        if resumed {
-            if announce {
+        if announce {
+            if resumed {
                 watchFirstLiveOutput(id)
                 scheduleRestoreGrace(id)
+            } else {
+                applyRestoredBannerEvent(id, .dismissed)
             }
-            return
         }
-        // Couldn't resume the prior conversation (most often: the session never
-        // completed a turn, so Claude wrote no transcript). Rather than leave a dead
-        // replay-only pane, boot a fresh live session in place — re-pinning the same
-        // id means the first completed turn writes a transcript and future revives
-        // resume cleanly. Clear the banner + any resume error first.
-        if announce { applyRestoredBannerEvent(id, .dismissed) }
-        errorMessage = nil
-        await startFreshInPlace(id)
+        return resumed
     }
 
     /// Boot a fresh CLI conversation for an exited session that couldn't be resumed,
@@ -4829,10 +4838,10 @@ final class AppModel {
     /// chip. Goes through `Session.submit`, the same insert-then-Enter path the prompt
     /// palette uses, so a busy composer or a slow TUI is handled for us.
     func continueRestoredSession(_ id: String) {
-        handledContinueOffers.insert(id)
-        guard let session = liveSession(id) else { return }
+        // Two mounted views can both deliver the click; send the prompt once.
+        guard handledContinueOffers.insert(id).inserted, let session = liveSession(id) else { return }
         session.submit(SessionContinueOffer.prompt)
-        terminalFocusToken += 1
+        if showingAgentMap { focusTerminal() } else { terminalFocusToken += 1 }
     }
 
     /// Dismiss the Continue offer without sending anything.
@@ -7099,7 +7108,7 @@ final class AppModel {
         Task {
             defer { activatingSessions.remove(id) }
             if stored != nil {
-                if await reactivate(id, settleMs: ResumeGrace.settleMs) { return }
+                if await reviveAnnouncing(id) { return }
                 if savedOutput, !isOracleSession(id), openClosedResult(sessionId: id) {
                     errorMessage = nil
                     return

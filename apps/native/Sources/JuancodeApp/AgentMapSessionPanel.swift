@@ -499,7 +499,24 @@ struct AgentMapTerminal: View {
     }
 
     var body: some View {
+        // The terminal view's own state views (juancode-givn.8), as overlays so the grid never resizes.
+        let meta = model.sessions.first { $0.id == sessionId }
+        content(meta)
+            .overlay(alignment: .topLeading) { SessionRestoredBadges(id: sessionId) }
+            .overlay { if let meta { SessionBootingOverlay(meta: meta) } }
+            .overlay(alignment: .topTrailing) {
+                if let stat = model.changeBadge(sessionId) {
+                    ChangeReviewBanner(counts: stat.counts) { model.openChanges(for: sessionId) }
+                        .hintTarget { model.openChanges(for: sessionId) }
+                        .padding(10)
+                }
+            }
+    }
+
+    @ViewBuilder private func content(_ meta: SessionMeta?) -> some View {
         let _ = model.activityBox(sessionId)?.activity
+        // Read while live too, so a kill or a revive redraws this pane.
+        let _ = model.panePhase(sessionId)
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
             // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
             MapLiveTerminal(session: session, sessionId: sessionId, focusToken: focusToken,
@@ -523,20 +540,21 @@ struct AgentMapTerminal: View {
                     if model.agentMapTerminalHostOwner == owner { model.agentMapTerminalHost = nil }
                     if active { model.showingFindBar = false }
                 }
-        } else if model.isActivating(sessionId) {
-            ProgressView("Resuming session…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let reason = model.resumeFailures[sessionId], model.liveSession(sessionId) == nil,
-                  model.isOracleSession(sessionId), let meta = model.sessions.first(where: { $0.id == sessionId }) {
-            ResumeFailedCard(meta: meta, reason: reason)
+        } else if let meta {
+            NonLiveSessionPane(meta: meta) { unavailable }
         } else {
-            VStack(spacing: 10) {
-                Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")
-                    .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
-                Button("Open session") { model.openSessionFromMap(sessionId) }.controlSize(.small)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.opacity(0.25))
+            unavailable
         }
+    }
+
+    private var unavailable: some View {
+        VStack(spacing: 10) {
+            Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")
+                .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
+            Button("Open session") { model.openSessionFromMap(sessionId) }.controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.25))
     }
 }
 
