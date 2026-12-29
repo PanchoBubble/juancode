@@ -846,14 +846,7 @@ struct AgentMapView: View {
         switch tab {
         case .prs: prsPanel(prRows(map: f.map, nav: f.nav), nav: f.nav)
         case .assistant:
-            VStack(spacing: 0) {
-                HStack {
-                    Text("Assistant").font(WorkspaceTheme.Typography.heading)
-                    Spacer()
-                    MapCloseButton(action: closePanel)
-                }.padding(12)
-                WorkspaceAssistantDestination(showsInbox: false, close: closePanel)
-            }.background(WorkspaceTheme.panel)
+            WorkspaceAssistantDestination(showsInbox: false, close: closePanel)
         case .designs: designsPanel(f)
         case .tickets:
             if let host = model.coreSelection.remoteHost {

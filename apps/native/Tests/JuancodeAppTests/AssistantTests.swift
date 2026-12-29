@@ -325,33 +325,6 @@ import JuancodeWire
         #expect(restored.messages.count == 1)
     }
 
-    @Test func briefCommandReturnSubmitsExactlyOnce() async throws {
-        _ = NSApplication.shared
-        let service = RecordingAssistantService()
-        let model = AssistantModel(service: service)
-        model.fixtureMode = true
-        await model.load()
-        model.draft = "How do I enable Calendar?"
-        let app = AppModel(core: FakeOracleCore([]))
-        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 640, height: 720),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: BriefChatView(assistant: model)
-            .environment(app).environment(OracleModel(app: app)))
-        window.orderBack(nil)
-        defer { window.close() }
-        let shortcut = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
-            modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
-        for _ in 0..<50 {
-            try await Task.sleep(for: .milliseconds(20))
-            if window.performKeyEquivalent(with: shortcut) { break }
-        }
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(service.actions == [.message(conversationId: "fixture-conversation", text: "How do I enable Calendar?")])
-        #expect(model.draft.isEmpty)
-    }
-
     @Test func backgroundReloadDoesNotDropOrDuplicateChatAndANewDraftSurvives() async {
         let service = RecordingAssistantService()
         let model = AssistantModel(service: service)

@@ -257,30 +257,29 @@ struct AssistantGroup: View {
         }
     }
 
-    /// The pinned Assistant row (juancode-i2hv.11, juancode-la7e): always first; opens the brief chat.
+    /// The pinned Assistant row (juancode-i2hv.11, juancode-la7e): always first; opens the Assistant panel.
     private var briefRow: some View {
         let assistant = oracle.assistant
         let selected = model.showingBrief || (model.showingAgentMap && model.agentMapActivePanel == .assistant)
-        func open(_ section: AssistantModel.BriefSection) {
-            assistant.briefSection = section
-            if model.showingAgentMap { model.agentMap(.brief) }
-            else { model.showingBrief = true }
-        }
         return HStack(spacing: 6) {
-            Button { open(.brief) } label: {
+            Button { oracle.showAssistant() } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "sun.max").font(.system(size: 10, weight: .semibold)).foregroundStyle(Self.amber)
+                    Image(systemName: "waveform").font(.system(size: 10, weight: .semibold)).foregroundStyle(Self.amber)
                     Text("Assistant").font(.system(size: 12, weight: .bold)).lineLimit(1)
+                }.frame(height: 24).contentShape(Rectangle())
+            }.help("Open the Assistant")
+            Button { oracle.showAssistant(.brief) } label: {
+                HStack(spacing: 6) {
                     Text("Daily brief").font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
                     Spacer(minLength: 4)
                     if let at = Self.briefStatus(assistant.snapshot).at {
                         Text(at).font(.system(size: 10).monospacedDigit()).foregroundStyle(SidebarStyle.textDim)
                     }
                 }.frame(height: 24).contentShape(Rectangle())
-            }
+            }.help("Open today's brief")
             if assistant.unreadNotificationCount > 0 {
                 Button {
-                    open(.inbox)
+                    oracle.showAssistant(.inbox)
                 } label: {
                     Text("\(assistant.unreadNotificationCount) unread")
                         .font(.system(size: 9, weight: .bold).monospacedDigit())

@@ -3,7 +3,7 @@ import SwiftUI
 /// The Daily brief's tasks (juancode-npx3.1, designs/assistant.fig "Daily brief"): the
 /// total, then the brief's open items grouped by timing in collapsible groups with
 /// counts, each marked as an existing ticket or a new suggestion. Selecting one offers
-/// "Draft a prompt for this task in agent chat"; nothing is sent from here.
+/// "Draft a message about this task"; nothing is sent from here.
 struct BriefTaskList: View {
     @Bindable var assistant: AssistantModel
     let draft: (AssistantItem) -> Void
@@ -38,7 +38,7 @@ struct BriefTaskList: View {
                 }
             }
             .padding(12)
-            .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
+            .background(WorkspaceTheme.field, in: RoundedRectangle(cornerRadius: 8))
         }
     }
 
@@ -124,9 +124,9 @@ struct BriefTaskList: View {
             .buttonStyle(.plain)
             .clickCursor()
             if isSelected {
-                Button("Draft a prompt for this task in agent chat ›") { draft(item) }
+                Button("Draft a message about this task ›") { draft(item) }
                     .buttonStyle(.link).font(.system(size: 11))
-                    .help("Opens agent chat with an editable prompt for this task only; nothing is sent until you send it")
+                    .help("Puts an editable message about this task in the chat; nothing is sent until you send it")
                     .clickCursor()
             }
         }

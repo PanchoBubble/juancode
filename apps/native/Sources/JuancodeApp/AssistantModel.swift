@@ -16,8 +16,10 @@ import JuancodeCore
     /// True only inside `refresh()`: `busy` also flips on every background reload and would flicker a spinner.
     private(set) var refreshing = false
     var draft = ""
-    enum BriefSection { case brief, inbox, activity }
-    var briefSection = BriefSection.brief
+    enum BriefSection { case chat, brief, inbox, activity }
+    var briefSection = BriefSection.chat
+    /// The sidecar did not answer the last read. Without it the Assistant has no tools to act with.
+    private(set) var sidecarDown = false
     private(set) var failedMessage: String?
     private(set) var sendingText: String?
     private(set) var inboxUpdating = false
@@ -148,7 +150,13 @@ import JuancodeCore
     private func reloadUnlessMutated() async throws {
         let epoch = mutationEpoch
         // nil: unchanged since the snapshot we hold (304), so nothing to decode or redraw.
-        guard let fresh = try await service.load(ifNoneMatch: snapshotTag) else { return }
+        let loaded: (snapshot: AssistantSnapshot, tag: String?)?
+        do { loaded = try await service.load(ifNoneMatch: snapshotTag) } catch {
+            if let code = (error as? URLError)?.code, code != .cancelled, !sidecarDown { sidecarDown = true }
+            throw error
+        }
+        if sidecarDown { sidecarDown = false }
+        guard let fresh = loaded else { return }
         if epoch == mutationEpoch { snapshot = fresh.snapshot; snapshotTag = fresh.tag }
     }
 

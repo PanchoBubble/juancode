@@ -815,6 +815,7 @@ private struct NotificationsBell: View {
 
     private func openAssistantInbox() {
         showing = false
+        oracle.assistant.briefSection = .brief
         model.openBrief()
     }
 

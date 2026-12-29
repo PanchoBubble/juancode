@@ -85,8 +85,7 @@ struct ApprovalSheet: View {
     private func ask() {
         oracle.receiveAsk(Self.askPrompt(approval, args: args))
         dismiss()
-        model.showingBrief = false
-        if let id = oracle.oracleSessionId { model.openAssistantChat?(id) }
+        oracle.showAssistant()
     }
 
     static func askPrompt(_ approval: AssistantApproval, args: String?) -> String {

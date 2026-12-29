@@ -45,6 +45,8 @@ final class AssistantConversation {
         var body: String { files.map { shellQuote($0.path) + " " }.joined() + text }
     }
 
+    /// What is typed and not sent yet, shared by every surface that shows the conversation.
+    let draft = AssistantDraft()
     private(set) var sessionId: String?
     /// The conversation's prose and tool calls, oldest first, at most `window`.
     private(set) var messages: [ChatTranscript.Message] = []
@@ -71,7 +73,7 @@ final class AssistantConversation {
     @ObservationIgnored private var reader: Task<Void, Never>?
     @ObservationIgnored private var lane: Task<Bool, Never>?
     @ObservationIgnored private var unsubscribe: [@Sendable () -> Void] = []
-    @ObservationIgnored private var folded: (count: Int, last: UInt64?, first: UInt64?, open: Bool, rows: [ChatTranscript.Row])?
+    @ObservationIgnored private var folded: (count: Int, last: UInt64?, first: UInt64?, open: Bool, rows: [AssistantRow])?
 
     static let window = 400
     /// Records read past the gap, so an incremental read overlaps what is already held.
@@ -108,11 +110,11 @@ final class AssistantConversation {
     }
 
     /// Transcript rows, folded again only when the messages or the open turn changed.
-    var rows: [ChatTranscript.Row] {
-        let open = if case .working = state { true } else { false }
+    var rows: [AssistantRow] {
+        let open = switch state { case .working, .needsApproval: true; default: false }
         if let f = folded, f.count == messages.count, f.last == messages.last?.seq, f.first == messages.first?.seq,
            f.open == open { return f.rows }
-        let rows = ChatTranscript.rows(messages, openTurn: open)
+        let rows = AssistantRow.fold(ChatTranscript.rows(messages, openTurn: open), open: open)
         folded = (messages.count, messages.last?.seq, messages.first?.seq, open, rows)
         return rows
     }
@@ -216,7 +218,26 @@ final class AssistantConversation {
         }
     }
 
+    /// The CLI went away before it answered your last message.
+    var interrupted: Bool {
+        guard state == .asleep, pending.isEmpty, let last = messages.last else { return false }
+        return switch last.role {
+        case "toolCall": true
+        case "user": ChatTranscript.note(last.text) == nil && !ChatTranscript.isCompactSummary(last)
+            && !last.text.hasPrefix("<local-command-")
+        default: false
+        }
+    }
+
     // MARK: - Send
+
+    /// Send what is in the composer and empty it; a failure is kept in `pending`, not here.
+    func sendDraft() {
+        guard draft.canSend else { return }
+        let (text, files) = (draft.message, draft.files)
+        (draft.text, draft.files, draft.about) = ("", [], nil)
+        Task { await send(text, files: files) }
+    }
 
     /// Send to the active conversation, starting one when there is none. Typed straight in
     /// when it is idle; else queued in the daemon, which delivers after the turn or the wake.

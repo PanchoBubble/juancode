@@ -201,7 +201,7 @@ struct NeedsYouPanel: View {
     }
 
     private var briefButton: some View {
-        Button("Brief ›") { model.openBrief() }
+        Button("Brief ›") { oracle.assistant.briefSection = .brief; model.openBrief() }
             .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
             .accessibilityLabel("Open the Brief")
     }

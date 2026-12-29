@@ -48,12 +48,6 @@ final class OracleModel {
     /// The active chat outlives the app.
     static let activeChatKey = "juancode.activeAssistantChat"
 
-    /// What the Daily brief handed the Oracle (a drafted prompt, dropped file paths), typed
-    /// into its terminal unsent once one runs.
-    private var handoff = ""
-    /// Output watch on the session the hand-off waits for; only held while text is pending.
-    @ObservationIgnored fileprivate var handoffWatch: (id: String, cancel: LiveSession.Cancel, stamp: HandoffOutputStamp)?
-
     /// Each Assistant chat's in-place compaction, by session id, as the sidecar
     /// publishes it at `GET /api/compaction` (juancode-ioxf). Absent: none under way, so
     /// the chat's own context % is the truth. Read by the chat pane and the sidebar rows.
@@ -314,15 +308,16 @@ final class OracleModel {
     }
 
     /// Deliver a remote ask (drained from `ask.jsonl`, appended by the MCP sidecar) to the
-    /// active conversation, which wakes, queues or starts one as needed.
+    /// active conversation, which wakes, queues or starts one as needed. A failure stays in
+    /// the conversation, with Retry.
     func receiveAsk(_ text: String) {
-        Task {
-            guard !(await conversation.send(text)),
-                  let kept = conversation.pending.last(where: { $0.text == text }) else { return }
-            // No surface shows a failed message yet: type it, unsent, into the chat once it runs.
-            conversation.remove(kept.id)
-            handToOracle(text: text)
-        }
+        Task { await conversation.send(text) }
+    }
+
+    /// Open the Assistant panel on `section`: beside the map when it is showing, else over the pane.
+    func showAssistant(_ section: AssistantModel.BriefSection = .chat) {
+        assistant.briefSection = section
+        if app.showingAgentMap { app.agentMap(section == .brief ? .brief : .showAssistant) } else { app.showingBrief = true }
     }
 
     /// The grid the agent CLI boots into: the one the retired dock last measured
@@ -387,7 +382,6 @@ final class OracleModel {
 
     /// One pass: publish the live state snapshot and process any new dispatch + ask lines.
     private func tick() async {
-        deliverHandoff()
         await writeState()
         await refreshCompaction()
         // The mailboxes are read whole each pass, so off main (juancode-kelq.2).
@@ -504,46 +498,4 @@ struct ChatCompaction: Decodable, Equatable {
     let state: State
     /// The context % that set it off.
     let percent: Int
-}
-
-extension OracleModel {
-    /// Hand the Oracle a prompt or files from the Daily brief: typed into its terminal after
-    /// anything already there, never sent. Waits for the next tick when no Oracle runs yet.
-    func handToOracle(text: String = "", files: [URL] = []) {
-        let typed = files.map { shellQuote($0.path) + " " }.joined() + text
-        guard !typed.isEmpty else { return }
-        handoff += typed
-        deliverHandoff()
-    }
-
-    /// Types the pending hand-off once the Oracle's CLI is ready for it (`OracleHandoffGate`);
-    /// until then it waits, and a tick tries again.
-    fileprivate func deliverHandoff() {
-        guard !handoff.isEmpty, let session else { stopHandoffWatch(); return }
-        if handoffWatch?.id != session.id {
-            stopHandoffWatch()
-            let stamp = HandoffOutputStamp()
-            handoffWatch = (session.id, session.subscribeOutput(replay: false) { _ in stamp.touch() }, stamp)
-        }
-        guard OracleHandoffGate.isReady(
-            isRunning: session.isRunning, activity: session.activity,
-            createdAtMs: session.meta.createdAt, lastOutputMs: handoffWatch?.stamp.lastMs, nowMs: nowMs())
-        else { return }
-        session.insert(handoff)
-        handoff = ""
-        stopHandoffWatch()
-    }
-
-    private func stopHandoffWatch() {
-        handoffWatch?.cancel()
-        handoffWatch = nil
-    }
-}
-
-/// Last time the pty printed anything, written from the output queue and read on main.
-private final class HandoffOutputStamp: @unchecked Sendable {
-    private let lock = NSLock()
-    private var ms: Int?
-    func touch() { lock.withLock { ms = nowMs() } }
-    var lastMs: Int? { lock.withLock { ms } }
 }

@@ -297,9 +297,8 @@ private struct NewWorkFlow: View {
 
     private func ask() {
         guard !promptIsEmpty else { return }
-        oracle.assistant.draft = prompt
-        model.agentMap(.showAssistant)
-        Task { await oracle.assistant.send() }
+        oracle.receiveAsk(prompt)
+        oracle.showAssistant()
         dismiss()
     }
 

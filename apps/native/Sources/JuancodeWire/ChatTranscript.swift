@@ -9,9 +9,12 @@ public enum ChatTranscript {
         public let role: String
         public let tool: String?
         public let text: String
+        /// When it was recorded, if the transcript says.
+        public let atMs: Int?
         public var id: UInt64 { seq }
 
-        public init(seq: UInt64, role: String, tool: String?, text: String) {
+        public init(seq: UInt64, role: String, tool: String?, text: String, atMs: Int? = nil) {
+            self.atMs = atMs
             self.seq = seq
             self.role = role
             self.tool = tool
@@ -24,7 +27,7 @@ public enum ChatTranscript {
         public let messages: [Message]
     }
 
-    public enum Row: Identifiable, Sendable {
+    public enum Row: Identifiable, Equatable, Sendable {
         /// `final`: the turn's last reply; the narration before it is dimmed.
         case user(Message), assistant(Message, final: Bool), tools([Message])
         /// Text the sidecar typed into the session (a finished-session update, a carried-over
@@ -95,10 +98,12 @@ public enum ChatTranscript {
                 let owner = m.text.hasPrefix(ownerMarker)
                 if owner {
                     m = Message(seq: m.seq, role: m.role, tool: m.tool,
-                                text: m.text.dropFirst(ownerMarker.count).trimmingCharacters(in: .whitespacesAndNewlines))
+                                text: m.text.dropFirst(ownerMarker.count).trimmingCharacters(in: .whitespacesAndNewlines),
+                                atMs: m.atMs)
                     flush()
                 }
-                if owner, inner != nil { rows.append(.assistant(m, final: false)) }
+                // Meant for the owner, so never narration, even when another one follows.
+                if owner, inner != nil { rows.append(.assistant(m, final: true)) }
                 else { append(.assistant(m, final: false), to: &rows, &inner) }
             } else if m.role == "toolCall" {
                 append(.tools([m]), to: &rows, &inner)
@@ -178,6 +183,12 @@ public enum ChatTranscript {
             return Note(sessionId: nil, title: "Background task \(status)",
                         detail: tag("output-file", in: text).map { "Output: \($0)" } ?? text,
                         summary: tag("summary", in: text))
+        }
+        // Claude Code records an interrupt and its own slash commands as user entries.
+        if text.hasPrefix("[Request interrupted by user") { return Note(sessionId: nil, title: "Stopped", detail: "") }
+        if text.hasPrefix("<command-"), let name = tag("command-name", in: text) {
+            return Note(sessionId: nil, title: [name, tag("command-args", in: text) ?? ""].filter { !$0.isEmpty }
+                .joined(separator: " "), detail: "")
         }
         let command = text.hasPrefix("<bash-input>") ? tag("bash-input", in: text) : nil
         if command != nil || text.hasPrefix("<bash-stdout>") || text.hasPrefix("<bash-stderr>") {

@@ -137,10 +137,8 @@ struct MyTasksPanel: View {
             .buttonStyle(.plain).help(help).accessibilityLabel(help)
     }
 
-    /// The chat a working task was handed to: the active Assistant chat (Do it types into it).
-    private func openChat() {
-        if let id = oracle.oracleSessionId ?? oracle.orderedChats.first?.id { oracle.openAssistantChat(id) }
-    }
+    /// The chat a working task was handed to (Do it sends to it).
+    private func openChat() { oracle.showAssistant() }
 
     /// Opens the task's sheet over the brief chat.
     private func open(_ item: AssistantItem) {

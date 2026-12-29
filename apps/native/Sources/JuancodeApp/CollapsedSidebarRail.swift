@@ -131,12 +131,11 @@ struct CollapsedSidebarRail: View {
         let chats = oracle.orderedChats
         let liveChats = chats.count { $0.status == .running && !$0.dormant }
         let tasks = assistant.tasks.count
-        iconTile("sun.max", tint: AssistantGroup.amber, fill: AssistantGroup.amber.opacity(0.14),
+        iconTile("waveform", tint: AssistantGroup.amber, fill: AssistantGroup.amber.opacity(0.14),
                  count: unread, badgeFill: AssistantGroup.amber, badgeInk: AgentMapStyle.badgeInk,
                  help: (["Assistant", "Daily brief"] + [at].compactMap { $0 } + (unread > 0 ? ["\(unread) unread"] : []))
                     .joined(separator: " · ")) {
-            assistant.briefSection = .brief
-            if model.showingAgentMap { model.agentMap(.brief) } else { model.showingBrief = true }
+            oracle.showAssistant()
         }
         iconTile("sparkles", tint: .purple, fill: WorkspaceTheme.raised,
                  count: liveChats, badgeFill: WorkspaceTheme.accent.opacity(0.3), badgeInk: WorkspaceTheme.accent,

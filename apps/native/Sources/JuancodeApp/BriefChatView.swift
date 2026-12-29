@@ -1,210 +1,278 @@
 import SwiftUI
-import MarkdownUI
 import JuancodeCore
 
+/// The docked Assistant panel (designs/assistant-window.fig): the conversation, with the
+/// daily brief, inbox and activity beside it. A section stays mounted once opened, so its
+/// scroll position survives switching.
 struct BriefChatView: View {
     @Bindable var assistant: AssistantModel
     var close: (() -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
-    @FocusState private var composerFocused: Bool
     @State private var dropTargeted = false
-    @State private var showingSources = false
-    @State private var selectedDay: Date?
-    @State private var replying: ChainHandoff?
-    @State private var project: String?
-
-    private var day: Date { Calendar.current.startOfDay(for: selectedDay ?? .now) }
-    private var days: [Date] {
-        Array(Set((assistant.snapshot?.messages ?? []).filter { $0.conversationId == assistant.snapshot?.conversationId }
-            .compactMap { AssistantModel.date($0.createdAt) }.map { Calendar.current.startOfDay(for: $0) } + [Calendar.current.startOfDay(for: .now)])).sorted(by: >)
-    }
-    private var shownMessages: [AssistantMessage] {
-        WorkspaceAssistantState.messages(assistant.snapshot?.messages ?? [], conversation: assistant.snapshot?.conversationId, day: day)
-    }
-    private var shownFeed: [NotifyFeedEntry] {
-        WorkspaceAssistantState.notifications(assistant.feed, sessions: model.sessions + model.externalSessions, project: project, day: day)
-    }
+    @State private var visited: Set<AssistantModel.BriefSection> = []
 
     var body: some View {
+        let section = assistant.briefSection
         VStack(spacing: 0) {
-            header
-            Divider()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        if let error = assistant.error, assistant.sendError == nil {
-                            Text(error).font(.callout).foregroundStyle(.red)
-                        }
-                        if assistant.briefSection != .inbox { dayPicker }
-                        switch assistant.briefSection {
-                        case .brief:
-                            conversation
-                        case .inbox:
-                            AssistantInboxView(assistant: assistant) { selectedDay = nil; assistant.briefSection = .brief }
-                        case .activity:
-                            activity
-                        }
-                        Color.clear.frame(height: 1).id("end")
+            AssistantPanelHeader { if let close { close() } else { model.showingBrief = false } }
+            Rectangle().fill(WorkspaceTheme.raised).frame(height: 1)
+            AssistantSectionBar(assistant: assistant)
+            ZStack {
+                page(.chat, section) { AssistantMessages() }
+                page(.brief, section) { AssistantBriefSection(assistant: assistant) }
+                page(.inbox, section) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            AssistantErrorLine(assistant: assistant)
+                            AssistantInboxView(assistant: assistant) { assistant.briefSection = .brief }
+                        }.assistantColumn()
                     }
-                    .frame(maxWidth: AssistantChatView.columnWidth, alignment: .leading)
-                    .padding(20)
-                    .frame(maxWidth: .infinity)
                 }
-                .id(assistant.briefSection)
-                .onChange(of: assistant.sendingText) { _, _ in
-                    if assistant.briefSection == .brief { proxy.scrollTo("end", anchor: .bottom) }
-                }
-                .onChange(of: assistant.unansweredUserMessage?.id) { _, unanswered in
-                    if assistant.briefSection == .brief, unanswered != nil { proxy.scrollTo("end", anchor: .bottom) }
-                }
-                .onAppear {
-                    if assistant.briefSection == .brief, assistant.unansweredUserMessage != nil { proxy.scrollTo("end", anchor: .bottom) }
-                }
+                page(.activity, section) { AssistantActivitySection(assistant: assistant, active: section == .activity) }
             }
-            if assistant.briefSection == .brief {
-                VStack(alignment: .leading, spacing: 8) {
-                    let unanswered = assistant.unansweredUserMessage
-                    if let unanswered, !Calendar.current.isDateInToday(day) { retryBanner(unanswered) }
-                    if let error = assistant.sendError, unanswered == nil || unanswered?.text != assistant.failedMessage {
-                        HStack(spacing: 8) {
-                            Text(error).font(.callout).foregroundStyle(WorkspaceTheme.attention)
-                            if let failed = assistant.failedMessage {
-                                Button("Retry") { Task { await assistant.say(failed) } }.help(failed)
-                            } else if !assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Button("Retry") { send() }
-                            }
-                        }
-                    }
-                    chips
-                    composer
-                }
-                .frame(maxWidth: AssistantChatView.columnWidth)
-                .padding(.horizontal, 20).padding(.vertical, 12)
-                .frame(maxWidth: .infinity)
-                .onAppear { composerFocused = true }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if section == .chat || section == .brief {
+                AssistantFooter { assistant.briefSection = .chat }
             }
         }
-        .background(WorkspaceTheme.field)
-        .sheet(item: $replying) { WorkspaceReplyModal(question: $0, openSession: model.revealSession) }
-        // Today's runner has no tools to read a file, so a drop goes to the Oracle's terminal.
+        .background(WorkspaceTheme.panel)
         .dropDestination(for: URL.self) { urls, _ in
-            let files = AssistantChatView.adding(urls, to: [])
-            guard !files.isEmpty else { return false }
-            oracle.handToOracle(files: files)
-            openAgentChat()
+            let draft = oracle.conversation.draft
+            let files = AssistantChatView.adding(urls, to: draft.files)
+            guard files != draft.files else { return false }
+            draft.files = files
+            if section != .brief { assistant.briefSection = .chat }
             return true
         } isTargeted: { dropTargeted = $0 }
-        .overlay {
-            if dropTargeted {
-                AssistantChatView.dropOverlay("Drop to attach in agent chat (\(oracle.oracleProvider.rawValue.capitalized)) — nothing is sent")
-            }
-        }
+        .overlay { if dropTargeted { AssistantChatView.dropOverlay() } }
         .task { if assistant.snapshot == nil { await assistant.load() } }
-        .task {
-            // Polled while open: the router is the record, so a missed poll only delays a row.
-            while !Task.isCancelled {
-                await assistant.loadFeed()
-                await Nap.duration(.seconds(3))
-            }
-        }
+        .onChange(of: section, initial: true) { visited.insert(section) }
         .onExitCommand { if let close { close() } else { model.showingBrief = false } }
         .assistantItemSheet(assistant)
     }
 
-    private func openAgentChat() {
-        model.showingBrief = false
-        if let id = oracle.oracleSessionId { oracle.openAssistantChat(id) } else { oracle.startAgent() }
+    @ViewBuilder private func page(_ page: AssistantModel.BriefSection, _ shown: AssistantModel.BriefSection,
+                                   @ViewBuilder content: () -> some View) -> some View {
+        if page == shown || visited.contains(page) {
+            content().opacity(page == shown ? 1 : 0).allowsHitTesting(page == shown).accessibilityHidden(page != shown)
+        }
     }
+}
 
-    /// "Draft a prompt for this task in agent chat": the prompt is typed into the Oracle's
-    /// terminal after any unsent text, and waits for Enter.
-    private func draftInAgentChat(_ item: AssistantItem) {
-        oracle.handToOracle(text: BriefTaskList.agentPrompt(item))
-        openAgentChat()
-    }
+private struct AssistantPanelHeader: View {
+    let close: () -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
 
-    private var header: some View {
+    var body: some View {
+        let id = oracle.conversation.sessionId
         HStack(spacing: 10) {
-            Picker("Assistant", selection: $assistant.briefSection) {
-                Text("Brief").tag(AssistantModel.BriefSection.brief)
-                Text(assistant.unreadNotificationCount == 0 ? "Inbox" : "Inbox (\(assistant.unreadNotificationCount))").tag(AssistantModel.BriefSection.inbox)
-                Text("Activity").tag(AssistantModel.BriefSection.activity)
-            }.pickerStyle(.segmented).labelsHidden()
-            Button { Task { await assistant.refresh() } } label: {
-                if assistant.refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+            Image(systemName: "waveform").font(.system(size: 18, weight: .semibold)).foregroundStyle(WorkspaceTheme.accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Conversation").font(.system(size: 12, weight: .medium)).foregroundStyle(WorkspaceTheme.secondary)
+                Text(id.flatMap { id in model.sessions.first { $0.id == id }?.title } ?? "New conversation")
+                    .font(.system(size: 15, weight: .semibold)).lineLimit(1)
             }
-            .disabled(assistant.busy)
-            .help("Refresh brief").accessibilityLabel("Refresh brief").clickCursor()
-            Button { showingSources = true } label: { Image(systemName: "slider.horizontal.3") }
-                .help("Manage sources").accessibilityLabel("Manage sources")
+            Spacer(minLength: 8)
+            if let id {
+                Button { oracle.openAssistantChat(id) } label: { Label("Terminal", systemImage: "terminal") }
+                    .buttonStyle(WorkspaceButtonStyle()).clickCursor()
+                    .help("Open this same conversation as its terminal")
+            }
+            MapCloseButton(glyph: 13, action: close).foregroundStyle(WorkspaceTheme.secondary)
+                .help("Close").accessibilityLabel("Close Assistant")
+        }
+        .padding(.leading, 20).padding(.trailing, 14).frame(height: 55)
+    }
+}
+
+private struct AssistantSectionBar: View {
+    @Bindable var assistant: AssistantModel
+    @State private var showingSources = false
+
+    var body: some View {
+        HStack(spacing: 18) {
+            tab(.chat, "Chat")
+            tab(.brief, "Daily brief")
+            tab(.inbox, assistant.unreadNotificationCount == 0 ? "Inbox" : "Inbox (\(assistant.unreadNotificationCount))")
+            tab(.activity, "Activity")
+            Spacer(minLength: 0)
+            Button("Sources") { showingSources = true }
+                .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(WorkspaceTheme.secondary).clickCursor()
                 .popover(isPresented: $showingSources) {
                     AssistantSourcesView(assistant: assistant).padding(16).frame(width: 420)
                 }
-            if close == nil {
-                Button { model.showingBrief = false } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless).help("Close").clickCursor()
-            }
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
+        .padding(.horizontal, 22).padding(.vertical, 9)
     }
 
-    private var dayPicker: some View {
-        HStack {
-            Text(assistant.briefSection == .brief ? "Daily brief" : "Session activity").font(.headline)
-            Spacer()
-            Picker("Day", selection: $selectedDay) {
-                Text("Today").tag(Date?.none)
-                ForEach(days.filter { !Calendar.current.isDateInToday($0) }, id: \.self) { date in
-                    Text(date.formatted(date: .abbreviated, time: .omitted)).tag(Optional(date))
+    private func tab(_ section: AssistantModel.BriefSection, _ title: String) -> some View {
+        let on = assistant.briefSection == section
+        return Button { assistant.briefSection = section } label: {
+            Text(title).font(.system(size: 13, weight: on ? .semibold : .regular)).fixedSize()
+                .foregroundStyle(on ? WorkspaceTheme.focus : WorkspaceTheme.secondary)
+        }
+        .buttonStyle(.plain).clickCursor().accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+private struct AssistantErrorLine: View {
+    let assistant: AssistantModel
+    var body: some View {
+        if let error = assistant.error, !assistant.sidecarDown {
+            Text(error).font(.system(size: 13)).foregroundStyle(WorkspaceTheme.error)
+        }
+    }
+}
+
+private extension View {
+    func assistantColumn() -> some View {
+        frame(maxWidth: AssistantChatView.columnWidth, alignment: .leading)
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+/// The day's written brief and its tasks. Past days also show the messages of the chat that
+/// lived here before the conversation became a real session.
+private struct AssistantBriefSection: View {
+    @Bindable var assistant: AssistantModel
+    @Environment(OracleModel.self) private var oracle
+    @State private var selectedDay: Date?
+
+    private var messages: [AssistantMessage] {
+        (assistant.snapshot?.messages ?? []).filter { $0.conversationId == assistant.snapshot?.conversationId }
+    }
+
+    var body: some View {
+        let day = Calendar.current.startOfDay(for: selectedDay ?? .now)
+        let today = Calendar.current.isDateInToday(day)
+        let shown = WorkspaceAssistantState.messages(assistant.snapshot?.messages ?? [],
+                                                     conversation: assistant.snapshot?.conversationId, day: day)
+        let brief = shown.last(where: \.isBrief)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                AssistantErrorLine(assistant: assistant)
+                title(day, brief)
+                if let brief { AssistantMarkdown(text: brief.text, theme: .assistantBrief) }
+                else if assistant.snapshot != nil {
+                    Text("No written brief for this day.").font(.system(size: 14)).foregroundStyle(WorkspaceTheme.secondary)
                 }
-            }.labelsHidden().fixedSize()
+                if today { BriefTaskList(assistant: assistant) { draft(about: $0) } }
+                actions(brief, today: today)
+                earlier(shown.filter { $0.id != brief?.id })
+            }.assistantColumn()
         }
+        .id(day)
     }
 
-    @ViewBuilder private var conversation: some View {
-        if Calendar.current.isDateInToday(day) {
-            BriefTaskList(assistant: assistant, draft: draftInAgentChat)
-        }
-        if assistant.snapshot != nil && !shownMessages.contains(where: \.isBrief) {
-            Text("No written brief for this day.").font(.callout).foregroundStyle(.secondary)
-        }
-        ForEach(shownMessages) { message(for: $0) }
-        if let unanswered = assistant.unansweredUserMessage, Calendar.current.isDateInToday(day) {
-            retryBanner(unanswered)
-        }
-        if let text = assistant.sendingText, Calendar.current.isDateInToday(day) {
-            if shownMessages.last?.role != "user" || shownMessages.last?.text != text {
-                bubble(text)
+    private func title(_ day: Date, _ brief: AssistantMessage?) -> some View {
+        HStack(spacing: 12) {
+            Text("Daily brief").font(.system(size: 19, weight: .semibold))
+            Spacer(minLength: 8)
+            Text(([day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))]
+                  + [AssistantModel.date(brief?.createdAt)?.formatted(date: .omitted, time: .shortened)].compactMap { $0 })
+                .joined(separator: "   ·   "))
+                .font(.system(size: 13)).foregroundStyle(WorkspaceTheme.secondary)
+            Button { Task { await assistant.refresh() } } label: {
+                if assistant.refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
             }
-            HStack { ProgressView().controlSize(.small); Text("Waiting for a reply…").foregroundStyle(.secondary) }
+            .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.secondary).disabled(assistant.busy).clickCursor()
+            .help("Refresh brief").accessibilityLabel("Refresh brief")
         }
     }
 
-    private func retryBanner(_ message: AssistantMessage) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(WorkspaceTheme.attention)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Your last message got no reply.").font(.system(size: 13, weight: .medium))
-                Text((assistant.failedMessage == message.text ? assistant.sendError : nil)
-                     ?? "Retry it, or send another message.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+    private func actions(_ brief: AssistantMessage?, today: Bool) -> some View {
+        HStack(spacing: 10) {
+            if let brief {
+                Button("Ask about this") {
+                    let day = AssistantModel.date(brief.createdAt)?.formatted(date: .abbreviated, time: .shortened)
+                    oracle.conversation.draft.about = .init(title: ["Daily brief", day].compactMap { $0 }.joined(separator: ", "), text: brief.text)
+                    oracle.conversation.draft.focus()
+                }
+                .help("Your next message goes with this brief's text")
+            }
+            if today {
+                Button("What's next?") { say("What's next?") }
+                if let next = assistant.nextDue {
+                    let title = TodayText.card(next.item).title
+                    Button("Prep me for \(next.at.formatted(date: .omitted, time: .shortened))") { say("Prep me for \(title)") }.help(title)
+                }
             }
             Spacer(minLength: 0)
-            Button("Retry") {
-                selectedDay = nil
-                Task { await assistant.say(message.text) }
-            }
-            .buttonStyle(WorkspaceButtonStyle(role: .primary))
-            .help(message.text)
+            Menu {
+                Button("Today") { selectedDay = nil }
+                ForEach(pastDays, id: \.self) { day in
+                    Button(day.formatted(date: .abbreviated, time: .omitted)) { selectedDay = day }
+                }
+            } label: { Text("Past briefs") }
+                .menuStyle(.borderlessButton).font(.system(size: 13)).fixedSize()
         }
-        .padding(12)
-        .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(WorkspaceTheme.attention.opacity(0.45)))
+        .buttonStyle(WorkspaceButtonStyle()).clickCursor()
     }
 
-    @ViewBuilder private var activity: some View {
+    private var pastDays: [Date] {
+        Set(messages.compactMap { AssistantModel.date($0.createdAt) }.map { Calendar.current.startOfDay(for: $0) })
+            .filter { !Calendar.current.isDateInToday($0) }.sorted(by: >)
+    }
+
+    @ViewBuilder private func earlier(_ messages: [AssistantMessage]) -> some View {
+        if !messages.isEmpty {
+            Text("Messages from this day").font(.system(size: 13, weight: .semibold)).foregroundStyle(WorkspaceTheme.secondary)
+            ForEach(messages) { m in
+                if m.role == "user" { AssistantBubble(message: m.text) }
+                else { AssistantMarkdown(text: m.text, theme: m.isBrief ? .assistantBrief : .assistantPanel) }
+            }
+        }
+    }
+
+    private func say(_ text: String) {
+        assistant.briefSection = .chat
+        Task { await oracle.conversation.send(text) }
+    }
+
+    private func draft(about item: AssistantItem) {
+        assistant.briefSection = .chat
+        oracle.conversation.draft.add(BriefTaskList.agentPrompt(item))
+    }
+}
+
+/// What sessions notified about, by day and project.
+private struct AssistantActivitySection: View {
+    @Bindable var assistant: AssistantModel
+    let active: Bool
+    @Environment(AppModel.self) private var model
+    @State private var replying: ChainHandoff?
+    @State private var project: String?
+    @State private var day = Calendar.current.startOfDay(for: .now)
+
+    private var shownFeed: [NotifyFeedEntry] {
+        WorkspaceAssistantState.notifications(assistant.feed, sessions: model.sessions + model.externalSessions, project: project, day: day)
+    }
+    private var days: [Date] {
+        Set(assistant.feed.map { Calendar.current.startOfDay(for: Date(timeIntervalSince1970: $0.at / 1000)) }
+            + [Calendar.current.startOfDay(for: .now)]).sorted(by: >)
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                AssistantErrorLine(assistant: assistant)
+                rows
+            }.assistantColumn()
+        }
+        .sheet(item: $replying) { WorkspaceReplyModal(question: $0, openSession: model.revealSession) }
+        .task(id: active) {
+            // Polled while shown: the router is the record, so a missed poll only delays a row.
+            while active, !Task.isCancelled {
+                await assistant.loadFeed()
+                await Nap.duration(.seconds(3))
+            }
+        }
+    }
+
+    @ViewBuilder private var rows: some View {
         HStack {
             Picker("Project", selection: $project) {
                 Text("All projects").tag(String?.none)
@@ -212,6 +280,9 @@ struct BriefChatView: View {
                     Text(MapProjects.name(path)).tag(Optional(path))
                 }
             }.pickerStyle(.menu)
+            Picker("Day", selection: $day) {
+                ForEach(days, id: \.self) { Text(Calendar.current.isDateInToday($0) ? "Today" : $0.formatted(date: .abbreviated, time: .omitted)).tag($0) }
+            }.labelsHidden().fixedSize()
             if !shownFeed.isEmpty {
                 Button("Clear activity") { let ids = shownFeed.map(\.id); Task { await assistant.clearFeed(ids) } }
                     .help("Clear this day and project and stop pending Telegram alerts")
@@ -277,84 +348,8 @@ struct BriefChatView: View {
         .clickCursor()
     }
 
-    @ViewBuilder private func message(for m: AssistantMessage) -> some View {
-        if m.role == "user" {
-            bubble(m.text)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                stamp(m.isBrief ? "Brief" : "Today", AssistantModel.date(m.createdAt))
-                Markdown(m.text).markdownTheme(.assistantChat).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func bubble(_ text: String) -> some View {
-        HStack {
-            Spacer(minLength: 60)
-            Text(text).font(.system(size: 13)).textSelection(.enabled)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
-        }
-    }
-
-    private func stamp(_ who: String, _ at: Date?) -> some View {
-        Text(at.map { "\(who) · \($0.formatted(date: .omitted, time: .shortened))" } ?? who)
-            .font(.system(size: 11)).foregroundStyle(.secondary)
-    }
-
-    // MARK: Chips and composer
-
-    private var chips: some View {
-        HStack(spacing: 6) {
-            chip("What's next?") { await assistant.say("What's next?") }
-            if let next = assistant.nextDue {
-                let title = TodayText.card(next.item).title
-                chip("Prep me for \(next.at.formatted(date: .omitted, time: .shortened))") {
-                    await assistant.say("Prep me for \(title)")
-                }
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func chip(_ label: String, _ action: @escaping () async -> Void) -> some View {
-        Button { selectedDay = nil; Task { await action() } } label: {
-            Text(label).font(.system(size: 11))
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .overlay(Capsule().strokeBorder(Color.appDivider))
-        }
-        .buttonStyle(.plain)
-        .disabled(assistant.sendingText != nil || assistant.snapshot == nil)
-        .clickCursor()
-    }
-
-    private func send() {
-        guard assistant.sendingText == nil,
-              !assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        selectedDay = nil
-        composerFocused = true
-        Task { await assistant.send() }
-    }
-
-    private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("Ask about your day…", text: $assistant.draft, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
-                .focused($composerFocused)
-                .multilineSubmit(send)
-                .disabled(assistant.snapshot == nil)
-            Button("Send  ↵", action: send)
-                .keyboardShortcut(composerFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                .buttonStyle(WorkspaceButtonStyle(role: .primary))
-                .disabled(assistant.snapshot == nil || assistant.sendingText != nil
-                          || assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help("Return sends · Shift-Return adds a line")
-        }
-        .padding(10)
-        .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10)
-            .strokeBorder(composerFocused ? WorkspaceTheme.accent.opacity(0.6) : WorkspaceTheme.border))
+    private func stamp(_ who: String, _ at: Date) -> some View {
+        Text("\(who) · \(at.formatted(date: .omitted, time: .shortened))").font(.system(size: 11)).foregroundStyle(.secondary)
     }
 }
 
