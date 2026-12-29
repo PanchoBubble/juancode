@@ -3,11 +3,9 @@
 // background like the other sources, never during the plan; one short record per PR/ticket.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { promisify } from "node:util";
-import { bindBeadsBrief } from "./beads-brief.ts";
-import { listProjects } from "./oracle.ts";
+import { listIssuesIn, listProjects } from "./oracle.ts";
 import { trackedPrs, type TrackedPrInfo } from "./native-events.ts";
 import type { AssistantStore } from "./assistant-store.ts";
 import type {
@@ -35,6 +33,8 @@ function snapshotPage(
   items: Item[],
   now: string,
   partial?: string,
+  /** Stored items this read did not cover: left alone, not tombstoned. */
+  unread: (externalId: string) => boolean = () => false,
 ): SourcePage {
   const latest = new Map<string, SourceRecord>();
   for (const s of store.sources())
@@ -54,7 +54,7 @@ function snapshotPage(
   }));
   const live = new Set(records.map((r) => r.externalId));
   for (const s of latest.values())
-    if (!live.has(s.externalId) && !s.deleted)
+    if (!live.has(s.externalId) && !s.deleted && !unread(s.externalId))
       records.push({
         version: 1,
         sourceKind: kind,
@@ -216,7 +216,7 @@ export function createGithubSource(
 
 export interface BeadsDeps {
   projects?: () => Promise<{ path: string }[]>;
-  bind?: typeof bindBeadsBrief;
+  list?: typeof listIssuesIn;
   now?: () => string;
 }
 
@@ -231,7 +231,7 @@ export function createBeadsSource(
     accountId,
     scope,
     includesRecord: (r) => r.sourceKind === "beads" && r.accountId === accountId,
-    async readPage() {
+    async readPage(request) {
       const now = deps.now?.() ?? new Date().toISOString();
       let projects: { path: string }[];
       try {
@@ -239,46 +239,56 @@ export function createBeadsSource(
       } catch {
         return unavailablePage("beads", accountId, scope, "juancode project list unavailable");
       }
+      const signal = request?.signal;
+      // bd takes no signal, so the wait is raced against it; the abandoned bd ends by itself.
+      const aborted = new Promise<never>((_, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+      aborted.catch(() => {});
       const tickets: (Item & { rank: [number, number, number] })[] = [];
-      let read = 0;
+      const done = new Set<string>();
       let failed = 0;
       for (const project of projects) {
-        const beads = join(project.path, ".beads");
-        // A project without beads is not a failure.
-        if (!(await lstat(beads).catch(() => null))?.isDirectory()) continue;
+        if (signal?.aborted) break;
         try {
-          const board = await (
-            await (deps.bind ?? bindBeadsBrief)(
-              { project: project.path, store: beads },
-              process.env,
-            )
-          ).board();
-          if (board.state === "unavailable") throw new Error(board.reason);
-          read++;
-          for (const t of board.issues) {
+          const issues = await Promise.race([(deps.list ?? listIssuesIn)(project.path), aborted]);
+          done.add(project.path);
+          // bd list omits closed tickets, so a listed blocker is an unfinished one.
+          const listed = new Set(issues.map((t) => t.id));
+          for (const t of issues) {
             if (t.status !== "open" && t.status !== "in_progress") continue;
             const updatedAt = t.updatedAt ?? now;
+            const blocked = t.deps.some((d) => d.type === "blocks" && listed.has(d.id));
             tickets.push({
               externalId: `${project.path}#${t.id}`,
               threadId: t.id,
               authorId: "beads",
               occurredAt: updatedAt,
               uri: `juancode://beads/${encodeURIComponent(t.id)}`,
-              text: `${t.id} [P${t.priority}, ${t.status}${t.blocked ? ", blocked" : t.ready ? ", ready" : ""}] ${t.title.slice(0, 160)}\nProject: ${basename(project.path)}`,
+              text: `${t.id} [P${t.priority}, ${t.status}${blocked ? ", blocked" : t.ready ? ", ready" : ""}] ${t.title.slice(0, 160)}\nProject: ${basename(project.path)}`,
               ownerAuthored: true,
               rank: [t.status === "in_progress" ? 0 : 1, t.priority, -Date.parse(updatedAt)],
             });
           }
         } catch {
+          if (signal?.aborted) break;
           failed++;
         }
       }
-      if (failed && !read)
+      const skipped = projects.length - done.size - failed;
+      if ((failed || skipped) && !done.size)
         return unavailablePage("beads", accountId, scope, "No beads store could be read");
       // In progress first, then priority, then most recently touched.
       tickets.sort(
         (a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2],
       );
+      const missed = projects.filter((p) => !done.has(p.path));
+      const reason = [
+        skipped ? `${skipped} of ${projects.length} projects not read before the time limit` : "",
+        failed ? `${failed} project beads store(s) unreadable` : "",
+      ]
+        .filter(Boolean)
+        .join("; ");
       return snapshotPage(
         store,
         "beads",
@@ -286,7 +296,8 @@ export function createBeadsSource(
         scope,
         tickets.slice(0, MAX_RECORDS).map(({ rank: _rank, ...item }) => item),
         now,
-        failed ? `${failed} project beads store(s) unreadable` : undefined,
+        reason || undefined,
+        (id) => missed.some((p) => id.startsWith(`${p.path}#`)),
       );
     },
   };

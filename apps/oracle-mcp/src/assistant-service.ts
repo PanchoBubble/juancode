@@ -862,13 +862,14 @@ export class AssistantService {
   private async pollAdapters(signal: AbortSignal, force = false, kinds?: ReadonlySet<string>) {
     for (const [key, adapter] of this.adapters) {
       if (kinds && !kinds.has(adapter.sourceKind)) continue;
-      const deadline = AbortSignal.any([
+      const stop = AbortSignal.any([
         signal,
         this.workSignal,
         this.revocation.signal,
         this.lifetime.signal,
-        AbortSignal.timeout(60_000),
       ]);
+      const timeout = AbortSignal.timeout(60_000);
+      const deadline = AbortSignal.any([stop, timeout]);
       const setting = this.store.serviceState(key, settingSchema);
       if (
         !setting?.enabled ||
@@ -898,7 +899,9 @@ export class AssistantService {
               signal: deadline,
             }),
           );
-          deadline.throwIfAborted();
+          // A source that ran out of time hands back what it did read, marked partial: keep it.
+          const late = timeout.aborted && !stop.aborted;
+          if (!late || page.coverage.status !== "partial") deadline.throwIfAborted();
           if (!this.enabled(adapter.sourceKind, adapter.accountId)) break;
           if (
             page.coverage.sourceKind !== adapter.sourceKind ||
@@ -961,6 +964,7 @@ export class AssistantService {
             !page.nextCursor ||
             page.nextCursor === cursor ||
             limited ||
+            late ||
             ["unauthorized", "unavailable", "disabled"].includes(page.coverage.status)
           )
             break;

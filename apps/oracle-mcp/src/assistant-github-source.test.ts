@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { AssistantPlan } from "./assistant-plan.ts";
 import { SourcePageSchema, type ReadOnlySourceAdapter } from "./assistant-sources.ts";
 import type { AssistantGenerationRequest, generateAssistant } from "./assistant-runner.ts";
 import { createBeadsSource, createGithubSource, type GhRunner } from "./assistant-github-source.ts";
-import type { BeadsBriefReader } from "./beads-brief.ts";
+import { AssistantService } from "./assistant-service.ts";
 
 const now = "2026-12-11T08:00:00.000Z";
 const dirs: string[] = [];
@@ -39,21 +39,17 @@ function project() {
   mkdirSync(join(path, ".beads"));
   return path;
 }
-const board = (issues: { id: string; status: string; priority: number }[]) =>
-  (async () => ({
-    binding: {},
-    detail: async () => ({}),
-    board: async () => ({
-      state: "available",
-      issues: issues.map((i) => ({
-        ...i,
-        title: `Ticket ${i.id}`,
-        updatedAt: now,
-        ready: true,
-        blocked: false,
-      })),
-    }),
-  })) as unknown as () => Promise<BeadsBriefReader>;
+const board = (issues: { id: string; status: string; priority: number }[]) => async () =>
+  issues.map((i) => ({
+    ...i,
+    title: `Ticket ${i.id}`,
+    issueType: "task",
+    parent: null,
+    updatedAt: now,
+    closedAt: null,
+    ready: true,
+    deps: [],
+  }));
 
 async function ingest(store: AssistantStore, adapter: ReadOnlySourceAdapter) {
   const page = SourcePageSchema.parse(await adapter.readPage());
@@ -141,7 +137,7 @@ describe("brief work sources", () => {
     });
     const beads = createBeadsSource(store, {
       projects: async () => [{ path }],
-      bind: board([
+      list: board([
         { id: "jc-1", status: "open", priority: 2 },
         { id: "jc-2", status: "in_progress", priority: 3 },
         { id: "jc-3", status: "blocked", priority: 0 },
@@ -178,7 +174,7 @@ describe("brief work sources", () => {
     });
     const beads = createBeadsSource(store, {
       projects: async () => [{ path }],
-      bind: board([{ id: "jc-1", status: "open", priority: 1 }]),
+      list: board([{ id: "jc-1", status: "open", priority: 1 }]),
       now: () => now,
     });
     await ingest(store, github);
@@ -187,9 +183,9 @@ describe("brief work sources", () => {
     const brokenGh = createGithubSource(store, { gh: failing, tracked: () => [], now: () => now });
     const brokenBd = createBeadsSource(store, {
       projects: async () => [{ path }],
-      bind: (async () => {
+      list: async () => {
         throw new Error("bd missing");
-      }) as never,
+      },
       now: () => now,
     });
     expect((await ingest(store, brokenGh)).coverage.status).toBe("unavailable");
@@ -220,5 +216,89 @@ describe("brief work sources", () => {
     expect(store.sources().filter((s) => s.threadId === "acme/app#4")).toHaveLength(1);
     const { request } = await plan(store, [github]);
     expect(request.evidence.map((e) => e.threadId)).toEqual(["acme/app#4"]);
+  });
+
+  const ids = (page: { records: { threadId: string; deleted?: boolean }[] }) =>
+    page.records.filter((r) => !r.deleted).map((r) => r.threadId);
+
+  it("keeps the projects already read on abort, and tombstones nothing it did not read", async () => {
+    const store = new AssistantStore(":memory:");
+    store.ensureAssistant("owner");
+    const [a, b, c] = [project(), project(), project()];
+    const projects = async () => [{ path: a }, { path: b }, { path: c }];
+    const row = (id: string) => board([{ id, status: "open", priority: 1 }])();
+    const all = createBeadsSource(store, {
+      projects,
+      list: (p) => row(p === a ? "a-1" : "x-" + p),
+    });
+    await ingest(store, all);
+    const stop = new AbortController();
+    const cut = createBeadsSource(store, {
+      projects,
+      // The second read never returns; the abort has to cut it off.
+      list: (p) => {
+        if (p === a) return row("a-1");
+        stop.abort();
+        return new Promise<never>(() => {});
+      },
+    });
+    const page = await cut.readPage({ limit: 100, maxBytes: 262_144, signal: stop.signal });
+    expect(page.coverage.status).toBe("partial");
+    expect(page.coverage.reason).toContain("2 of 3 projects not read");
+    expect(ids(page)).toEqual(["a-1"]);
+    expect(page.records.some((r) => r.deleted)).toBe(false);
+
+    const broken = createBeadsSource(store, {
+      projects,
+      list: (p) => (p === b ? Promise.reject(new Error("bad store")) : row("k-" + p)),
+    });
+    const after = await ingest(store, broken);
+    expect(ids(after)).toHaveLength(2);
+    expect(after.records.filter((r) => r.deleted).map((r) => r.externalId)).not.toContain(
+      `${b}#x-${b}`,
+    );
+  });
+
+  it("the service stores a partial read that used up its time limit", async () => {
+    const store = new AssistantStore(":memory:");
+    const [a, b] = [project(), project()];
+    const limit = new AbortController();
+    const spy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const service = new AssistantService(store, {
+      sources: () => [
+        createBeadsSource(store, {
+          projects: async () => [{ path: a }, { path: b }],
+          list: (p) => {
+            if (p === a) return board([{ id: "a-1", status: "open", priority: 1 }])();
+            limit.abort();
+            return new Promise<never>(() => {});
+          },
+        }),
+      ],
+    });
+    try {
+      const enable = (sourceKind: string, accountId: string) =>
+        service.mutate({
+          version: 1,
+          key: sourceKind,
+          type: "source",
+          sourceKind,
+          accountId,
+          enabled: true,
+          disclosure: "analysis-v1",
+        });
+      await enable("chat", "owner");
+      await enable("beads", "local");
+      await service.readSources(["beads"], true);
+      await vi.waitFor(() => {
+        const c = store.coverage().find((r) => r.sourceKind === "beads");
+        expect(c?.lastSuccessAt).toBeTruthy();
+        expect(c?.status).toBe("partial");
+      });
+      expect(store.sources().map((r) => r.threadId)).toEqual(["a-1"]);
+    } finally {
+      spy.mockRestore();
+      await service.stop();
+    }
   });
 });
