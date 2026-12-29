@@ -154,6 +154,29 @@ import os
         #expect(await until { window.frame.height == 800 })
     }
 
+    @Test func unpinnedFloatingWindowOrdersNormallyAndTheShortcutRaisesIt() async throws {
+        let panel = await open(history(1))
+        let suite = "juancode.tests.assistantWindowPin"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let window = floating(panel, defaults: defaults)
+        defer { window.close(); panel.window.close(); defaults.removePersistentDomain(forName: suite) }
+        #expect(window.keepOnTop && window.isFloatingPanel && window.level == .floating)
+        window.keepOnTop = false
+        #expect(!window.isFloatingPanel && window.level == .normal)
+        let reopened = AssistantWindow(model: panel.app, oracle: panel.oracle, defaults: defaults)
+        #expect(!reopened.keepOnTop && reopened.level == .normal)
+        reopened.close()
+        // Showing but without the keyboard: raised, not hidden. With it: hidden.
+        try #require(window.isVisible && !window.isKeyWindow)
+        window.toggle()
+        #expect(window.isVisible && window.isKeyWindow)
+        window.toggle()
+        #expect(!window.isVisible)
+        window.keepOnTop = true
+        #expect(window.level == .floating)
+    }
+
     /// What AppKit does for the reader's own scrolling; a window off screen takes no wheel events.
     private func read(_ scroll: NSScrollView, up points: CGFloat) {
         scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, scroll.documentVisibleRect.minY - points)))

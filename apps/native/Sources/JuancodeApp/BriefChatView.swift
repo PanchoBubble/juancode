@@ -74,6 +74,8 @@ struct AssistantPanelHeader: View {
     @Environment(\.showJuancode) private var showJuancode
     /// The conversation switcher is open.
     @Binding var listing: Bool
+    /// Only the floating window has a pin.
+    var keepOnTop: Binding<Bool>? = nil
     let close: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -120,6 +122,20 @@ struct AssistantPanelHeader: View {
                 .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
                 .foregroundStyle(WorkspaceTheme.secondary).clickCursor()
                 .help("Open Assistant in Juancode")
+            }
+            if let keepOnTop {
+                let on = keepOnTop.wrappedValue
+                Button { keepOnTop.wrappedValue.toggle() } label: {
+                    Image(systemName: on ? "pin.fill" : "pin").font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(on ? WorkspaceTheme.focus : WorkspaceTheme.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(on ? WorkspaceTheme.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).clickCursor()
+                .help(on ? "Kept on top of other windows. Click to turn off" : "Keep on top of other windows")
+                .accessibilityLabel("Keep on top").accessibilityValue(on ? "On" : "Off")
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
             MapCloseButton(glyph: 13, action: close).foregroundStyle(WorkspaceTheme.secondary)
                 .help("Close").accessibilityLabel("Close Assistant")

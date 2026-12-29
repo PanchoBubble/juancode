@@ -48,6 +48,7 @@ final class AssistantWindow: NSPanel {
 
     static let newChat = Notification.Name("juancode.assistantWindow.newChat")
     static let frameKey = "juancode.assistantWindowFrame"
+    static let keepOnTopKey = "juancode.assistantWindowKeepOnTop"
     static let defaultSize = NSSize(width: 521, height: 620)
     static let minimumSize = NSSize(width: 440, height: 400)
 
@@ -62,8 +63,7 @@ final class AssistantWindow: NSPanel {
                    styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         contentMinSize = Self.minimumSize
         title = "Assistant"
-        level = .floating
-        isFloatingPanel = true
+        applyKeepOnTop()
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
@@ -78,6 +78,20 @@ final class AssistantWindow: NSPanel {
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(remember), name: name, object: self)
         }
+    }
+
+    /// Floats above every other window, or orders like a normal one. On until the owner unpins it.
+    var keepOnTop: Bool {
+        get { defaults.object(forKey: Self.keepOnTopKey) as? Bool ?? true }
+        set {
+            defaults.set(newValue, forKey: Self.keepOnTopKey)
+            applyKeepOnTop()
+        }
+    }
+
+    private func applyKeepOnTop() {
+        isFloatingPanel = keepOnTop
+        level = keepOnTop ? .floating : .normal
     }
 
     /// Persists the full-size frame, keeping the chosen height while compact.
@@ -119,7 +133,8 @@ final class AssistantWindow: NSPanel {
     }
 
     func toggle() {
-        if isVisible { cancelOperation(nil) } else { open() }
+        // Unpinned, a showing window can be buried: the shortcut raises it unless it has the keyboard.
+        if isVisible && (keepOnTop || isKeyWindow) { cancelOperation(nil) } else { open() }
     }
 
     /// Opens where it was left; a window already showing stays where it is.
@@ -134,6 +149,8 @@ final class AssistantWindow: NSPanel {
             setFrame(target, display: false)
         }
         makeKeyAndOrderFront(nil)
+        // At normal level, ordering front alone stays behind the active app when juancode is not it.
+        orderFrontRegardless()
     }
 
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
@@ -187,12 +204,19 @@ private struct FloatingAssistant: View {
     @Environment(OracleModel.self) private var oracle
     @Environment(\.showJuancode) private var showJuancode
     @State private var listing = false
+    @State private var keepOnTop: Bool
+
+    init(panel: AssistantWindow) {
+        self.panel = panel
+        _keepOnTop = State(initialValue: panel.keepOnTop)
+    }
 
     var body: some View {
         let chat = oracle.conversation
         let compact = !listing && chat.sessionId == nil && chat.pending.isEmpty && chat.state != .waking
         VStack(spacing: 0) {
-            AssistantPanelHeader(listing: $listing) { panel?.cancelOperation(nil) }
+            AssistantPanelHeader(listing: $listing, keepOnTop: Binding(
+                get: { keepOnTop }, set: { keepOnTop = $0; panel?.keepOnTop = $0 })) { panel?.cancelOperation(nil) }
             Rectangle().fill(WorkspaceTheme.raised).frame(height: 1)
             if listing {
                 AssistantConversationList(assistant: oracle.assistant) { listing = false } onBrief: {
