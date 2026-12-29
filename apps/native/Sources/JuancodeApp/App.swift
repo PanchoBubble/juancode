@@ -530,6 +530,7 @@ struct JuancodeApp: App {
                     performShortcut(.refreshTerminal, model: model, oracle: oracle)
                 }
                 .appShortcut(.refreshTerminal, shortcuts)
+                .disabled(model.currentSessionId == nil)
                 // ⌃S shows/hides the projects sidebar column.
                 Button("Toggle Projects Panel") {
                     performShortcut(.toggleProjects, model: model, oracle: oracle)
@@ -541,13 +542,14 @@ struct JuancodeApp: App {
                     performShortcut(.openChangesForCurrentSession, model: model, oracle: oracle)
                 }
                 .appShortcut(.openChangesForCurrentSession, shortcuts)
+                .disabled(model.currentSessionId == nil)
                 // ⌘⇧D: the full-width diff review — comment on lines, send them all to
                 // the session as one review (juancode-a5j).
                 Button(model.showingDiffReview ? "Close Diff Review" : "Review Diff") {
                     performShortcut(.diffReview, model: model, oracle: oracle)
                 }
                 .appShortcut(.diffReview, shortcuts)
-                .disabled(model.selection == nil && !model.showingDiffReview
+                .disabled(model.currentSessionId == nil && !model.showingDiffReview
                           && !(model.showingGitHub))
                 // ⌃⌘C: the selected session's chain, one tab per member across
                 // projects; again to leave it.
@@ -556,7 +558,7 @@ struct JuancodeApp: App {
                 }
                 .appShortcut(.toggleChain, shortcuts)
                 .disabled(model.chainView == nil
-                          && model.selection.flatMap { model.chain(forSession: $0) } == nil)
+                          && model.currentSessionId.flatMap { model.chain(forSession: $0) } == nil)
                 Button("Next Chain Tab") {
                     performShortcut(.nextChainTab, model: model, oracle: oracle)
                 }
@@ -589,6 +591,7 @@ struct JuancodeApp: App {
                     performShortcut(.togglePin, model: model, oracle: oracle)
                 }
                 .appShortcut(.togglePin, shortcuts)
+                .disabled(pinShortcutTarget(model: model, oracle: oracle) == nil)
                 // Global Oracle + issues access (juancode-6sw). ⌃Space toggles the
                 // Oracle panel from anywhere; ⌘⇧I jumps straight to global issues.
                 Button("Assistant") {

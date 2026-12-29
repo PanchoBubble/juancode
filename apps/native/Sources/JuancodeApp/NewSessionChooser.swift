@@ -35,7 +35,7 @@ struct NewSessionSheet: View {
         .onAppear {
             guard !resolved else { return }
             seed = model.newSessionTarget()
-            project = model.selection
+            project = model.currentSessionId
                 .flatMap { sel in (model.sessions + model.externalSessions).first { $0.id == sel } }
                 .map { model.repoRoot(forSession: $0) }
             resolved = true

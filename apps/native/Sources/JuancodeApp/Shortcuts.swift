@@ -457,7 +457,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
             model.openEditorForSelection()
         }
     case .splitEditor:
-        if let sel = model.selection { model.toggleSplitEditor(sel) }
+        if !model.showingAgentMap, let sel = model.selection { model.toggleSplitEditor(sel) }
     case .togglePin:
         if let id = pinShortcutTarget(model: model, oracle: oracle) { model.togglePinned(id) }
     case .globalIssues: model.openOracleBeads()
@@ -471,7 +471,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         model.deepRefreshSelectedTerminal()
     case .toggleChanges: model.toggleChangesPanel()
     case .openChangesForCurrentSession:
-        if let id = model.selection { model.openChanges(for: id) }
+        if let id = model.currentSessionId { model.openChanges(for: id) }
     case .githubView: model.toggleGitHubView()
     case .toggleProjects: model.toggleProjectsSidebar()
     case .findInTerminal: model.showFindBar()
@@ -498,7 +498,8 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         // (juancode-wlzn). A sheet, popover or other window keeps the stock Close below.
         if model.showingAgentMap, NSApp.keyWindow == nil || NSApp.keyWindow === model.hostWindow,
            model.hostWindow?.attachedSheet == nil, NSApp.modalWindow == nil {
-            if model.agentMapActivePanel != .assistant { model.agentMapPanelKeys?.handle(.close) }
+            if model.chainCoversMap { model.exitChain() }
+            else if model.agentMapActivePanel != .assistant { model.agentMapPanelKeys?.handle(.close) }
             return
         }
         let chat = model.selection.flatMap { id in oracle.oracleSessions.contains { $0.id == id } ? id : nil }
@@ -514,11 +515,11 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     }
 }
 
-/// The session ⇧⌃P acts on: the selected one. Shared by the shortcut and its menu item so the title
+/// The session ⇧⌃P acts on: the current one. Shared by the shortcut and its menu item so the title
 /// always names what the key will actually do.
 @MainActor
 func pinShortcutTarget(model: AppModel, oracle: OracleModel) -> String? {
-    model.selection
+    model.currentSessionId
 }
 
 /// Menu title for the pin command, flipped to "Unpin" once its target is pinned.

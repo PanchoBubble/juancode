@@ -105,6 +105,7 @@ struct AgentMapSplitPanes: View {
                     Text(facts.joined(separator: " · ")).font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
                 }
             }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            WorkspaceIconButton(label: "Swap panes", systemImage: "arrow.left.arrow.right") { model.swapSessionSplit(session.id) }
             WorkspaceIconButton(label: "Show only this session", systemImage: "arrow.up.left.and.arrow.down.right") { keep(session.id) }
             WorkspaceIconButton(label: "Close this pane", systemImage: "xmark") { keep(isFirst ? second.id : first.id) }
         }

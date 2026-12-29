@@ -17,6 +17,7 @@ import JuancodeWire
         app.sessions = sessions
         app.selection = "covered"
         app.showingAgentMap = true
+        app.agentMapLastSession = "left"
         app.agentMapTerminalHost = "left"
         app.openInSplit("right")
         // The split stays on the map: the covered Sessions view keeps its own selection.

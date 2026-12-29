@@ -97,10 +97,10 @@ struct CollapsedSidebarRail: View {
             .accessibilityLabel("\(count) · \(help)")
     }
 
-    /// The project the window is on: the map's focused project, else the selected session's.
+    /// The project the window is on: the map's focused project, else the open session's.
     private var currentProject: String? {
         if model.showingAgentMap, case let .project(root)? = model.agentMapFocusScope { return root }
-        guard !model.showingAgentMap, let id = model.selection, let cwd = model.liveSession(id)?.meta.cwd
+        guard let id = model.currentSessionId, let cwd = model.liveSession(id)?.meta.cwd
         else { return nil }
         return model.sidebarProjectKey(cwd)
     }

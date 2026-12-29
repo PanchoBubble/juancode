@@ -390,11 +390,11 @@ func installBackForwardMouse(model: AppModel, oracle: OracleModel, host: NSView)
 /// text fields and editor Ctrl motions keep their own input. Sheets disable the
 /// window shortcuts entirely.
 /// Whether the keyboard is in an editor: an in-place editor tab or overlay, or a
-/// terminal while an editor session (kind `.editor`) is the selection.
+/// terminal while an editor session (kind `.editor`) is the current one.
 @MainActor
 private func editorHasFocus(_ responder: NSResponder?, model: AppModel) -> Bool {
     if EditorKeyRouting.isEditor(responder) { return true }
-    guard responder is JuancodeTerminalResponder, let sel = model.selection else { return false }
+    guard responder is JuancodeTerminalResponder, let sel = model.currentSessionId else { return false }
     return model.isEditorSession(sel)
 }
 
@@ -482,7 +482,7 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             return true
         }
         // The map's session panel keys, from its terminal or the map; a text field keeps them.
-        if model.showingAgentMap, model.agentMapActivePanel != .assistant, let keys = model.agentMapPanelKeys, !(window.firstResponder is NSTextView),
+        if model.showingAgentMap, !model.chainCoversMap, model.agentMapActivePanel != .assistant, let keys = model.agentMapPanelKeys, !(window.firstResponder is NSTextView),
            let key = AgentMapPanelKey(event) {
             keys.handle(key)
             return true
@@ -504,7 +504,7 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
         // The selected session's in-place tabs: ⌘1 agent, ⌘2 editor, ⌃Tab flips.
         // Only once it has an editor, so without one the keys stay the pty's, and
         // never under the GitHub overlay, which owns ⌘1-3 for its own tabs.
-        if !model.showingGitHub, let sel = model.selection, model.editorTabs.hasEditor(sel) {
+        if !model.showingGitHub, !model.showingAgentMap, let sel = model.selection, model.editorTabs.hasEditor(sel) {
             if mods == .command, let tab = ["1": SessionPaneTab.agent, "2": .editor][event.charactersIgnoringModifiers ?? ""] {
                 model.showSessionTab(tab, for: sel)
                 return true

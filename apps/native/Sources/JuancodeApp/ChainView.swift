@@ -525,7 +525,7 @@ private struct LinkedSessionButton: View {
                 if let slug = model.chainView?.slug, model.chains[slug]?.contains(tab) == true {
                     model.selectChainMember(tab)
                 } else {
-                    model.selection = sessionId
+                    model.openOnAgentMap(sessionId)
                 }
             } label: {
                 Label(meta.title, systemImage: model.isLive(sessionId) ? "terminal.fill" : "terminal")

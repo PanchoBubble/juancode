@@ -394,6 +394,7 @@ struct AgentMapView: View {
                             }
                         }
                         .frame(width: sw, height: panelHeight)
+                        .modifier(SessionSplitDrop(target: pebble.id, enabled: !coveringTerminal))
                         .overlay(alignment: .leading) {
                             DragResizeHandle(axis: .vertical,
                                              value: Binding(get: { sw }, set: { w in
@@ -611,10 +612,10 @@ struct AgentMapView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// The selected session's pair, when both of its sessions are on the map.
+    /// The selected session's pair, on the canvas or not.
     private func splitPair(_ session: MapSession) -> (pair: SessionPair, first: MapSession, second: MapSession)? {
         guard let pair = model.sessionPair(for: session.id),
-              let first = model.sessionOnAgentMap(pair.first), let second = model.sessionOnAgentMap(pair.second),
+              let first = model.panelSession(pair.first), let second = model.panelSession(pair.second),
               first.id == pair.first, second.id == pair.second else { return nil }
         return (pair, first, second)
     }
@@ -665,6 +666,18 @@ struct AgentMapView: View {
             }
             // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
             .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
+            // The chain view covers the map: its terminal gives up the keyboard, and
+            // takes it back when the chain view uncovers it.
+            .onChange(of: model.chainCoversMap, initial: true) { was, covered in
+                if covered {
+                    focused = false
+                    if let window = model.hostWindow, window.firstResponder is JuancodeTerminalResponder {
+                        window.makeFirstResponder(nil)
+                    }
+                } else if was {
+                    if selected != nil { model.focusTerminal() } else { focused = true }
+                }
+            }
             // Keep design listings and SSE events active while the map is open so new/updated
             // .fig docs light up the top-bar Designs badge without opening Designs first.
             .task(id: model.designProjects) { await model.designs.poll(projects: model.designProjects) }

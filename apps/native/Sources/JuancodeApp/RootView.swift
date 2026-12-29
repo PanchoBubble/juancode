@@ -59,6 +59,7 @@ private struct GlobalToolbarHost: View {
                 if model.showingAgentMap {
                     ToolbarItem(placement: .primaryAction) {
                         HStack(spacing: 8) {
+                            ChainVisitChip()
                             AgentMapToolbar()
                             ToolsMenu()
                         }
@@ -1055,6 +1056,30 @@ private struct SidebarColumn: View {
     }
 }
 
+/// The way back to the chain, and out of it, while one of its sessions is showing in
+/// the panel. In the titlebar, so it never takes height from the terminal.
+private struct ChainVisitChip: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Shortcuts.self) private var shortcuts
+
+    var body: some View {
+        if !model.chainCoversMap, let open = model.chainView, let chain = model.chains[open.slug] {
+            HStack(spacing: 4) {
+                Button { model.selectChainOverview() } label: {
+                    ChainBadge(chain: chain, opens: false, size: 11)
+                }
+                .help("Show the \(chain.name) overview")
+                Button { model.exitChain() } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                }
+                .accessibilityLabel("Leave chain")
+                .help("Leave the chain and go back to where you were (\(shortcuts.binding(for: .toggleChain).display))")
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
 /// Shared shell navigation. Use the existing destinations so history, PTYs and
 /// split/sidebar state survive switching between the map and terminal.
 private struct WorkspaceViewSwitcher: View {
@@ -1064,7 +1089,7 @@ private struct WorkspaceViewSwitcher: View {
         HStack(spacing: 2) {
             WorkspaceIconButton(label: "Map", systemImage: "point.3.connected.trianglepath.dotted",
                                 isSelected: model.showingAgentMap) {
-                if !model.showingAgentMap { model.openAgentMap() }
+                model.openAgentMap()
             }
             WorkspaceIconButton(label: "Terminal", systemImage: "terminal",
                                 isSelected: !model.showingAgentMap) {
@@ -4045,38 +4070,29 @@ struct DetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The open chain and its showing member, while a chain view is open.
-    private var openChain: (chain: Chain, member: ChainMember?)? {
-        guard let open = model.chainView, let chain = model.chains[open.slug] else { return nil }
-        return (chain, open.selected.flatMap { chain.member($0) })
-    }
-
-    /// A chain tab that is not a live session pane, drawn as a card over the content.
-    private func chainCard(_ member: ChainMember?) -> ChainMember? {
-        guard let member else { return nil }
-        if member.kind != .session { return member }
-        if model.isOracleSession(member.ref) { return member }
-        return model.sessions.contains { $0.id == member.ref } ? nil : member
+    /// The chain view over Agents at work: its tab strip, then the overview or the
+    /// showing member's card. It overlays the map, so the panel's terminal keeps its size.
+    @ViewBuilder
+    private var chainOverlay: some View {
+        if model.chainCoversMap, let open = model.chainView, let chain = model.chains[open.slug] {
+            let member = open.selected.flatMap { chain.member($0) }
+            VStack(spacing: 0) {
+                ChainTabStrip(chain: chain, selected: member?.memberRef)
+                Divider()
+                if let member {
+                    ChainMemberCard(member: member).id(member.memberRef)
+                } else {
+                    ChainOverviewView(chain: chain).id(chain.slug)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     var body: some View {
-        let chain = openChain
         let overlayAnimation = WorkspaceOverlayMotion.animation(reduceMotion: reduceMotion)
         let showingSavedOutput = !model.showingAgentMap && model.savedOutput != nil
-        // The chain strip sits above the content rather than in the
-        // ZStack, and the ZStack keeps its place in this VStack whether or not a chain
-        // is open, so opening one never remounts the session container below.
-        VStack(spacing: 0) {
-            if let chain {
-                ChainTabStrip(chain: chain.chain, selected: chain.member?.memberRef)
-                Divider()
-            }
-            if let chain, chain.member == nil {
-                ChainOverviewView(chain: chain.chain)
-            } else {
-                content(chainCard: chainCard(chain?.member), overlayAnimation: overlayAnimation)
-            }
-        }
+        content(overlayAnimation: overlayAnimation)
         .overlay(alignment: .trailing) {
             ZStack(alignment: .trailing) {
                 if !model.showingAgentMap, let item = model.savedOutput {
@@ -4091,7 +4107,7 @@ struct DetailView: View {
         }
     }
 
-    private func content(chainCard: ChainMember?, overlayAnimation: Animation?) -> some View {
+    private func content(overlayAnimation: Animation?) -> some View {
         // The GitHub view overlays the session content in a ZStack rather than
         // replacing it: the container underneath must stay MOUNTED so the
         // keep-alive terminal panes survive (juancode-073, juancode-2t6).
@@ -4113,7 +4129,7 @@ struct DetailView: View {
                 // create keeps it mounted under the placeholder for the same reason:
                 // remounting rebuilt every pooled pane, and their focus-on-appear
                 // raced the new session's.
-                SessionContainer(meta: meta, chromeShown: pending == nil && chainCard == nil
+                SessionContainer(meta: meta, chromeShown: pending == nil
                                  && !model.showingGitHub && !model.showingBeads && !model.showingBrief && !model.showingAgentMap
                                  && model.designs.shown == nil && !model.showingDiffReview)
                     .opacity(pending == nil ? 1 : 0)
@@ -4127,10 +4143,6 @@ struct DetailView: View {
             }
             if let pending {
                 PendingSessionCard(pending: pending)
-            }
-            if let chainCard {
-                ChainMemberCard(member: chainCard)
-                    .id(chainCard.memberRef)
             }
             if model.showingGitHub {
                 GitHubView()
@@ -4159,7 +4171,10 @@ struct DetailView: View {
             if model.showingAgentMap {
                 AgentMapView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.terminalDropsAllowed, !model.chainCoversMap)
                     .zIndex(4)
+                chainOverlay
+                    .zIndex(4.5)
             }
             // Over the map, the map draws it under its own top bar (juancode-l4im.46).
             if let shown = model.designs.shown, !model.showingAgentMap {
@@ -4446,18 +4461,7 @@ struct SessionContainer: View {
                     pairDivider(frames: pairFrames, size: geo.size)
                 }
                 // Where a session dragged in from the sidebar would land.
-                if let zone = dropZone {
-                    let r = zone.rect(in: geo.size).insetBy(dx: 4, dy: 4)
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.accentColor.opacity(0.16))
-                        .overlay(RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 2))
-                        .frame(width: max(0, r.width), height: max(0, r.height))
-                        .padding(.leading, r.minX)
-                        .padding(.top, r.minY)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
+                if let zone = dropZone { SessionDropZoneHint(zone: zone, size: geo.size) }
 
                 // Keep-alive bottom panel, pinned to the bottom edge and slid in from
                 // below via a transform. Once this folder has shells the panel stays
@@ -5058,64 +5062,6 @@ private struct SessionPairHeader: View {
         return Button(title) { model.showSessionTab(item, for: id) }
             .padding(4)
             .background(active ? Color.appHairline(0.14) : .clear, in: RoundedRectangle(cornerRadius: 4))
-    }
-}
-
-/// Drops a sidebar session row on the open pane to show the two together
-/// (juancode-8rk). The zone follows the pointer; the payload, the dragged row's
-/// session id, is read once on enter so a project header or text from another app
-/// never offers a split, and again on drop.
-private struct SessionSplitDropDelegate: DropDelegate {
-    let size: CGSize
-    let enabled: Bool
-    let isSession: @MainActor (String) -> Bool
-    @Binding var zone: SessionDropZone?
-    let onDrop: @MainActor (String, SessionDropZone) -> Void
-
-    func validateDrop(info: DropInfo) -> Bool {
-        enabled && info.hasItemsConforming(to: [.text])
-    }
-
-    func dropEntered(info: DropInfo) {
-        guard validateDrop(info: info) else { return }
-        withAnimation(.easeOut(duration: 0.12)) { zone = SessionDropZone.at(info.location, in: size) }
-        // Withdraw the offer once the payload turns out not to be another session. A
-        // payload that can't be read until the drop keeps it; the drop re-checks.
-        load(info) { id in
-            if let id, !isSession(id) { zone = nil }
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard validateDrop(info: info), zone != nil else { return DropProposal(operation: .forbidden) }
-        let next = SessionDropZone.at(info.location, in: size)
-        if next != zone { withAnimation(.easeOut(duration: 0.12)) { zone = next } }
-        return DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        withAnimation(.easeOut(duration: 0.12)) { zone = nil }
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard let landed = zone else { return false }
-        zone = nil
-        load(info) { id in
-            guard let id, isSession(id) else { return }
-            onDrop(id, landed)
-        }
-        return true
-    }
-
-    private func load(_ info: DropInfo, _ then: @escaping @MainActor (String?) -> Void) {
-        guard let provider = info.itemProviders(for: [.text]).first else {
-            then(nil)
-            return
-        }
-        _ = provider.loadTransferable(type: String.self) { result in
-            let id = try? result.get()
-            Task { @MainActor in then(id) }
-        }
     }
 }
 
