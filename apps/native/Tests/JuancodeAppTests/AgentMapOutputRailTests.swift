@@ -7,7 +7,7 @@ import JuancodeCore
 
 /// Container regression: compact tools and decisions must not relinquish the PTY host.
 @MainActor @Suite(.serialized) struct AgentMapOutputRailTests {
-    @Test func compactOverlaysKeepSessionMountedAcrossPanelsAndResize() async throws {
+    @Test func inboxKeepsSessionMountedAcrossPanelsAndResize() async throws {
         _ = NSApplication.shared
         let meta = SessionMeta(id: "compact-rail-live", provider: .codex, cwd: "/tmp", title: "Reconnect PTY",
             status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
@@ -119,6 +119,8 @@ import JuancodeCore
             #expect(app.agentMapInboxOpen == expected)
             #expect(self.terminal(in: host) === terminal)
         }
+        app.agentMap(.inbox)
+        await Nap.ms(350)
         app.agentMap(.tickets)
         await Nap.ms(650)
         #expect(app.agentMapTerminalHost == meta.id)
@@ -129,7 +131,15 @@ import JuancodeCore
             #expect(app.assistantQuestions.map(\.id) == [question.id])
             #expect(app.agentMapTerminalHost == meta.id)
             #expect(self.terminal(in: host) === terminal)
+            #expect(app.agentMapInboxOpen == true)
             try capture(host, "desktop-\(command)")
+            window.setContentSize(CGSize(width: 860, height: 800))
+            await Nap.ms(350)
+            #expect(app.agentMapInboxOpen == true)
+            #expect(self.terminal(in: host) === terminal)
+            try capture(host, "half-\(command)")
+            window.setContentSize(CGSize(width: 1440, height: 800))
+            await Nap.ms(350)
         }
         #expect(window.makeFirstResponder(terminal.terminal))
         app.agentMap(.brief)
@@ -143,26 +153,34 @@ import JuancodeCore
         await Nap.ms(650)
         #expect(app.agentMapActivePanel == nil)
         #expect(self.terminal(in: host) === terminal)
+        app.agentMap(.inbox)
+        await Nap.ms(350)
         window.setContentSize(CGSize(width: 540, height: 540))
         await Nap.ms(400)
         #expect(app.agentMapTerminalHost == meta.id)
         #expect(self.terminal(in: host) === terminal)
         #expect(app.agentMapInboxOpen == false)
         #expect(window.makeFirstResponder(terminal.terminal))
-        for width in [2576, 1728, 1280, 860] {
+        for width in [2576, 1728, 1280, 600, 860] {
             window.setContentSize(CGSize(width: width, height: 800))
             await Nap.ms(350)
             #expect(window.firstResponder === terminal.terminal)
             #expect(self.terminal(in: host) === terminal && app.agentMapLastSession == meta.id)
             try capture(host, "session-\(width)")
-            if width == 1728 {
+            if width <= 1728 {
                 let size = terminal.terminal.frame.size
                 app.agentMap(.inbox)
                 await Nap.ms(300)
                 #expect(app.agentMapInboxOpen == true)
-                #expect(terminal.terminal.frame.size == size)
-                window.sendEvent(escape)
+                #expect(window.firstResponder === terminal.terminal)
+                #expect(self.terminal(in: host) === terminal)
+                let frame = terminal.terminal.convert(terminal.terminal.bounds, to: host)
+                #expect(frame.maxX <= host.bounds.width - 280)
+                if width <= 1280 { #expect(frame.width < size.width) }
+                try capture(host, "inbox-\(width)")
+                #expect(window.performKeyEquivalent(with: shortcut))
                 await Nap.ms(300)
+                #expect(terminal.terminal.frame.size == size)
                 #expect(app.agentMapInboxOpen == false)
                 #expect(window.firstResponder === terminal.terminal)
             }
@@ -170,6 +188,9 @@ import JuancodeCore
         try await click(x: 52, fromTop: 24)
         #expect(app.agentMapLastSession == nil)
         try capture(host, "active-860")
+        app.agentMap(.inbox)
+        await Nap.ms(350)
+        try capture(host, "active-inbox-860")
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }
 

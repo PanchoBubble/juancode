@@ -175,6 +175,7 @@ struct AgentMapView: View {
     /// writing it redraws nothing (juancode-m3mt.17).
     private final class Latest {
         var containerWidth = 0.0
+        var toolRoom = 0.0
         var frame: Frame?
     }
     @State private var latest = Latest()
@@ -208,10 +209,12 @@ struct AgentMapView: View {
     /// Follow the repo of the session selected in the sidebar.
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
-    private static let inboxBesideWidth = 1900.0
+    // Keep at least 320 points for content and 280 for the inbox.
+    private static let inboxBesideWidth = 600.0
+    private static let wideWindow = 1900.0
     @State private var activeCount = 0
     @State private var compactInboxOpen = false
-    /// The output inbox beside the list in a wide window; a narrow one overlays it.
+    /// Only wide windows remember the preference and default to open.
     @AppStorage("agentMap.outputs.open") private var wideInboxOpen = true
     @FocusState private var inboxFocused: Bool
     // The PRs panel (juancode-l4im.9).
@@ -275,16 +278,18 @@ struct AgentMapView: View {
             let design = model.designs.shown
             let tab = panel ?? (design != nil ? .designs : nil)
             let total = outer.size.width
-            let compact = total < 1080
             let overlayInbox = total < Self.inboxBesideWidth
-            let singleColumn = total < AgentMapPanelWidth.singleColumnBelow
             let pebble = selectedSession
             let split = pebble.flatMap(splitPair)
-            let inboxOpen = overlayInbox ? compactInboxOpen : wideInboxOpen
-            let inboxWidth = min(360, total)
-            let railWidth = !overlayInbox && wideInboxOpen ? inboxWidth : 0
+            let inboxOpen = total < Self.wideWindow ? compactInboxOpen : wideInboxOpen
+            let drawerOpen = overlayInbox && inboxOpen
+            let inboxWidth = overlayInbox ? min(360, total)
+                : min(360, max(280, total - AgentMapPanelWidth.singleColumnBelow))
+            let railWidth = !overlayInbox && inboxOpen ? inboxWidth : 0
             let freeWidth = split == nil ? panelFreeWidth : splitFreeWidth
-            let toolRoom = compact ? total : max(0, total - railWidth)
+            let toolRoom = total - railWidth
+            let compact = toolRoom < 1080
+            let singleColumn = toolRoom < AgentMapPanelWidth.singleColumnBelow
             let toolWidth: Double = switch tab {
             case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, toolRoom)), toolRoom)
             case .tickets: toolRoom
@@ -292,11 +297,11 @@ struct AgentMapView: View {
             case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: toolRoom, besideSession: !compact && pebble != nil)
             case nil: 0
             }
-            let tw = compact ? 0 : railWidth + toolWidth
+            let tw = railWidth + (compact ? 0 : toolWidth)
             let replacesCanvas = tab == .tickets || tab == .designs || tab == .assistant
-            let coveringTerminal = (overlayInbox && compactInboxOpen) || (compact && tab != nil) || replacesCanvas
+            let coveringTerminal = drawerOpen || (compact && tab != nil) || replacesCanvas
             // Tools that replace the canvas retain the existing terminal underneath.
-            let terminalInset = replacesCanvas && !compact ? railWidth : tw
+            let terminalInset = replacesCanvas ? railWidth : tw
             // What the session panel may take: the whole window, or what the side panel leaves.
             let room = total - terminalInset
             let preferred = split != nil && freeWidth == 0 ? room - AgentMapPanelWidth.mapAtWork : freeWidth
@@ -304,27 +309,24 @@ struct AgentMapView: View {
                 : singleColumn ? room : panelWidth.width(in: total, free: preferred, beside: terminalInset)
             let backCount = singleColumn ? activeCount : nil
             let pw = tw + (replacesCanvas ? 0 : sw)
-            let savedWidth = model.savedOutput != nil ? panelWidth.width(in: total, free: panelFreeWidth) : 0
+            let savedWidth = model.savedOutput != nil ? panelWidth.width(in: toolRoom, free: panelFreeWidth) : 0
             let stableMapWidth = toolRoom
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
-            let visibleMapWidth = max(0, total - max(pw, savedWidth))
+            let visibleMapWidth = max(0, total - max(pw, railWidth + savedWidth))
             let mapTrailingInset = singleColumn ? 0 : max(0, stableMapWidth - visibleMapWidth)
-            let mapCovered = Self.isMapCovered(
-                totalWidth: total, compact: compact, tab: tab, designShown: design != nil,
-                compactInboxOpen: compactInboxOpen, replacesCanvas: replacesCanvas,
-                railWidth: compact ? inboxWidth : railWidth, toolWidth: toolWidth, sessionWidth: sw,
-                panelWidthSum: pw, savedWidth: savedWidth, showingDiffReview: model.showingDiffReview
-            )
+            let mapCovered = design != nil || model.showingDiffReview || visibleMapWidth <= 0
+                || (compact && toolWidth >= toolRoom) || (drawerOpen && inboxWidth >= total)
             let tuckedCovered = Self.isTuckedHandleCovered(
                 showingDiffReview: model.showingDiffReview,
                 savedOutputOpen: model.savedOutput != nil,
                 savedWidth: savedWidth,
-                trailingOffset: tw
+                trailingOffset: tw - railWidth
             )
-            let _ = { latest.containerWidth = total; latest.frame = f }()
+            let _ = { latest.containerWidth = total; latest.toolRoom = toolRoom; latest.frame = f }()
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
                                                   tucked: tucks.ids,
-                                                  compactInboxOpen: overlayInbox && compactInboxOpen,
+                                                  compactInboxOpen: drawerOpen,
+                                                  besideInboxOpen: railWidth > 0,
                                                   savedOutputOpen: model.savedOutput != nil)
             let panelAnimation = AgentMapPanelMotion.animation(reduceMotion: reduceMotion)
             let panelResizing = !reduceMotion && panelMotion.sessionOpen
@@ -445,21 +447,21 @@ struct AgentMapView: View {
                                         .offset(x: -7)
                                 }
                             }
-                            .offset(x: compact ? 0 : -railWidth)
-                            .opacity(overlayInbox && compactInboxOpen ? 0 : 1)
-                            .allowsHitTesting(!overlayInbox || !compactInboxOpen)
-                            .accessibilityHidden(overlayInbox && compactInboxOpen)
+                            .offset(x: -railWidth)
+                            .opacity(drawerOpen ? 0 : 1)
+                            .allowsHitTesting(!drawerOpen)
+                            .accessibilityHidden(drawerOpen)
                             .transition(.move(edge: .trailing))
                             .zIndex(2)
                     }
                     // Keep the inbox mounted so drafts, pagination and pending read commits survive toggles.
                     if total > 0 {
                         WorkspaceOutputRail(openSession: { id in
-                            compactInboxOpen = false
+                            if drawerOpen { compactInboxOpen = false }
                             model.openOnAgentMap(id)
                         })
                             .frame(width: inboxWidth, height: panelHeight)
-                            .focusable(overlayInbox && inboxOpen).focused($inboxFocused).focusEffectDisabled()
+                            .focusable(drawerOpen).focused($inboxFocused).focusEffectDisabled()
                             .offset(x: inboxOpen ? 0 : inboxWidth)
                             .allowsHitTesting(inboxOpen)
                             .accessibilityHidden(!inboxOpen)
@@ -483,6 +485,7 @@ struct AgentMapView: View {
                         SavedResultViewer(item: item)
                             .id(item.id)
                             .frame(width: savedWidth, height: panelHeight)
+                            .offset(x: -railWidth)
                             .transition(.move(edge: .trailing))
                             .zIndex(3)
                     }
@@ -493,12 +496,12 @@ struct AgentMapView: View {
                 .onChange(of: inboxOpen, initial: true) { _, open in
                     model.agentMapInboxOpen = open
                 }
-                .onChange(of: compactInboxOpen) { _, open in
+                .onChange(of: drawerOpen) { _, open in
                     inboxFocused = open
                     if !open && tab == nil, !model.shellFocusPending { model.focusTerminal() }
                 }
                 .onChange(of: panel) { _, tab in
-                    compactInboxOpen = false
+                    if drawerOpen { compactInboxOpen = false }
                     if tab == .assistant {
                         model.savedOutputId = nil
                         // The covered PTY stays mounted, but must relinquish the keyboard.
@@ -522,7 +525,7 @@ struct AgentMapView: View {
                 }
                 // Esc steps back through active drawers, branch/focus state, selection, then off the map.
                 .onExitCommand {
-                    if overlayInbox && compactInboxOpen {
+                    if drawerOpen {
                         compactInboxOpen = false
                     } else if focusScope != nil {
                         focusScope = nil
@@ -562,7 +565,7 @@ struct AgentMapView: View {
         }
         .onChange(of: model.agentMapNavigationToken) { _, _ in
             guard model.designs.shown == nil, !model.showingDiffReview else { return }
-            compactInboxOpen = false
+            if latest.containerWidth < Self.inboxBesideWidth { compactInboxOpen = false }
             if let id = selected {
                 panel = nil
                 sessionTabOf = id
@@ -777,32 +780,6 @@ struct AgentMapView: View {
                 deferResize: deferResize, backCount: backCount
             )
         }
-    }
-
-    /// True when an opaque panel or viewer completely covers the map canvas so the
-    /// running-agent animation layer should pause/unmount.
-    nonisolated static func isMapCovered(
-        totalWidth: Double,
-        compact: Bool,
-        tab: MapPanelTab?,
-        designShown: Bool,
-        compactInboxOpen: Bool,
-        replacesCanvas: Bool,
-        railWidth: Double,
-        toolWidth: Double,
-        sessionWidth: Double,
-        panelWidthSum: Double,
-        savedWidth: Double,
-        showingDiffReview: Bool
-    ) -> Bool {
-        guard totalWidth > 0 else { return true }
-        if designShown || showingDiffReview { return true }
-        let overlayWidth = compact
-            ? max(compactInboxOpen ? railWidth : (tab != nil ? toolWidth : 0),
-                  replacesCanvas ? 0 : sessionWidth,
-                  savedWidth)
-            : max(panelWidthSum, savedWidth)
-        return overlayWidth >= totalWidth
     }
 
     /// True when an overlay at higher z-index completely obscures the tucked-session handle.
@@ -1033,7 +1010,7 @@ struct AgentMapView: View {
     private func showTerminalPanel(_ id: String) {
         model.beginNavigationChange()
         defer { model.endNavigationChange() }
-        compactInboxOpen = false
+        if latest.containerWidth < Self.inboxBesideWidth { compactInboxOpen = false }
         model.savedOutputId = nil
         panel = nil
         sessionTabOf = id
@@ -1158,7 +1135,7 @@ struct AgentMapView: View {
         case .find: model.showingJumpPalette = true
         case let .go(hit): find(hit, f)
         case .needsYou:
-            if latest.containerWidth < Self.inboxBesideWidth {
+            if latest.containerWidth < Self.wideWindow {
                 compactInboxOpen = true
                 return
             }
@@ -1178,10 +1155,10 @@ struct AgentMapView: View {
             model.openOnAgentMap(sessionId)
         case .showShell:
             // PRs sit beside the shells in a wide window; everything else covers them.
-            compactInboxOpen = false
+            if latest.containerWidth < Self.inboxBesideWidth { compactInboxOpen = false }
             model.savedOutputId = nil
             model.designs.shown = nil
-            if panel != .prs || latest.containerWidth < 1080 { panel = nil }
+            if panel != .prs || latest.toolRoom < 1080 { panel = nil }
             focused = false
         case .designs:
             // Open: back to the map. Else the Designs tab, with the last design reopened over the
@@ -1201,7 +1178,7 @@ struct AgentMapView: View {
     }
 
     private func toggleInbox() {
-        if latest.containerWidth < Self.inboxBesideWidth { compactInboxOpen.toggle() }
+        if latest.containerWidth < Self.wideWindow { compactInboxOpen.toggle() }
         else { wideInboxOpen.toggle() }
     }
 

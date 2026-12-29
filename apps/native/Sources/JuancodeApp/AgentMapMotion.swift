@@ -28,6 +28,7 @@ struct AgentMapPanelMotion: Equatable {
     var tucked: [String] = []
     /// Compact-mode output rail drawer open state.
     var compactInboxOpen: Bool = false
+    var besideInboxOpen: Bool = false
     /// Saved-output drawer open state on the map.
     var savedOutputOpen: Bool = false
 
