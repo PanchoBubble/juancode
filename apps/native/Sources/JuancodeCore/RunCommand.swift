@@ -75,7 +75,7 @@ public enum RunCommand {
     }
 
     /// Write the mirror atomically; failures are ignored, it is a convenience copy.
-    public static func writeMirror(_ byProject: [String: Pair], to path: String = mirrorPath) {
+    public static func writeMirror(_ byProject: [String: Pair], to path: String) {
         let url = URL(fileURLWithPath: path)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)

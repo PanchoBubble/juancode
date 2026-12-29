@@ -24,7 +24,6 @@ import JuancodeWire
         }
         #expect(lane(mixed, age: 3 * day) == .active)
         #expect(lane(idle, age: 3 * day, needsYou: true) == .needsYou)
-        #expect([idle.standing, exited.standing, mixed.standing] == ["Idle", "Exited", "Waiting on agents"])
     }
 
     /// Finished work the owner has not opened stays Active at any age, unless they moved it themselves.

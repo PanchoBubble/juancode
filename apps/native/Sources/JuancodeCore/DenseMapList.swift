@@ -27,11 +27,6 @@ public enum DenseMapList {
         public var active: [MapSession] { sessions.filter { !DenseMapList.isFinished($0) } }
         /// The footer's children after the lead, running first then most recently active.
         public var children: [MapSession] { Array(sessions.dropFirst()) }
-        /// Running children oldest first, so activity ticks never reorder the names on the card.
-        public func runningChildren(startedAt: (MapSession) -> Int) -> [MapSession] {
-            children.filter(DenseMapList.isWorking).sorted { (startedAt($0), $0.id) < (startedAt($1), $1.id) }
-        }
-
         public func contains(sessionId: String?) -> Bool {
             guard let sessionId else { return false }
             return sessions.contains { $0.id == sessionId || $0.predecessors.contains(sessionId) }

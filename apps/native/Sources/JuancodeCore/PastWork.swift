@@ -63,15 +63,6 @@ public struct LaneMove: Codable, Equatable, Sendable {
     }
 }
 
-extension DenseMapList.Card {
-    /// What an Active card that asks nothing says it is doing.
-    public var standing: String {
-        if sessions.first.map(DenseMapList.isWorking) == true { return "Working" }
-        if sessions.contains(where: DenseMapList.isWorking) { return "Waiting on agents" }
-        return sessions.contains { !$0.status.processGone } ? "Idle" : "Exited"
-    }
-}
-
 /// "3 sessions · $9.76 · lead 52%": what a card says about its sessions.
 public struct WorkFacts: Equatable, Sendable {
     public var sessions: Int

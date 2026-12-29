@@ -51,9 +51,12 @@ struct AgentMapDenseList: View {
 
     /// The cards of one render, sorted into lanes, with what every card needs looked up once.
     private struct Lanes {
-        /// Asking, working, active within 24h or not opened since it finished, in a fixed order; `needsYou` marks the ones that wait on the owner.
+        /// Asking, working, active within 24h or not opened since it finished, in a fixed order;
+        /// `attention` marks Needs you and Blocked.
         var active: [DenseMapList.Card] = []
-        var needsYou: Set<String> = []
+        var attention: Set<String> = []
+        /// The Inbox's Needs you count for the shown project.
+        var asks = 0
         /// An active card's own project, and how many others its sessions work in.
         var projectOf: [String: (main: String?, others: Int)] = [:]
         var past: [PastWorkEntry] = []
@@ -202,7 +205,7 @@ struct AgentMapDenseList: View {
             switch lane {
             case .needsYou:
                 out.active.append(card)
-                out.needsYou.insert(card.id)
+                out.attention.insert(card.id)
             case .active: out.active.append(card)
             case .past:
                 out.past.append(PastWorkEntry(
@@ -231,9 +234,13 @@ struct AgentMapDenseList: View {
         }
         for session in model.agentMap.sessions where !movedSessions.contains(session.id) {
             guard let root = roots[session.id], tiles[root] != nil else { continue }
-            if session.status.state == .needsYou { tiles[root]!.needsYou += 1 }
             if DenseMapList.isWorking(session) { tiles[root]!.working += 1 }
         }
+        let needs = WorkspaceNeedsYou(model, project: nil)
+        for id in needs.questions.compactMap(\.sessionId) + needs.sessions.map(\.id) {
+            if let root = roots[id], tiles[root] != nil { tiles[root]!.needsYou += 1 }
+        }
+        out.asks = model.agentMapProject.map { WorkspaceNeedsYou(model, project: $0).count } ?? needs.count
         out.projects = tiles.values.sorted {
             ($0.open > 0 ? 1 : 0, $0.updatedAt, $0.id) > ($1.open > 0 ? 1 : 0, $1.updatedAt, $1.id)
         }
@@ -306,8 +313,8 @@ struct AgentMapDenseList: View {
             HStack(spacing: 7) {
                 Text("Active").font(.system(size: 13, weight: .semibold))
                 Text("\(lanes.active.count)").font(.system(size: 13).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
-                if !lanes.needsYou.isEmpty {
-                    Text("· \(lanes.needsYou.count) need\(lanes.needsYou.count == 1 ? "s" : "") you").font(.system(size: 12, weight: .semibold))
+                if lanes.asks > 0 {
+                    Text("· \(lanes.asks) need\(lanes.asks == 1 ? "s" : "") you").font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(AgentMapStyle.color(.needsYou))
                 }
                 Spacer(minLength: 4)
@@ -464,10 +471,11 @@ struct AgentMapDenseList: View {
 
     /// Whose it is and where it stands, then one line: the question, or what is running.
     private func activeCard(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
-        let needsYou = lanes.needsYou.contains(card.id)
-        let request = needsYou ? ask(card) : nil
+        let attention = lanes.attention.contains(card.id)
+        let row = model.sessionRow(card, action: action)
+        let request = attention ? ask(card) : nil
         return VStack(alignment: .leading, spacing: 4) {
-            cardTop(card, lanes: lanes, request: request).frame(height: 20)
+            cardTop(card, lanes: lanes, row: row, request: request).frame(height: 20)
             HStack(spacing: 8) {
                 if let lead = card.sessions.first {
                     AgentMapListSessionIcon(session: lead, size: 20, open: { openSession(lead.id) })
@@ -484,20 +492,24 @@ struct AgentMapDenseList: View {
                 CardPaneBadge(card: card, panes: panes)
             }.frame(height: 20)
             Group {
-                if let request { askLine(request) } else { runningLine(card) }
+                if let request {
+                    askLine(request)
+                } else {
+                    Text(row?.line ?? " ").lineLimit(1).foregroundStyle(AgentMapStyle.labelDim).help(row?.line ?? "")
+                }
             }.frame(maxWidth: .infinity, alignment: .leading).frame(height: 20)
             cardFooter(card)
         }
         .padding(.horizontal, 10).frame(height: Self.cardHeight)
-        .modifier(WorkCard(selected: needsYou || isOpen(card)))
+        .modifier(WorkCard(selected: attention || isOpen(card)))
         .contextMenu { cardMenu(card, watched: lanes.watched.contains(card.id), active: true) }
         .overlay { SecondaryClick(id: card.terminalSessionId ?? card.sessions.first?.id, split: splitSession) }
     }
 
-    private func cardTop(_ card: DenseMapList.Card, lanes: Lanes, request: Request?) -> some View {
+    private func cardTop(_ card: DenseMapList.Card, lanes: Lanes, row: WorkRow?, request: Request?) -> some View {
         let project = lanes.projectOf[card.id]
         let others = project?.others ?? 0
-        let working = card.sessions.first.map(DenseMapList.isWorking) == true
+        let working = row?.status == .working
         return HStack(spacing: 6) {
             if let project = project?.main { ProjectIconArtwork(project: project) }
             Text(project?.main.map(MapProjects.name) ?? "Assistant").fontWeight(.semibold)
@@ -506,14 +518,14 @@ struct AgentMapDenseList: View {
             Spacer(minLength: 4)
             Group {
                 if let request {
-                    Button("Needs you", action: request.action)
+                    Button(row?.status.label ?? "Needs you", action: request.action)
                         .buttonStyle(WorkButtonStyle(kind: .primary, height: 20))
                         .help(request.help)
                 } else {
                     HStack(spacing: 5) {
                         Circle().strokeBorder(working ? AgentMapStyle.color(.working) : AgentMapStyle.label.opacity(0.75), lineWidth: working ? 3.5 : 1.5)
                             .frame(width: 7, height: 7)
-                        Text(card.standing).foregroundStyle(AgentMapStyle.label.opacity(0.75))
+                        Text(row?.status.label ?? "").foregroundStyle(AgentMapStyle.label.opacity(0.75))
                     }
                 }
             }.fixedSize()
@@ -540,7 +552,7 @@ struct AgentMapDenseList: View {
         }
         guard let blocked = card.sessions.first(where: { ChainStatus.of($0).reason != nil }),
               let reason = ChainStatus.of(blocked).reason else { return nil }
-        return Request(text: "Blocked · \(reason)", help: "\(blocked.title): \(reason)", hint: "blocked:\(blocked.id)",
+        return Request(text: reason, help: "\(blocked.title): \(reason)", hint: "blocked:\(blocked.id)",
                        blocked: blocked) { openSession(blocked.id) }
     }
 
@@ -561,16 +573,6 @@ struct AgentMapDenseList: View {
                 }
             }
         }
-    }
-
-    /// The running child sessions by name; a session on its own says what it is doing.
-    private func runningLine(_ card: DenseMapList.Card) -> some View {
-        let metas = model.resultSessionsById
-        let running = card.runningChildren { metas[$0.id]?.createdAt ?? .max }
-        let own = card.sessions.first.flatMap(activity)
-        return Text(running.isEmpty ? own ?? " " : running.map(\.title).joined(separator: ", "))
-            .lineLimit(1).foregroundStyle(AgentMapStyle.labelDim)
-            .help(running.map(\.title).joined(separator: "\n"))
     }
 
     /// "1 running · 32 done  All ›", then what it cost and how full the lead's context is.
@@ -598,13 +600,6 @@ struct AgentMapDenseList: View {
             if let percent = facts.contextPercent { ContextUse(percent: percent) }
         }
         .lineLimit(1).frame(height: 14)
-    }
-
-    /// "Edit SidebarChainRow.swift" while a call runs, nil when the session is not working.
-    private func activity(_ session: MapSession) -> String? {
-        guard DenseMapList.isWorking(session) else { return nil }
-        guard let action = action(session.id) else { return nil }
-        return action.running ? [action.tool, action.target].compactMap { $0 }.joined(separator: " ") : "Thinking"
     }
 
     private func isOpen(_ card: DenseMapList.Card) -> Bool {
@@ -739,7 +734,7 @@ struct AgentMapDenseList: View {
             var c = c
             c.sessions = c.sessions.map { s in
                 let status = older ? ChainStatus.of(s, settled: true) : statuses[s.id] ?? ChainStatus.of(s)
-                guard [.failed, .stalled].contains(s.status.state), status == .done(endedEarly: true) else { return s }
+                guard [.failed, .stalled].contains(s.status.state), !status.needsAttention else { return s }
                 var s = s
                 s.status = MapStatus(state: .exited, processGone: true)
                 return s
@@ -753,9 +748,9 @@ struct AgentMapDenseList: View {
         return out
     }
 
-    /// The card's most urgent chain status (needs you, blocked, working, done, ended early).
+    /// The card's row status (`WorkRow`).
     static func status(_ card: DenseMapList.Card) -> ChainStatus? {
-        ChainStatus.rollup(card.sessions.map { ChainStatus.of($0) })
+        WorkRow.of(card.sessions)?.status
     }
 
     /// Each card's origin label ("Oracle" or its project, plus "N projects" when it spans several), by card id.
@@ -769,6 +764,14 @@ struct AgentMapDenseList: View {
             let source = group?.origin != nil ? "Oracle" : group?.project.map(MapProjects.name)
             return (card.id, [source, count > 1 ? "\(count) projects" : nil].compactMap { $0 }.joined(separator: " · "))
         }) { a, _ in a }
+    }
+}
+
+extension AppModel {
+    /// A top-level row's status and latest-activity line, with its open question filled in.
+    func sessionRow(_ card: DenseMapList.Card, action: (String) -> MapCurrentAction? = { _ in nil }) -> WorkRow? {
+        let question = AgentMapDenseList.latestQuestion(card, handoffs: assistantQuestions, prose: proseQuestions)
+        return WorkRow.of(card.sessions, question: question.map { OutputInbox.preview($0.text) }, action: action)
     }
 }
 
@@ -899,7 +902,7 @@ struct AgentMapSwarmBrowser: View {
                     Text("Needs you").fontWeight(.semibold).foregroundStyle(AgentMapStyle.ink)
                         .padding(.horizontal, 8).frame(height: 20).background(WorkspaceTheme.accent, in: RoundedRectangle(cornerRadius: 6))
                 } else {
-                    if active { Text(AgentMapStyle.name(state)) }
+                    if active { Text(ChainStatus.of(session).label) }
                     if let meta = model.resultSessionsById[session.id] {
                         Text(shortAge(meta.activityAt)).foregroundStyle(AgentMapStyle.labelDim)
                     }

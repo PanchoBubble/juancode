@@ -99,6 +99,8 @@ public struct MapSession: Equatable, Sendable, Identifiable {
     public var provider: ProviderId = .claude
     /// The process's exit code once it ended, nil while it runs or when unknown.
     public var exitCode: Int? = nil
+    /// The output of the newest result saved for the lineage; nil when none was saved.
+    public var result: String? = nil
 
     public var isDispatcher: Bool { !children.isEmpty || !subchains.isEmpty }
 
@@ -225,7 +227,8 @@ public struct AgentMap: Equatable, Sendable {
                              oracleControlDir: String? = nil,
                              ignoredWaiting: Set<String> = []) -> AgentMap {
         // Saved results persist across turns; turn-end attention alone never completes live work.
-        let savedResults = Set(results.compactMap { $0.result != nil ? $0.sessionId : nil })
+        let savedResults = Dictionary(results.compactMap { item in item.result.map { (item.sessionId, (at: item.createdAt, output: $0.output)) } },
+                                      uniquingKeysWith: { a, b in a.at >= b.at ? a : b })
         let unresolvedCompletions = Set(results.compactMap { item in
             item.kind == "completion" && !item.resolved && item.source != "program" ? item.sessionId : nil
         })
@@ -308,7 +311,8 @@ public struct AgentMap: Equatable, Sendable {
             // A lead's successor may not be a chain member itself; it inherits the lineage's role.
             let role = line.reversed().lazy.compactMap { member[$0]?.role ?? roles[$0] }.first
             let running = row?.status == .running && row?.dormant == false
-            let hasSavedResult = line.contains(where: savedResults.contains)
+            let result = line.reversed().lazy.compactMap { savedResults[$0]?.output }.first
+            let hasSavedResult = result != nil
             let completionDone = !running
                 && (hasSavedResult || line.contains(where: unresolvedCompletions.contains))
             var status = MapStatus.of(row, activity: activities[headId],
@@ -326,7 +330,7 @@ public struct AgentMap: Equatable, Sendable {
                 role: role, status: status,
                 predecessors: Array(line.dropLast()), children: kids,
                 subchains: subchains,
-                provider: row?.provider ?? .claude, exitCode: row?.exitCode)
+                provider: row?.provider ?? .claude, exitCode: row?.exitCode, result: result)
         }
 
         // `order`'s sessions (folded to lineage heads), each under its dispatcher when that
