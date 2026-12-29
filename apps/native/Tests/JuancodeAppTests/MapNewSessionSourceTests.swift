@@ -17,8 +17,7 @@ import JuancodeClient
         app.agentMapActivePanel = .prs
         app.agentMapTerminalHost = nil
         #expect(app.mapNewSession == .composer)
-        // A source that is not a live session clones nothing rather than the selection.
-        app.selection = "other"
+        // A source that is not a live session clones nothing.
         #expect(app.newSessionTarget(sessionId: "terminal") == nil)
     }
 }

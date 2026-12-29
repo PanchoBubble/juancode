@@ -26,7 +26,6 @@ import JuancodeWire
         app.agentMapProject = nil
         app.mapStore.rebuild()
         app.bottomTerminalShown = false
-        app.showingAgentMap = true
         app.agentMapLastSession = open
         return (app, core)
     }
@@ -72,7 +71,6 @@ import JuancodeWire
     }
 
     @Test func theDrawnPanelKeepsOneKeyboardOwnerAndResizesTheAgentOnce() async throws {
-        guard TerminalBackend.shared.useGhostty else { return }
         let (app, core) = make(open: nil)
         defer { app.bottomTerminalShown = false }
         let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1300, height: 800),

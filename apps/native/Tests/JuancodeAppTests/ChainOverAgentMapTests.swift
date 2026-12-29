@@ -19,21 +19,18 @@ import Testing
         let app = AppModel(core: FakeOracleCore(rows, liveIds: Set(rows.map(\.id)), chains: [chain]))
         app.sessions = rows
         for _ in 0..<100 where app.chains["swarm"] == nil { await Nap.ms(10) }
-        app.showingAgentMap = true
         app.agentMapLastSession = "before"
         return app
     }
 
     @Test func chainOpensOverTheMapAndClosingReturnsToThePreviousSession() async {
         let app = await model()
-        let selection = app.selection
         app.openChain(slug: "swarm")
         #expect(app.showingAgentMap && app.chainCoversMap)
 
         app.selectChainMember(ChainMemberRef(kind: .session, ref: "member"))
         #expect(app.showingAgentMap && !app.chainCoversMap)
         #expect(app.chainView?.selected?.ref == "member")
-        #expect(app.selection == selection)
 
         app.agentMapLastSession = "member" // the mounted map does this
         app.exitChain()
@@ -56,8 +53,8 @@ import Testing
         app.selectSidebarSession("outside")
         #expect(app.chainView == nil && app.showingAgentMap)
 
-        // Opened from the terminal view, closing stays on Agents at work.
-        app.showTerminalView("outside")
+        // Opened over GitHub, closing lands on Agents at work.
+        app.showingGitHub = true
         app.openChain(slug: "swarm")
         app.exitChain()
         #expect(app.showingAgentMap && app.chainView == nil)

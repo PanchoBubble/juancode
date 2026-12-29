@@ -1,11 +1,9 @@
-// Settings → Terminal pane: which surface, renderer choice, selection behaviour.
-// Surfaced via the standard ⌘, window. Both the surface picker and the Metal toggle
-// (juancode-epmq) apply live to every open pane — no restart.
+// Settings → Terminal pane: the floating editor's renderer and selection behaviour.
+// Surfaced via the standard ⌘, window. The Metal toggle (juancode-epmq) applies live.
 
 import SwiftUI
 
 struct TerminalSettingsView: View {
-    @State private var ghostty = TerminalBackend.shared.useGhostty
     @State private var metal = TerminalRenderer.shared.metalEnabled
     @State private var copyOnSelect = UserDefaults.standard
         .object(forKey: "terminal.copyOnSelect") as? Bool ?? true
@@ -22,32 +20,13 @@ struct TerminalSettingsView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 12) {
-                Toggle("Ghostty surface (default)", isOn: $ghostty)
-                    .onChange(of: ghostty) { _, on in
-                        TerminalBackend.shared.setUseGhostty(on)
-                    }
-                Text("Renders panes with libghostty (Ghostty's engine, always GPU) "
-                    + "instead of SwiftTerm. Cleaner resize, and it owns its own "
-                    + "frame pacing. Applies instantly: open panes swap surface and "
-                    + "replay their scrollback. Turn it off to fall back to SwiftTerm — "
-                    + "worth trying if a pane ever wedges or draws wrong.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Divider().padding(.vertical, 4)
-
                 Toggle("GPU rendering (Metal)", isOn: $metal)
-                    .disabled(ghostty)
                     .onChange(of: metal) { _, on in
                         TerminalRenderer.shared.setMetalEnabled(on)
                     }
-                Text(ghostty
-                    ? "Only applies to the SwiftTerm surface. The Ghostty surface is "
-                        + "GPU-rendered either way."
-                    : "Draws terminal text on the GPU instead of CoreText — much "
-                        + "lower CPU while agents stream output. On by default; if you "
-                        + "see rendering artifacts, switch it off (applies instantly, "
-                        + "no restart).")
+                Text("Applies to the floating file editor. Session terminals and shells are always "
+                    + "GPU-rendered. If you see rendering artifacts in the editor, switch it off "
+                    + "(applies instantly, no restart).")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 

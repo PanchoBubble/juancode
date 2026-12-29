@@ -401,12 +401,12 @@ struct AgentMapSessionPanel: View {
             HStack(spacing: 8) {
                 Spacer(minLength: 4)
                 Menu("Session") {
-                    if TerminalBackend.shared.useGhostty, model.isLive(session.id) {
+                    if model.isLive(session.id) {
                         Button("Refresh Terminal") { model.mapStore.refreshTerminal(session.id) }
                         Button("Deep Refresh (restart and resume)") { Task { await model.deepRefresh(session.id) } }
                             .disabled(model.isActivating(session.id))
                     }
-                    if !poppedOut, TerminalBackend.shared.useGhostty, model.liveSession(session.id) != nil {
+                    if !poppedOut, model.liveSession(session.id) != nil {
                         Button("Pop out") {
                             let id = session.id, title = session.title
                             model.sessionPopOuts.popOut(id) { SessionPopOuts.window(for: id, title: title, model: model) }
@@ -467,7 +467,7 @@ struct AgentMapTerminal: View {
     }
 
     var body: some View {
-        // The terminal view's own state views (juancode-givn.8), as overlays so the grid never resizes.
+        // The session's state views (juancode-givn.8) are overlays so the grid never resizes.
         let meta = model.sessions.first { $0.id == sessionId }
         content(meta)
             .overlay(alignment: .topLeading) { SessionRestoredBadges(id: sessionId) }
@@ -485,7 +485,7 @@ struct AgentMapTerminal: View {
         let _ = model.activityBox(sessionId)?.activity
         // Read while live too, so a kill or a revive redraws this pane.
         let _ = model.panePhase(sessionId)
-        if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
+        if let session = model.liveSession(sessionId) {
             // New sessions spawn at the settled panel's size, never at a split half's, a mid-slide one
             // or the shorter one above open shells.
             MapLiveTerminal(session: session, sessionId: sessionId, focusToken: focusToken,
@@ -519,7 +519,7 @@ struct AgentMapTerminal: View {
 
     private var unavailable: some View {
         VStack(spacing: 10) {
-            Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")
+            Text("This session is not running.")
                 .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

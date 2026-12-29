@@ -12,8 +12,7 @@ struct WorkspaceNotesSection: View {
     @State private var notes: [ChainNote] = []
 
     private var selectedChain: String? {
-        (model.showingAgentMap ? model.agentMapLastSession : model.selection)
-            .flatMap { model.chain(forSession: $0)?.slug }
+        model.agentMapLastSession.flatMap { model.chain(forSession: $0)?.slug }
     }
 
     var body: some View {

@@ -67,7 +67,6 @@ import Testing
         #expect(AgentMapOpenSessions(app).sessions.map(\.id) == [idle.id])
         #expect(app.mapStore.openSessionCount(project: app.agentMapProject) == 1)
 
-        app.showingAgentMap = true
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1000, height: 680),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

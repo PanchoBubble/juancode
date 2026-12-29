@@ -22,13 +22,12 @@ struct SessionSidebarDrag: ViewModifier {
                 .dropDestination(for: String.self) { items, location in
                     guard let id = items.first, id != meta.id,
                           model.sessions.contains(where: { $0.id == id && $0.kind != .editor }) else { return false }
-                    guard TerminalBackend.shared.useGhostty else { return false }
                     model.splitSession(meta.id, with: id, zone: .trailing)
                     return true
                 } isTargeted: { targeted = $0 }
                 .help("Drag onto a session to split.")
                 .overlay {
-                    if targeted && TerminalBackend.shared.useGhostty {
+                    if targeted {
                         RoundedRectangle(cornerRadius: 5)
                             .fill(Color.accentColor.opacity(0.15))
                             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor))
@@ -75,7 +74,7 @@ struct SessionSplitDrop: ViewModifier {
             }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .onDrop(of: [.text], delegate: SessionSplitDropDelegate(
-                size: size, enabled: enabled && TerminalBackend.shared.useGhostty,
+                size: size, enabled: enabled,
                 isSession: { id in id != target && model.sessions.contains { $0.id == id && $0.kind != .editor } },
                 zone: $zone,
                 onDrop: { id, zone in model.splitSession(target, with: id, zone: zone) }))

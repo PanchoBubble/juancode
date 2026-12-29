@@ -28,11 +28,11 @@ extension AppModel {
     }
 
     /// Reveal in sidebar: show the sidebar and select the row; the sidebar scrolls to it
-    /// and expands its folder on the selection change or on `sidebarRevealToken`, so an
-    /// already-selected session reveals too.
+    /// and expands its folder on `sidebarRevealToken`.
     func revealInSidebar(_ id: String) {
         projectsSidebarVisible = true
         openFromPanel(session: id)
+        sidebarRevealSession = id
         sidebarRevealToken += 1
     }
 

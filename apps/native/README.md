@@ -250,41 +250,25 @@ process's `RustCoreClient` socket, remote clients over the relay's `/ws`.
 | `JuancodeApp` (`@main`)       | connects to the daemon (refusing to launch if it cannot), starts the relay in the background       |
 | `AppModel`                    | observable bridge to the registry/store (sessions, activity, create/reactivate/delete)             |
 | `RootView` / `SidebarView`    | `NavigationSplitView` sidebar + session detail                                                     |
-| `SwiftTermLive`               | SwiftTerm `TerminalView` fed by `Session.subscribeOutput` (replay + live); keystrokes/resize → pty |
-| `GhosttyLive`                 | libghostty (GPU) counterpart of `SwiftTermLive` over the same seam; see _Terminal backend_ below   |
+| `GhosttyLive`                 | libghostty (GPU) terminal fed by the session's output (replay + live); keystrokes/resize → pty     |
 | `NewSessionView`              | provider + cwd + accept-all + worktree → `registry.create`                                         |
 
 Core shell shipped: sidebar with live activity dots, session view,
 new-session + reactivate + delete.
 
-### Terminal backend — two surfaces, one seam (`juancode-gq9`)
+### Terminal backend (`juancode-gq9`)
 
-Live panes render through one of two interchangeable surfaces. The architecture is the
-same either way: _we_ own the pty. libghostty runs as a host-driven backend via
+Session terminals and shells render through `GhosttyLive` / `GhosttyEphemeral`
+(libghostty, always GPU). _We_ own the pty: libghostty runs as a host-driven backend via
 `InMemoryTerminalSession` — pty output is pushed in with `receive(_:)`, keystrokes
 come back through the `write` callback, and grid changes arrive on the resize
-delegate → our SIGWINCH. Ghostty spawns no process of its own.
+delegate → our SIGWINCH. Ghostty spawns no process of its own. Keep the dependency at
+1.3.2 or later: 1.2.x deadlocked the main thread when several panes attached at once
+(juancode-d89).
 
-`TerminalBackend.shared.useGhostty` picks the surface at every call site
-(`RootView` main session, `BottomTerminalPanel` shell):
-
-- **default** → `GhosttyLive` / `GhosttyEphemeral`, always GPU
-- toggled off → `SwiftTermLive` / `SwiftTermEphemeral`, with the Metal path
-  (`TerminalRenderer`) also on by default and CoreGraphics one toggle away
-
-It is a **Settings → Terminal** toggle, persisted in UserDefaults, `@Observable` so a
-flip re-runs the pane bodies: visible panes swap surface immediately and replay their
-scrollback. Both defaults are GPU paths, so a fresh clone gets the fast surface without
-visiting Settings; a first launch can opt out with `JUANCODE_GHOSTTY=0` /
-`JUANCODE_SWIFTTERM_METAL=0`. `EditorOverlay`'s ephemeral pty is SwiftTerm-only.
-
-Ghostty was demoted from default in a7ce9f1 (2026-07-09) over a main-thread deadlock:
-libghostty 1.2.x wrote to the surface synchronously on the calling thread, and several
-panes attaching at once wedged the app on a Zig futex (juancode-d89, filed as
-`libghostty-spm#28`). Upstream fixed it in 1.3.0 by queueing those writes per session,
-the dependency floors at 1.3.2, and it is the default again as of 2026-07-31 — it's the
-surface this app is developed against. SwiftTerm's Metal path leads for the same reason:
-upstream fixed its glyph drift in 1.14 (13732b7) and `Package.swift` floors at 1.15.
+SwiftTerm still draws the floating file editor (`EditorOverlay`), with its Metal path on
+by default (Settings → Terminal, or `JUANCODE_SWIFTTERM_METAL=0` on a first launch), and
+runs headless in `JuancodeCore`'s `SessionTerminalModel`.
 
 ### Panels (`juancode-5za`, shipped)
 
@@ -363,7 +347,6 @@ Useful knobs:
 
 ```sh
 JUANCODE_CONFIG=release scripts/dev-app.sh   # optimized build
-JUANCODE_SWIFTTERM=1     scripts/dev-app.sh   # SwiftTerm terminal backend (default is GhosttyKit)
 JUANCODE_ORACLE_DIR=…    scripts/dev-app.sh   # relocate the Oracle control dir
 scripts/dev-app.sh --print-bin               # build + assemble, print the inner binary path, don't exec
 ```

@@ -5,8 +5,7 @@ import JuancodeCore
 import JuancodeDesktop
 @testable import JuancodeApp
 
-/// With `a` selected in the covered terminal view and `b` open on Agents at
-/// work, every action hits `b`; with no panel open, nothing hits `a`.
+/// With `b` open on Agents at work every action hits `b`; with no panel open, nothing is hit.
 @MainActor @Suite(.serialized) struct CurrentSessionTests {
     private func meta(_ id: String, cwd: String? = nil) -> SessionMeta {
         SessionMeta(id: id, provider: .codex, cwd: cwd ?? "/tmp/givn4-\(id)", title: id, status: .running,
@@ -21,13 +20,11 @@ import JuancodeDesktop
         let app = AppModel(core: core)
         app.sessions = rows
         app.mapStore.rebuild()
-        app.selection = "a"
-        app.showingAgentMap = true
         app.agentMapLastSession = panel
         return (app, core)
     }
 
-    @Test func actionsHitTheOpenPanelAndNeverTheCoveredSelection() async {
+    @Test func actionsHitTheOpenPanel() async {
         let chain = Chain(slug: "work", name: "Work", members: [ChainMember(kind: .session, ref: "b")])
         let (app, _) = open("b", chains: [chain])
         let oracle = OracleModel(app: app)
@@ -35,7 +32,7 @@ import JuancodeDesktop
         #expect(pinShortcutTarget(model: app, oracle: oracle) == "b")
         #expect(app.newSessionTarget()?.cwd == "/tmp/givn4-b")
         #expect(app.activeProjectFolder == app.repoRoot(forSession: meta("b")))
-        #expect(app.splitTarget(for: "c") == (TerminalBackend.shared.useGhostty ? "b" : nil))
+        #expect(app.splitTarget(for: "c") == "b")
 
         // A tool that covers the panel leaves nothing to act on; PRs sit beside it.
         app.agentMapActivePanel = .assistant
@@ -65,7 +62,7 @@ import JuancodeDesktop
         for action in [ShortcutAction.togglePin, .diffReview, .openChangesForCurrentSession, .refreshTerminal, .toggleChain] {
             performShortcut(action, model: app, oracle: oracle)
         }
-        #expect(app.showingAgentMap && app.selection == "a")
+        #expect(app.showingAgentMap)
         #expect(!app.isPinned("a") && !app.showingDiffReview && app.chainView == nil)
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }
@@ -83,41 +80,43 @@ import JuancodeDesktop
     }
 
     @Test func reaperNeverSleepsTheOpenPanelOrItsPartner() async {
-        guard TerminalBackend.shared.useGhostty else { return }
         let (app, core) = open("b")
         app.splitOnAgentMap("b", with: "c")
         await Nap.ms(100)
-        #expect(core.reaperProtected.withLock { $0 }.isSuperset(of: ["a", "b", "c"]))
+        #expect(core.reaperProtected.withLock { $0 }.isSuperset(of: ["b", "c"]))
     }
 
     @Test func handoffFollowsInThePanelAndLeavesTheOwnerOnTheMap() {
         let (app, _) = open("b")
         app.sessions[2].cwd = app.sessions[1].cwd
         app.handoffOutcomes["b"] = .succeeded(successor: "c", warnings: [])
-        #expect(app.showingAgentMap && app.agentMapLastSession == "c" && app.selection == "a")
+        #expect(app.showingAgentMap && app.agentMapLastSession == "c")
 
-        // The covered selection's handoff moves nothing.
+        // Another session's handoff moves nothing.
         let (other, _) = open("b")
         other.sessions[2].cwd = other.sessions[0].cwd
         other.handoffOutcomes["a"] = .succeeded(successor: "c", warnings: [])
-        #expect(other.showingAgentMap && other.agentMapLastSession == "b" && other.selection == "a")
+        #expect(other.showingAgentMap && other.agentMapLastSession == "b")
     }
 
-    @Test func closingOrKillingTheCoveredSessionStaysOnTheMap() {
+    @Test func closingOrKillingAnotherSessionKeepsTheOpenPanel() {
         let (killed, _) = open("b")
         killed.killSession("a")
         #expect(killed.showingAgentMap && killed.currentSessionId == "b")
+        // The open one keeps its panel, which shows the stopped card.
+        killed.killSession("b")
+        #expect(killed.currentSessionId == "b" && killed.isStoppedPane("b"))
 
         let (closed, core) = open("b")
         closed.closeSessions(["a", "c"])
-        #expect(closed.showingAgentMap && closed.selection == nil && closed.currentSessionId == "b")
+        #expect(closed.showingAgentMap && closed.currentSessionId == "b")
         #expect(core.isLiveForTest("b"))
         closed.closeSessions(["b"])
         #expect(closed.showingAgentMap && closed.currentSessionId == nil)
 
         let (deleted, _) = open("b")
         deleted.delete("a")
-        #expect(deleted.showingAgentMap && deleted.selection == nil && deleted.currentSessionId == "b")
+        #expect(deleted.showingAgentMap && deleted.currentSessionId == "b")
     }
 
     @Test func templatesNeverReachASessionOutOfSight() async {
@@ -125,7 +124,7 @@ import JuancodeDesktop
         let (app, core) = open("b")
         app.submitTemplate(template)
         await Nap.ms(200)
-        #expect(app.showingAgentMap && app.selection == "a")
+        #expect(app.showingAgentMap)
         #expect(core.created.withLock { $0 }.isEmpty)
 
         // `a` lives in the default project, but nothing is open: a fresh session gets it.
@@ -135,16 +134,15 @@ import JuancodeDesktop
         none.agentMapProject = "/tmp/givn4-a"
         none.submitTemplate(template)
         await Nap.ms(300)
-        #expect(none.showingAgentMap && none.selection == "a")
+        #expect(none.showingAgentMap)
         #expect(noneCore.created.withLock { $0 }.map(\.cwd) == ["/tmp/givn4-a"])
     }
 
     @Test func newSplitAndSwapUseTheOpenPanel() async {
-        guard TerminalBackend.shared.useGhostty else { return }
         let (app, _) = open("b")
         app.quickNewSplitSession()
         for _ in 0..<30 where app.creatingSplit { await Nap.ms(100) }
-        #expect(app.showingAgentMap && app.selection == "a")
+        #expect(app.showingAgentMap)
         #expect(app.sessionPair(for: "b")?.second == "spawned-1")
         #expect(app.currentSessionId == "spawned-1")
         app.swapSessionSplit("b")
@@ -152,7 +150,7 @@ import JuancodeDesktop
 
         // A sidebar session dropped on the panel's left half takes the other pane there.
         app.splitSession("b", with: "c", zone: .leading)
-        #expect(app.showingAgentMap && app.selection == "a")
+        #expect(app.showingAgentMap)
         #expect(app.sessionPair(for: "b")?.first == "c")
     }
 }

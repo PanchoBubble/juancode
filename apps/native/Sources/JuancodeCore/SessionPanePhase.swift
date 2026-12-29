@@ -7,7 +7,7 @@ import Foundation
 /// in the view — with the fallback being a raw scrollback replay. That replay feeds a
 /// dead CLI's TUI escapes into a freshly-sized terminal, so an exited session opened
 /// from the sidebar paints garbage for the second or two its auto-resume takes. The
-/// decision lives here (pure, testable); `SessionContainer` is the thin renderer.
+/// decision lives here (pure, testable); `NonLiveSessionPane` is the thin renderer.
 public enum SessionPanePhase: Equatable, Sendable {
     /// A live pty that has already emitted output — the normal case, render it.
     case live

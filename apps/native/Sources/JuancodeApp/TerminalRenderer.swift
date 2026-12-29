@@ -8,11 +8,11 @@ import Foundation
 /// floors at 1.15, so it leads now — CoreGraphics stays one toggle away for
 /// anyone who hits an artifact.
 ///
-/// Only the SwiftTerm surface reads this: the Ghostty surface (the default one,
-/// see `TerminalBackend`) is GPU-rendered either way.
+/// Only the SwiftTerm surface reads this: the Ghostty surface (every session
+/// terminal and shell) is GPU-rendered either way.
 ///
-/// One GLOBAL choice drives every SwiftTerm surface — live panes, exited-session
-/// replays, and the editor pane all render through `TerminalHostView`, which
+/// One GLOBAL choice drives every SwiftTerm surface — in practice the
+/// floating editor, which renders through `TerminalHostView`, which
 /// applies the current choice on window attach and re-applies on `didChange`.
 /// Persisted in UserDefaults; a first launch can opt out with
 /// `JUANCODE_SWIFTTERM_METAL=0`. Same singleton + notification fan-out pattern

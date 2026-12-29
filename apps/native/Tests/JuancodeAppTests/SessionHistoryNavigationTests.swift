@@ -17,7 +17,6 @@ import Testing
         let session = meta("work", cwd: "/tmp/nav-worktree")
         let app = AppModel(core: FakeOracleCore([session]))
         app.sessions = [session]
-        app.showingAgentMap = true
         app.agentMapLastSession = session.id
         let root = "/tmp/nav-project"
         app.worktreeRepoRoots[session.cwd] = root
@@ -40,12 +39,11 @@ import Testing
         let key = "juancode.lastFocusedSession"
         let previous = UserDefaults.standard.string(forKey: key)
         defer { UserDefaults.standard.set(previous, forKey: key) }
-        let rows = [meta("terminal-view"), meta("on-map")]
+        let rows = [meta("first"), meta("on-map")]
         let app = AppModel(core: FakeOracleCore(rows, liveIds: Set(rows.map(\.id))))
         app.sessions = rows
-        app.selection = "terminal-view"
-        #expect(UserDefaults.standard.string(forKey: key) == "terminal-view")
-        app.showingAgentMap = true
+        app.agentMapLastSession = "first"
+        #expect(UserDefaults.standard.string(forKey: key) == "first")
         app.agentMapLastSession = "on-map"
         #expect(UserDefaults.standard.string(forKey: key) == "on-map")
         app.agentMapLastSession = nil // tucked: still the last one used
@@ -63,7 +61,6 @@ import Testing
         defer { app.agentMapProject = previousProject }
         app.sessions = rows
         app.agentMapProject = nil
-        app.showingAgentMap = true
         app.mapStore.rebuild()
 
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1000, height: 680),
@@ -135,19 +132,66 @@ import Testing
         #expect(!app.canGoForward)
     }
 
+    /// The window's whole detail area with more live sessions than the pane pool keeps: every
+    /// switch, and every cover opened and closed, ends on the asked-for session's terminal,
+    /// and no session is killed or started.
+    @Test func manyLiveSessionsSurviveSwitchingAndCoversInTheDetailArea() async throws {
+        _ = NSApplication.shared
+        let rows = (1...7).map { meta("many-\($0)") }
+        let core = FakeOracleCore(rows, liveIds: Set(rows.map(\.id)))
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        let previousProject = app.agentMapProject
+        defer { app.agentMapProject = previousProject }
+        app.sessions = rows
+        app.agentMapProject = nil
+        app.mapStore.rebuild()
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1300, height: 760),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        app.workspaceWidth = 1300
+        let root = NSHostingView(rootView: DetailView().environment(app).environment(oracle)
+            .environment(Shortcuts()).environment(\.colorScheme, .dark))
+        window.contentView = root
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func drawn(_ view: NSView) -> [String] {
+            if let host = view as? GhosttyHostView { return host.isHidden ? [] : [host.agentSessionID ?? "?"] }
+            return view.subviews.flatMap(drawn)
+        }
+        func shows(_ ids: [String]) async -> Bool {
+            for _ in 0..<100 where drawn(root) != ids { await Nap.ms(30) }
+            return drawn(root) == ids
+        }
+        for row in rows + [rows[0]] {
+            app.openOnAgentMap(row.id)
+            #expect(await shows([row.id]))
+        }
+        app.beadsBoard.openProject("/tmp/nav-project") // with no project Tickets goes straight back
+        for cover in [\AppModel.showingGitHub, \.showingBeads, \.showingBrief] {
+            app[keyPath: cover] = true
+            #expect(await shows([]))
+            app[keyPath: cover] = false
+            #expect(await shows([rows[0].id]))
+        }
+        #expect(app.livePanes.entries.count <= app.livePanes.cap)
+        #expect(core.liveKillIds.withLock { $0 }.isEmpty && core.created.withLock { $0 }.isEmpty)
+        #expect(rows.allSatisfy { core.liveSession($0.id) != nil })
+    }
+
     @Test func transientEmptyMapStatesAndCrossSurfaceNavigationRoundTrip() {
         _ = NSApplication.shared
-        let x = meta("term-x"), a = meta("map-a"), b = meta("map-b")
-        let rows = [x, a, b]
+        let a = meta("map-a"), b = meta("map-b")
+        let rows = [a, b]
         let app = AppModel(core: FakeOracleCore(rows, liveIds: Set(rows.map(\.id))))
         let oracle = OracleModel(app: app)
         app.sessions = rows
         app.mapStore.rebuild()
 
-        // Non-map session X -> Map -> A -> close to overview -> B.
-        app.showTerminalView(x.id)
+        // GitHub -> Map -> A -> close to overview -> B.
+        app.openGitHub()
         #expect(!app.showingAgentMap)
-        #expect(app.selection == x.id)
 
         app.openAgentMap()
         #expect(app.showingAgentMap)
@@ -157,13 +201,13 @@ import Testing
         app.agentMapLastSession = nil // tuck/close to empty map overview
         app.agentMapLastSession = b.id // transient overview skipped between A and B
 
-        // Back steps B -> A -> Terminal X (no empty overview trap).
+        // Back steps B -> A -> GitHub (no empty overview trap).
         app.goBack()
         #expect(app.showingAgentMap && app.agentMapLastSession == a.id)
         app.goBack()
-        #expect(!app.showingAgentMap && app.selection == x.id)
+        #expect(!app.showingAgentMap && app.showingGitHub)
 
-        // Forward steps Terminal X -> A -> B.
+        // Forward steps GitHub -> A -> B.
         app.goForward()
         #expect(app.showingAgentMap && app.agentMapLastSession == a.id)
         app.goForward()
@@ -190,8 +234,6 @@ import Testing
         app.sessions = rows
         app.mapStore.rebuild()
 
-        app.showTerminalView(bg.id)
-        app.openAgentMap()
         app.agentMapLastSession = a.id
         app.agentMapLastSession = b.id
         app.agentMapLastSession = c.id
@@ -202,15 +244,12 @@ import Testing
         app.mapStore.rebuild()
         #expect(app.canGoBack)
 
-        // Deleting visited map session B skips it so Back goes C -> A, and deleting bg
-        // skips Terminal(bg) so the next Back lands on the initial map overview (not bg).
+        // Deleting visited map session B skips it, so Back goes C -> A.
         app.delete(b.id)
         app.sessions.removeAll { $0.id == b.id }
         app.mapStore.rebuild()
         app.goBack()
         #expect(app.showingAgentMap && app.agentMapLastSession == a.id)
-        app.goBack()
-        #expect(app.showingAgentMap && app.agentMapLastSession == nil)
         #expect(!app.canGoBack)
     }
 
@@ -223,12 +262,18 @@ import Testing
         app.showingGitHub = true
         app.selectSidebarSession(b.id)
         #expect(app.showingAgentMap && !app.showingGitHub && app.agentMapFocusRequest == b.id)
-        #expect(app.selection == nil)
+        // Closing any cover, however it closes, uncovers the map: never an empty window.
         app.showingBeads = true
+        #expect(!app.showingAgentMap)
         app.beadsBack()
         #expect(app.showingAgentMap && !app.showingBeads)
+        for cover in [\AppModel.showingGitHub, \.showingBeads, \.showingBrief] {
+            app[keyPath: cover] = true
+            app[keyPath: cover] = false
+            #expect(app.showingAgentMap)
+        }
         app.revealSession(a.id)
-        #expect(app.agentMapFocusRequest == a.id && app.selection == nil)
+        #expect(app.agentMapFocusRequest == a.id)
     }
 
     @Test func mapToolbarWidthLeavesRoomForHistoryButtonsAcrossWidths() {

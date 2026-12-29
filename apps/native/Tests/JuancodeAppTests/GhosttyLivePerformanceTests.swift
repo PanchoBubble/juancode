@@ -451,12 +451,18 @@ struct GhosttyLivePerformanceTests {
         #expect(fedBatches.joined().contains("\u{1b}c\u{1b}[3J"))
     }
 
+    /// The session panel's own terminal, or nothing while the panel is closed or covered.
+    private func panel(_ id: String, open: Bool, _ app: AppModel, _ oracle: OracleModel) -> AnyView {
+        guard open else { return AnyView(EmptyView()) }
+        return AnyView(AgentMapTerminal(sessionId: id, focusToken: 0)
+            .frame(width: 640, height: 420).environment(app).environment(oracle))
+    }
+
     @Test
-    func `SessionContainer occludes pooled Ghostty surfaces when chromeShown is false while preserving popout ownership`() async throws {
+    func `A covered session panel parks its surface, and popping out moves that same surface`() async throws {
         _ = NSApplication.shared
-        let prevGhostty = TerminalBackend.shared.useGhostty
-        TerminalBackend.shared.setUseGhostty(true)
-        defer { TerminalBackend.shared.setUseGhostty(prevGhostty) }
+        let prevGrid = TerminalGrid.spawn
+        defer { TerminalGrid.remember(cols: prevGrid.cols, rows: prevGrid.rows) }
 
         let meta = SessionMeta(id: "s-occlude", provider: .claude, cwd: "/tmp", title: "Occlude Test",
                                status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
@@ -464,62 +470,49 @@ struct GhosttyLivePerformanceTests {
         let core = FakeOracleCore([meta], liveIds: [meta.id])
         let app = AppModel(core: core)
         let oracle = OracleModel(app: app)
-        app.selection = meta.id
-        app.noteLivePaneVisible(meta.id)
+        let pool = GhosttySurfacePool.forModel(app)
 
-        let window = NSWindow(
-            contentRect: NSRect(x: -10000, y: -10000, width: 640, height: 420),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-
-        let hosting = NSHostingView(
-            rootView: SessionContainer(meta: meta, chromeShown: true)
-                .environment(app)
-                .environment(oracle)
-                .frame(width: 640, height: 420)
-        )
-        window.contentView = hosting
-        hosting.layoutSubtreeIfNeeded()
-        await Nap.ms(50)
+        func window(_ root: AnyView) -> (NSWindow, NSHostingView<AnyView>) {
+            let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 640, height: 420),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let hosting = NSHostingView(rootView: root)
+            window.contentView = hosting
+            return (window, hosting)
+        }
+        func show(_ hosting: NSHostingView<AnyView>, _ view: AnyView) async {
+            hosting.rootView = view
+            hosting.layoutSubtreeIfNeeded()
+            await Nap.ms(40)
+        }
+        let (main, hosting) = window(AnyView(EmptyView()))
+        defer { main.close() }
+        await show(hosting, panel(meta.id, open: true, app, oracle))
 
         let host = try #require(findHost(in: hosting))
         installTestSurface(on: host.terminal)
-        #expect(!host.isHidden)
-        #expect(!host.layoutFrozen)
+        #expect(!host.isHidden && !host.layoutFrozen)
 
-        // Covering SessionContainer (map, PRs, Tickets, DiffReview, Designs) sets chromeShown=false -> occludes surface.
-        hosting.rootView = SessionContainer(meta: meta, chromeShown: false)
-            .environment(app)
-            .environment(oracle)
-            .frame(width: 640, height: 420)
-        hosting.layoutSubtreeIfNeeded()
-        await Nap.ms(30)
-        #expect(host.isHidden)
-        #expect(host.layoutFrozen)
+        // GitHub, Tickets or the Assistant covers the map, which unmounts the panel.
+        await show(hosting, panel(meta.id, open: false, app, oracle))
+        #expect(findHost(in: hosting) == nil && host.isHidden && host.layoutFrozen)
         let occludedTicks = host.terminal.renderTickCount
         host.terminal.requestRedraw()
         #expect(host.terminal.renderTickCount == occludedTicks)
 
-        // Ownership preserved: while mapPanelHost owns the session, even chromeShown=true keeps pooled host hidden.
-        app.agentMapTerminalHost = meta.id
-        hosting.rootView = SessionContainer(meta: meta, chromeShown: true)
-            .environment(app)
-            .environment(oracle)
-            .frame(width: 640, height: 420)
-        hosting.layoutSubtreeIfNeeded()
-        await Nap.ms(30)
-        #expect(host.isHidden)
+        await show(hosting, panel(meta.id, open: true, app, oracle))
+        #expect(findHost(in: hosting) === host && !host.isHidden && !host.layoutFrozen)
 
-        // Returning ownership to pool reveals the pooled host.
-        app.agentMapTerminalHost = nil
-        hosting.layoutSubtreeIfNeeded()
-        await Nap.ms(30)
-        #expect(!host.isHidden)
-        #expect(!host.layoutFrozen)
+        // Popped out, the panel lets go and the other window shows the same surface.
+        await show(hosting, panel(meta.id, open: false, app, oracle))
+        let session = try #require(core.liveSession(meta.id))
+        let (popped, poppedHosting) = window(AnyView(EmptyView()))
+        defer { popped.close() }
+        await show(poppedHosting, AnyView(MapLiveTerminal(session: session, sessionId: meta.id, focusToken: 0)
+            .frame(width: 640, height: 420).environment(app).environment(oracle)))
+        #expect(findHost(in: poppedHosting) === host && !host.isHidden)
+        #expect(pool.liveSurfaceCount == 1 && pool.createCount == 1)
+        #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }
 
     private final class AutoAckTransport: RemoteSessionTransport, @unchecked Sendable {
@@ -642,32 +635,11 @@ struct GhosttyLivePerformanceTests {
         }
     }
 
-    @MainActor
-    private struct MapPanelHostFixture: View {
-        let meta: SessionMeta
-        let session: any LiveSession
-        let mapOpen: Bool
-        let showingMap: Bool
-        var body: some View {
-            ZStack {
-                SessionContainer(meta: meta, chromeShown: !showingMap)
-                    .frame(width: 640, height: 420)
-                if showingMap && mapOpen {
-                    MapLiveTerminal(session: session, sessionId: meta.id, focusToken: 0, autoFocusOnAppear: true)
-                        .id(ObjectIdentifier(session))
-                        .frame(width: 640, height: 420)
-                }
-            }
-            .frame(width: 640, height: 420)
-        }
-    }
-
     @Test
     func `Map session panel reparents pooled Ghostty surface with zero resize, faster reopen, and working focus and input`() async throws {
         _ = NSApplication.shared
-        let prevGhostty = TerminalBackend.shared.useGhostty
-        TerminalBackend.shared.setUseGhostty(true)
-        defer { TerminalBackend.shared.setUseGhostty(prevGhostty) }
+        let prevGrid = TerminalGrid.spawn
+        defer { TerminalGrid.remember(cols: prevGrid.cols, rows: prevGrid.rows) }
 
         let transport = AutoAckTransport()
         let meta = SessionMeta(id: "s-map-reuse", provider: .claude, cwd: "/tmp", title: "Map Reuse",
@@ -681,7 +653,6 @@ struct GhosttyLivePerformanceTests {
         let core = SingleRemoteCore(sessions: [session])
         let app = AppModel(core: core)
         let oracle = OracleModel(app: app)
-        app.selection = meta.id
         app.noteLivePaneVisible(meta.id)
 
         let pool = GhosttySurfacePool.forModel(app)
@@ -698,154 +669,108 @@ struct GhosttyLivePerformanceTests {
         defer { window.close() }
 
         let hosting = NSHostingView(
-            rootView: MapPanelHostFixture(meta: meta, session: session, mapOpen: false, showingMap: false)
-                .environment(app)
-                .environment(oracle)
+            rootView: panel(meta.id, open: true, app, oracle)
         )
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
         await Nap.ms(40)
 
-        // 1) Workspace mounts one pooled surface; install test surface so attach/seed/resize hooks execute.
-        let workspaceHost = try #require(findHost(in: hosting))
+        // 1) The panel mounts one pooled surface; install test surface so attach/seed/resize hooks execute.
+        let panelHost = try #require(findHost(in: hosting))
         let entry = try #require(pool.entry(for: key))
-        #expect(entry.host === workspaceHost)
+        #expect(entry.host === panelHost)
         #expect(pool.liveSurfaceCount == 1)
         #expect(pool.createCount == 1)
-        installTestSurface(on: workspaceHost.terminal)
-        workspaceHost.applySize(CGSize(width: 640, height: 420), force: true)
-        entry.coordinator.terminalDidAttachSurface(try #require(workspaceHost.terminal.core.surface))
+        installTestSurface(on: panelHost.terminal)
+        panelHost.applySize(CGSize(width: 640, height: 420), force: true)
+        entry.coordinator.terminalDidAttachSurface(try #require(panelHost.terminal.core.surface))
         await Nap.ms(30)
         #expect(entry.coordinator.lastResumeMode == .reseeded)
 
-        // Switch to map (map panel closed): pooled surface occludes cleanly.
-        app.showingAgentMap = true
-        hosting.rootView = MapPanelHostFixture(meta: meta, session: session, mapOpen: false, showingMap: true)
-            .environment(app)
-            .environment(oracle)
+        // Close the panel: its surface parks.
+        hosting.rootView = panel(meta.id, open: false, app, oracle)
         hosting.layoutSubtreeIfNeeded()
         await Nap.ms(30)
-        #expect(workspaceHost.isHidden)
-        #expect(workspaceHost.layoutFrozen)
+        #expect(panelHost.isHidden)
+        #expect(panelHost.layoutFrozen)
         let iosClosed = ioSurfaceSummary()
 
         // 2) Open map session panel: reparents the EXACT same host with 0 extra surfaces or IOSurface regions.
-        app.agentMapTerminalHost = meta.id
-        hosting.rootView = MapPanelHostFixture(meta: meta, session: session, mapOpen: true, showingMap: true)
-            .environment(app)
-            .environment(oracle)
+        hosting.rootView = panel(meta.id, open: true, app, oracle)
         hosting.layoutSubtreeIfNeeded()
         await Nap.ms(40)
 
         let hostsWhileMapOpen = findAllHosts(in: hosting)
         #expect(hostsWhileMapOpen.count == 1)
-        #expect(hostsWhileMapOpen.first === workspaceHost)
-        #expect(!workspaceHost.isHidden)
-        #expect(!workspaceHost.layoutFrozen)
+        #expect(hostsWhileMapOpen.first === panelHost)
+        #expect(!panelHost.isHidden)
+        #expect(!panelHost.layoutFrozen)
         #expect(pool.liveSurfaceCount == 1)
         #expect(pool.createCount == 1)
         #expect(pool.reuseCount >= 1)
-        #expect(entry.coordinator.remembersSize == false)
         let iosOpen = ioSurfaceSummary()
         #expect(iosOpen.regions <= iosClosed.regions)
 
         // Typing & focus work in the map panel.
-        #expect(window.makeFirstResponder(workspaceHost.terminal))
-        #expect(window.firstResponder === workspaceHost.terminal)
-        workspaceHost.onDrop?("typed-in-map")
+        #expect(window.makeFirstResponder(panelHost.terminal))
+        #expect(window.firstResponder === panelHost.terminal)
+        panelHost.onDrop?("typed-in-map")
         #expect(transport.inputs.withLock { $0.last } == "typed-in-map")
 
         // 3a) Close and reopen map panel while idle at the same grid: 0 resizes, .unchanged, 0 bytes fed.
-        app.agentMapTerminalHost = nil
-        hosting.rootView = MapPanelHostFixture(meta: meta, session: session, mapOpen: false, showingMap: true)
-            .environment(app)
-            .environment(oracle)
+        hosting.rootView = panel(meta.id, open: false, app, oracle)
         hosting.layoutSubtreeIfNeeded()
         await Nap.ms(30)
-        #expect(workspaceHost.isHidden)
+        #expect(panelHost.isHidden)
         #expect(pool.liveSurfaceCount == 1)
 
         var fedDuringIdleReopen: [String] = []
         entry.coordinator.onFeed = { fedDuringIdleReopen.append(String(decoding: $0, as: UTF8.self)) }
         let resizesBeforeIdleReopen = transport.resizes.withLock { $0.count }
-        app.agentMapTerminalHost = meta.id
-        hosting.rootView = MapPanelHostFixture(meta: meta, session: session, mapOpen: true, showingMap: true)
-            .environment(app)
-            .environment(oracle)
+        hosting.rootView = panel(meta.id, open: true, app, oracle)
         hosting.layoutSubtreeIfNeeded()
         await Nap.ms(40)
 
         #expect(findAllHosts(in: hosting).count == 1)
-        #expect(findAllHosts(in: hosting).first === workspaceHost)
+        #expect(findAllHosts(in: hosting).first === panelHost)
         #expect(transport.resizes.withLock { $0.count } == resizesBeforeIdleReopen)
         #expect(entry.coordinator.lastResumeMode == .unchanged)
         #expect(fedDuringIdleReopen.isEmpty)
 
         // 3b) Close map panel, stream a small output delta, then reopen: delta-resumes without resize or scrollback wipe.
-        app.agentMapTerminalHost = nil
-        hosting.rootView = MapPanelHostFixture(meta: meta, session: session, mapOpen: false, showingMap: true)
-            .environment(app)
-            .environment(oracle)
+        hosting.rootView = panel(meta.id, open: false, app, oracle)
         hosting.layoutSubtreeIfNeeded()
         await Nap.ms(30)
-        #expect(workspaceHost.isHidden)
+        #expect(panelHost.isHidden)
         #expect(pool.liveSurfaceCount == 1)
 
         var fedDuringDeltaReopen: [String] = []
         entry.coordinator.onFeed = { fedDuringDeltaReopen.append(String(decoding: $0, as: UTF8.self)) }
         session.apply(output: Array("delta-while-closed\r\n".utf8))
         let resizesBeforeReopen = transport.resizes.withLock { $0.count }
-        app.agentMapTerminalHost = meta.id
-        hosting.rootView = MapPanelHostFixture(meta: meta, session: session, mapOpen: true, showingMap: true)
-            .environment(app)
-            .environment(oracle)
+        hosting.rootView = panel(meta.id, open: true, app, oracle)
         hosting.layoutSubtreeIfNeeded()
         await Nap.ms(40)
 
         #expect(findAllHosts(in: hosting).count == 1)
-        #expect(findAllHosts(in: hosting).first === workspaceHost)
+        #expect(findAllHosts(in: hosting).first === panelHost)
         #expect(transport.resizes.withLock { $0.count } == resizesBeforeReopen)
         #expect(entry.coordinator.lastResumeMode == .delta(byteCount: 20))
         #expect(fedDuringDeltaReopen.joined() == "delta-while-closed\r\n")
         #expect(!fedDuringDeltaReopen.joined().contains("\u{1b}c\u{1b}[3J"))
 
-        // 4) Return to workspace: reparents the EXACT same host back, restores remembersSize=true, focus & input work.
-        app.agentMapTerminalHost = nil
-        app.showingAgentMap = false
-        hosting.rootView = MapPanelHostFixture(meta: meta, session: session, mapOpen: false, showingMap: false)
-            .environment(app)
-            .environment(oracle)
-        hosting.layoutSubtreeIfNeeded()
-        await Nap.ms(40)
-
-        #expect(findAllHosts(in: hosting).count == 1)
-        #expect(findAllHosts(in: hosting).first === workspaceHost)
-        #expect(!workspaceHost.isHidden)
-        #expect(!workspaceHost.layoutFrozen)
-        #expect(entry.coordinator.remembersSize == true)
-        #expect(window.makeFirstResponder(workspaceHost.terminal))
-        #expect(window.firstResponder === workspaceHost.terminal)
-        workspaceHost.onDrop?("typed-in-workspace")
-        #expect(transport.inputs.withLock { $0.last } == "typed-in-workspace")
-
-        // 5) Explicit Refresh Terminal replaces the single pooled surface cleanly (still 1 live surface).
-        app.showingAgentMap = true
-        app.agentMapTerminalHost = meta.id
-        hosting.rootView = MapPanelHostFixture(meta: meta, session: session, mapOpen: true, showingMap: true)
-            .environment(app)
-            .environment(oracle)
+        // 4) Explicit Refresh Terminal replaces the single pooled surface cleanly (still 1 live surface).
+        hosting.rootView = panel(meta.id, open: true, app, oracle)
         hosting.layoutSubtreeIfNeeded()
         await Nap.ms(30)
 
         app.mapStore.refreshTerminal(meta.id)
-        hosting.rootView = MapPanelHostFixture(meta: meta, session: session, mapOpen: true, showingMap: true)
-            .environment(app)
-            .environment(oracle)
+        hosting.rootView = panel(meta.id, open: true, app, oracle)
         hosting.layoutSubtreeIfNeeded()
         await Nap.ms(40)
 
         let refreshedHost = try #require(findHost(in: hosting))
-        #expect(refreshedHost !== workspaceHost)
+        #expect(refreshedHost !== panelHost)
         #expect(pool.liveSurfaceCount == 1)
         #expect(pool.createCount == 2)
     }
@@ -970,9 +895,6 @@ struct GhosttyLivePerformanceTests {
     @Test
     func `GhosttySurfacePool evicts parked map surfaces beyond LivePanePool cap`() async throws {
         _ = NSApplication.shared
-        let prevGhostty = TerminalBackend.shared.useGhostty
-        TerminalBackend.shared.setUseGhostty(true)
-        defer { TerminalBackend.shared.setUseGhostty(prevGhostty) }
 
         let sessions: [RemoteLiveSession] = (1...7).map { n in
             let t = AutoAckTransport()
@@ -1029,11 +951,8 @@ struct GhosttyLivePerformanceTests {
     @Test
     func `Settled session panel remembers its grid, split and sliding panels do not, and a resumed session is pooled again`() async throws {
         _ = NSApplication.shared
-        let prevGhostty = TerminalBackend.shared.useGhostty
-        TerminalBackend.shared.setUseGhostty(true)
         let prevGrid = TerminalGrid.spawn
         defer {
-            TerminalBackend.shared.setUseGhostty(prevGhostty)
             TerminalGrid.remember(cols: prevGrid.cols, rows: prevGrid.rows)
         }
         let transport = AutoAckTransport(), resumedTransport = AutoAckTransport()
@@ -1045,7 +964,6 @@ struct GhosttyLivePerformanceTests {
         let core = SingleRemoteCore(sessions: [session])
         let app = AppModel(core: core)
         let oracle = OracleModel(app: app)
-        app.showingAgentMap = true
 
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 960, height: 640),
                               styleMask: [.titled], backing: .buffered, defer: false)

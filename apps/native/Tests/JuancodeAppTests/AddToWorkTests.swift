@@ -62,7 +62,6 @@ import Testing
 
     /// Two sessions side by side on the map: both terminals mount, and closing one leaves the other.
     @Test func splitMountsBothTerminalsOnTheMap() async throws {
-        guard TerminalBackend.shared.useGhostty else { return }
         var left = meta("left"), right = meta("right")
         left.status = .running
         right.status = .running
@@ -95,8 +94,8 @@ import Testing
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }
 
-    /// juancode-wlzn: a click on empty list space keeps the session panel; ⌘W tucks it, and on
-    /// the map never closes a session, the one selected under the map included.
+    /// juancode-wlzn: a click on empty list space keeps the session panel; ⌘W tucks it and never
+    /// closes a session. Over GitHub it goes back to the map.
     @Test func commandWOnTheMapTucksThePanelAndNeverKills() async throws {
         _ = NSApplication.shared
         let row = SessionMeta(id: "solo", provider: .claude, cwd: "/tmp/one", title: "Solo",
@@ -108,7 +107,6 @@ import Testing
         let savedProject = app.agentMapProject
         defer { app.agentMapProject = savedProject }
         app.sessions = [row]
-        app.selection = "solo"
         app.agentMapProject = nil
         app.mapStore.rebuild()
         app.openAgentMap()
@@ -137,6 +135,9 @@ import Testing
         await Nap.ms(500)
         #expect(app.agentMapTerminalHost == nil)
         performShortcut(.closeSession, model: app, oracle: oracle) // nothing open: nothing to close
+        #expect(app.showingAgentMap)
+        app.showingGitHub = true
+        performShortcut(.closeSession, model: app, oracle: oracle)
         #expect(app.showingAgentMap)
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }

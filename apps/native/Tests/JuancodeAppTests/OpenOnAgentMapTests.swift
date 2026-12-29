@@ -54,7 +54,6 @@ import JuancodeCore
         OpenedSessions(since: 0).save(to: defaults)
         let core = FakeOracleCore([meta("a"), meta("b")], liveIds: [])
         let app = AppModel(core: core, dismissalsDefaults: defaults)
-        app.showingAgentMap = true
         app.agentMapActivePanel = nil
         #expect(app.openedSessions.isUnseen("a", lastActivity: 5))
         app.agentMapLastSession = "a"

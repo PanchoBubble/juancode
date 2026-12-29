@@ -55,7 +55,7 @@ import JuancodeWire
         let model = AppModel(core: core)
         let oracle = OracleModel(app: model)
         await Nap.ms(30)
-        model.showingAgentMap = false
+        model.showingBrief = true
         oracle.openAssistantChat("oracle-b")
         #expect(model.showingAgentMap && model.agentMapFocusRequest == "oracle-b")
         #expect(oracle.oracleSessionId == "oracle-b")

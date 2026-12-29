@@ -321,14 +321,13 @@ private struct WindowContent: View {
         }
         .clipped()
         .animation(WorkspaceOverlayMotion.animation(reduceMotion: reduceMotion), value: model.questionsWindow.isDocked)
-        .overlay { EditorSpawnOverlay(center: model.editorSpawn) }
         .overlay(alignment: .bottomTrailing) { FeedbackCornerButton() }
         .background(Color.appSurface.ignoresSafeArea())
     }
 }
 
 /// Sets the host `NSWindow`'s background to a solid color (and makes the title bar
-/// transparent) so the whole window matches the black SwiftTerm views rather than
+/// transparent) so the whole window matches the black terminal views rather than
 /// the default system-gray window background. Used as a hidden `.background(...)`.
 private struct WindowBackground: NSViewRepresentable {
     let color: NSColor
@@ -558,8 +557,6 @@ private struct SidebarGroupsKey: Equatable {
     var externals: [SessionMeta]
     var live: Set<String>
     var waiting: Set<String>
-    var selection: String?
-    var showingAgentMap: Bool
     var pinned: Set<String>
     var hidden: Set<String>
     var projectOrder: [String]
@@ -567,7 +564,6 @@ private struct SidebarGroupsKey: Equatable {
     var repoRoots: [String: String]
     var chains: ChainBook
     var pairs: SessionPairs
-    var ghostty: Bool
     var unread: Set<String>
     var unseen: Set<String>
     var gitState: [String: GitState]
@@ -1045,9 +1041,7 @@ private struct SidebarColumn: View {
                 // stay in the titlebar, so the toggle still brings it back.
                 if #available(macOS 26, *) { ToolbarSpacer(.flexible) }
                 ToolbarItem {
-                    // Shared Map/Terminal switch precedes project overflow.
                     HStack(spacing: 2) {
-                        WorkspaceViewSwitcher()
                         SidebarActionsMenu()
                         SidebarToggleButton()
                     }
@@ -1079,25 +1073,6 @@ private struct ChainVisitChip: View {
                 .help("Leave the chain and go back to where you were (\(shortcuts.binding(for: .toggleChain).display))")
             }
             .buttonStyle(.plain)
-        }
-    }
-}
-
-/// Shared shell navigation. Use the existing destinations so history, PTYs and
-/// split/sidebar state survive switching between the map and terminal.
-private struct WorkspaceViewSwitcher: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        HStack(spacing: 2) {
-            WorkspaceIconButton(label: "Map", systemImage: "point.3.connected.trianglepath.dotted",
-                                isSelected: model.showingAgentMap) {
-                model.openAgentMap()
-            }
-            WorkspaceIconButton(label: "Terminal", systemImage: "terminal",
-                                isSelected: !model.showingAgentMap) {
-                model.showTerminalView(model.agentMapTerminalHost ?? model.selection)
-            }
         }
     }
 }
@@ -1509,11 +1484,10 @@ struct SidebarView: View {
         return SidebarGroupsKey(
             sessions: groupsCache.groupingSessions, externals: groupsCache.groupingExternals, live: live,
             waiting: live.filter { model.isWaitingForNeedsYou($0) },
-            selection: model.selection, showingAgentMap: model.showingAgentMap,
             pinned: model.pinnedSessions, hidden: model.hiddenProjects,
             projectOrder: model.projectOrder, pendingCwds: model.pendingCreates.map(\.cwd),
             repoRoots: model.worktreeRepoRoots, chains: model.chains, pairs: model.sessionPairs,
-            ghostty: TerminalBackend.shared.useGhostty, unread: model.unreadSessions.union(model.unreadResultSessionIds),
+            unread: model.unreadSessions.union(model.unreadResultSessionIds),
             unseen: model.unseenCompletions, gitState: model.gitStateByCwd,
             mergedVersion: model.mergedBranchesVersion, query: query, bodyHits: bodyHits,
             showArchived: showArchived, openFolds: openFolds, foldedChains: foldedChains,
@@ -1766,9 +1740,9 @@ struct SidebarView: View {
     }
 
     /// A row that never folds away as idle or done: live (so working or waiting),
-    /// pinned, selected, or half of a split.
+    /// pinned, or half of a split.
     private func keepsRow(_ meta: SessionMeta) -> Bool {
-        model.isLive(meta.id) || model.isPinned(meta.id) || meta.id == model.selection
+        model.isLive(meta.id) || model.isPinned(meta.id)
             || model.sessionPair(for: meta.id) != nil || model.unreadResultSessionIds.contains(meta.id)
     }
 
@@ -1787,10 +1761,7 @@ struct SidebarView: View {
         return c.foldChoices
     }
 
-    // The terminal behind the map must not lock its ancestors open.
-    private func holdsFoldOpen(_ meta: SessionMeta) -> Bool {
-        filterActive || (!model.showingAgentMap && meta.id == model.selection)
-    }
+    private func holdsFoldOpen(_ meta: SessionMeta) -> Bool { filterActive }
 
     /// Loose nested sessions fold like a chain's members (juancode-cd1v.7): open while
     /// something below waits, else folded, the user's choice overriding; the selection
@@ -1896,30 +1867,24 @@ struct SidebarView: View {
             seenFolders.formUnion(new.map(\.cwd))
             collapsedFolders.formUnion(new.filter { !$0.isOpen }.map(\.cwd))
             if new.contains(where: { folderCollapseChoices[$0.cwd] == nil
-                && $0.allSessions.contains { $0.id == model.selection } }) {
-                revealSelection()
+                && $0.allSessions.contains { $0.id == model.agentMapLastSession } }) {
+                if let open = model.agentMapLastSession { reveal(open) }
             }
         }
     }
 
-    /// Expand the selection's folder and scroll to it; also run for `sidebarRevealToken`.
+    /// Expand the revealed session's folder and scroll to it, for `sidebarRevealToken`.
     private func revealAndScroll(_ proxy: ScrollViewProxy) {
-        guard let sel = model.selection else { return }
-        // Deferred: a click-driven change arrives via the table's own
-        // selection-did-change delegate, and scrolling the same table
-        // while that callback is on the stack is a reentrant operation.
+        guard let sel = model.sidebarRevealSession else { return }
+        // Deferred: scrolling the table from inside its own callback is reentrant.
         Task { @MainActor in
-            revealSelection()
+            reveal(sel)
             withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(sel, anchor: .center) }
         }
     }
 
-    /// Expand the project holding the selected session (the selection never folds as
-    /// idle or done), so the session you are in is always on screen —
-    /// at launch, and when the selection jumps from the palette or a notification.
-    /// Deferred by the callers for the same NSTableView reentrancy reason as above.
-    private func revealSelection() {
-        guard let sel = model.selection else { return }
+    /// Expand the project holding `sel`: the open session's at launch, or a revealed one's.
+    private func reveal(_ sel: String) {
         let groups = makeGroups(tallyFacets: false).groups
         guard let group = groups.first(where: { $0.allSessions.contains { $0.id == sel } })
         else { return }
@@ -2028,7 +1993,7 @@ struct SidebarView: View {
                         }
                     })
                 ],
-                    isInitial: isCollapsed(group.cwd) && group.allSessions.contains { $0.id == model.selection },
+                    isInitial: isCollapsed(group.cwd) && group.allSessions.contains { $0.id == model.agentMapLastSession },
                     open: { toggleFolder(group.cwd) }))
             }
             guard !isCollapsed(group.cwd) else { continue }
@@ -2067,7 +2032,7 @@ struct SidebarView: View {
             actions.append(PanelRowAction(id: "close", label: "Close Agent (c)", perform: { model.killSession(meta.id) }))
         }
         actions.append(PanelRowAction(id: "delete", label: "Delete (d)", perform: { confirmingClose = meta }))
-        return PanelNavigationRow(id: meta.id, actions: actions, isInitial: model.selection == meta.id,
+        return PanelNavigationRow(id: meta.id, actions: actions, isInitial: model.agentMapLastSession == meta.id,
                                   open: { model.selectSidebarSession(meta.id); model.focusTerminal() })
     }
 
@@ -2223,17 +2188,11 @@ struct SidebarView: View {
             }
             if !multiSelected.isEmpty { bulkActionBar }
             ScrollViewReader { proxy in
-            // Custom selection binding rather than a plain `$model.selection`: while
-            // a panel or chain view is up we report no selection, so clicking ANY session
-            // row — including the one already selected — is a change the List reports,
-            // letting us dismiss the overlay and land on that session. A per-row tap
-            // gesture can't do this: attaching one to a native List row swallows the
-            // click and breaks selection entirely on macOS. We never write nil back, so
-            // the real selection (and its keep-alive pane) survives.
-            List(selection: Binding(
-                // Also nil while a multi-selection is up, so a ⇧-click on the row that is
-                // already selected still reaches the setter.
-                get: { model.showingGitHub || model.showingBeads || model.showingBrief || model.showingAgentMap || model.showingDiffReview || model.chainView != nil || !multiSelected.isEmpty ? nil : model.selection },
+            // Reports no selection, so clicking ANY session row, the open one included, is a change
+            // the List reports. A per-row tap gesture can't do this: attaching one to a native
+            // List row swallows the click and breaks selection entirely on macOS.
+            List(selection: Binding<String?>(
+                get: { nil },
                 set: { newValue in
                     guard let newValue else { return }
                     activateSidebarSession(newValue)
@@ -2279,9 +2238,7 @@ struct SidebarView: View {
             .focused($listFocused)
             // ⌃H asks the list to take focus; j/k then move the selection (juancode-vgm).
             .onChange(of: model.sidebarFocusToken) { _, _ in listFocused = true }
-            // Keep the keyboard monitor's nav order in sync with what's actually shown.
             .onChange(of: visibleIDs) { _, ids in
-                model.navOrder = ids
                 if !multiSelected.isEmpty { multiSelected.formIntersection(ids) }
             }
             .onKeyPress(.escape) {
@@ -2291,7 +2248,7 @@ struct SidebarView: View {
             }
             // Return opens the session whose pebble a click just selected on the map (juancode-l4im.12).
             .onKeyPress(.return) {
-                guard model.showingAgentMap, let id = model.agentMapSidebarSession else { return .ignored }
+                guard let id = model.agentMapSidebarSession else { return .ignored }
                 model.selectSidebarSession(id)
                 return .handled
             }
@@ -2301,8 +2258,6 @@ struct SidebarView: View {
             // ⌘⇧N: bring the project's header into the lazy list (clearing a filter that
             // hides it) so it mounts and claims the ask.
             .onChange(of: model.newSessionPopover.pending) { _, _ in revealNewSessionPopoverHeader(proxy, groups) }
-            // Keep the moved selection on-screen (g/G can jump far).
-            .onChange(of: model.selection) { _, _ in revealAndScroll(proxy) }
             .onChange(of: model.sidebarRevealToken) { _, _ in revealAndScroll(proxy) }
             }
             AssistantGroup(maxChatHeight: max(50, sidebarHeight * 0.4))
@@ -2342,7 +2297,7 @@ struct SidebarView: View {
         // One even surface under the whole sidebar (design fill #141416).
         .background(SidebarStyle.surface)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sidebarHeight = $0 }
-        .onAppear { model.loadExternalSessions(); model.navOrder = visibleIDs }
+        .onAppear { model.loadExternalSessions() }
         .task(id: BodySearchKey(query: query, on: searchBodies)) {
             let q = query.trimmingCharacters(in: .whitespaces)
             guard searchBodies, q.count >= 2 else {
@@ -2943,18 +2898,15 @@ struct SidebarView: View {
     }
 
     /// Whether a row paints as selected: the bulk selection while one exists, else the
-    /// session open on the Agents at work map while the map is up, else the opened session.
-    static func isRowSelected(_ id: String, multiSelected: Set<String>, showingAgentMap: Bool,
-                              selection: String?, agentMapSelection: Set<String>,
+    /// session open on Agents at work.
+    static func isRowSelected(_ id: String, multiSelected: Set<String>, agentMapSelection: Set<String>,
                               agentMapTerminalHost: String?) -> Bool {
         if !multiSelected.isEmpty { return multiSelected.contains(id) }
-        if showingAgentMap { return agentMapSelection.contains(id) || agentMapTerminalHost == id }
-        return selection == id
+        return agentMapSelection.contains(id) || agentMapTerminalHost == id
     }
 
     private func isRowSelected(_ id: String) -> Bool {
-        Self.isRowSelected(id, multiSelected: multiSelected, showingAgentMap: model.showingAgentMap,
-                           selection: model.selection, agentMapSelection: model.agentMapSelection,
+        Self.isRowSelected(id, multiSelected: multiSelected, agentMapSelection: model.agentMapSelection,
                            agentMapTerminalHost: model.agentMapTerminalHost)
     }
 
@@ -3129,7 +3081,7 @@ struct SidebarView: View {
             Button("Kill Agent", role: .destructive) { model.killSession(meta.id) }
         }
         Divider()
-        Button("Close (keep history)  ⌘W") { model.closeKeepingHistory(meta.id) }
+        Button("Close (keep history)") { model.closeKeepingHistory(meta.id) }
         let blocked = model.deleteBlockReason(forSession: meta)
         Button("Delete session + worktree  ⌘⌫", role: .destructive) { confirmingClose = meta }
             .disabled(blocked != nil)
@@ -4087,29 +4039,6 @@ struct DetailView: View {
     }
 
     var body: some View {
-        let overlayAnimation = WorkspaceOverlayMotion.animation(reduceMotion: reduceMotion)
-        let showingSavedOutput = !model.showingAgentMap && model.savedOutput != nil
-        content(overlayAnimation: overlayAnimation)
-        .overlay(alignment: .trailing) {
-            ZStack(alignment: .trailing) {
-                if !model.showingAgentMap, let item = model.savedOutput {
-                    SavedResultViewer(item: item)
-                        .id(item.id)
-                        .transition(.move(edge: .trailing))
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-            .clipped()
-            .animation(overlayAnimation, value: showingSavedOutput)
-        }
-    }
-
-    private func content(overlayAnimation: Animation?) -> some View {
-        // The GitHub view overlays the session content in a ZStack rather than
-        // replacing it: the container underneath must stay MOUNTED so the
-        // keep-alive terminal panes survive (juancode-073, juancode-2t6).
-        let pending = model.selection.flatMap { model.pendingCreate($0) }
-        let shownId = pending.map { $0.backdrop } ?? model.selection
         let overlayMotion = DetailOverlayMotion(
             github: model.showingGitHub,
             beads: model.showingBeads,
@@ -4117,30 +4046,7 @@ struct DetailView: View {
             design: model.designs.shown != nil && !model.showingAgentMap,
             diffReview: model.showingDiffReview && model.diffReviewTargetId != nil
         )
-        return ZStack {
-            if let id = shownId, let meta = model.sessions.first(where: { $0.id == id }) {
-                // Deliberately NOT keyed by id: the container must survive session
-                // switches so the keep-alive terminal panes inside it stay mounted
-                // (juancode-073). Per-session subviews that assume a fresh identity
-                // (Changes/Issues panels) are keyed individually inside. A pending
-                // create keeps it mounted under the placeholder for the same reason:
-                // remounting rebuilt every pooled pane, and their focus-on-appear
-                // raced the new session's.
-                SessionContainer(meta: meta, chromeShown: pending == nil
-                                 && !model.showingGitHub && !model.showingBeads && !model.showingBrief && !model.showingAgentMap
-                                 && model.designs.shown == nil && !model.showingDiffReview)
-                    .opacity(pending == nil ? 1 : 0)
-                    .allowsHitTesting(pending == nil)
-            } else if pending == nil {
-                ContentUnavailableView(
-                    "No session selected",
-                    systemImage: "terminal",
-                    description: Text("Pick a session, or create one with +.")
-                )
-            }
-            if let pending {
-                PendingSessionCard(pending: pending)
-            }
+        ZStack {
             if model.showingGitHub {
                 GitHubView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4193,597 +4099,12 @@ struct DetailView: View {
                     .zIndex(6)
             }
         }
-        .animation(overlayAnimation, value: overlayMotion)
-    }
-}
-
-struct SessionContainer: View {
-    @Environment(AppModel.self) private var model
-    let meta: SessionMeta
-    /// False while another view (GitHub, Beads, a design, a pending create…) covers the
-    /// session: its titlebar controls and subtitle step aside with it.
-    var chromeShown = true
-    /// The half a session dragged over the pane would land in, while one is.
-    @State private var dropZone: SessionDropZone?
-    /// Persisted height of the bottom terminal panel in the split.
-    @AppStorage("session.bottomPanel.height") private var bottomHeight: Double = 240
-
-    /// What this pane is running (provider, and the model the CLI reports right now, which
-    /// a `/model` switch moves) and the session's actual cwd (the worktree path, for a
-    /// worktree session): the window subtitle under the session's title.
-    private var sessionSubtitle: String {
-        let path = (meta.cwd as NSString).abbreviatingWithTildeInPath
-        let model = meta.headerModel.map(SessionUsageFormat.modelLabel)
-        return [Self.providerName(meta.provider), model, path].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    private static func providerName(_ id: ProviderId) -> String {
-        switch id {
-        case .opencode: return "OpenCode"
-        default: return id.rawValue.capitalized
-        }
-    }
-
-    /// The session's tabs (once it has an editor) and its controls, in the window
-    /// titlebar rather than a row of their own. The tabs sit here rather than above the
-    /// pane so opening one never reflows the agent's grid.
-    private var sessionToolbar: some View {
-        HStack(spacing: 8) {
-            if pair != nil {
-                Button { model.swapSessionSplit(meta.id) } label: {
-                    Label("Swap panes", systemImage: "arrow.left.arrow.right")
-                }
-                Button("One pane") { model.closeSessionSplit(keeping: meta.id) }
-            } else if model.editorTabs.tabs(for: meta.id).count > 1 {
-                SessionTabStrip(agent: meta.provider.rawValue.capitalized,
-                                tabs: model.editorTabs.tabs(for: meta.id),
-                                active: model.editorTabs.activeTab(for: meta.id),
-                                onSelect: { model.showSessionTab($0, for: meta.id) },
-                                onCloseEditor: { model.closeSessionEditor(meta.id) },
-                                onCloseTerminal: { model.closeSessionTerminal($0, for: meta.id) },
-                                onSplit: { model.splitSessionTab($0, for: meta.id, axis: $1) })
-                    .frame(minWidth: 160, idealWidth: 360, maxWidth: 420)
-            }
-            SessionUsageGroup(meta: meta)
-            HandoffTitlebarButton(meta: meta)
-            changeReviewBanner
-            SessionPrButton(meta: meta)
-            Divider().frame(height: 16)
-            if meta.kind != .editor, pair == nil {
-                splitButton.buttonStyle(TitlebarIconStyle())
-                if TerminalBackend.shared.useGhostty, !model.isExternal(meta.id) {
-                    Menu {
-                        ForEach(model.sessions, id: \.id) { other in
-                            if other.id != meta.id, other.kind != .editor, !model.isExternal(other.id) {
-                                Button(other.title) { model.openInSplit(other.id) }
-                            }
-                        }
-                    } label: {
-                        Label("Compare two sessions", systemImage: "rectangle.split.2x1")
-                    }
-                    .help("Compare two sessions side by side")
-                }
-                Divider().frame(height: 16)
-            }
-            HStack(spacing: 2) {
-                Menu {
-                    Button("New Terminal Tab") { model.openSessionTerminal(meta.id) }
-                        .keyboardShortcut("t", modifiers: .command)
-                    if pair == nil {
-                        Button("New Terminal Side by Side") { model.openSessionTerminal(meta.id, split: .sideBySide) }
-                        Button("New Terminal Stacked") { model.openSessionTerminal(meta.id, split: .stacked) }
-                    }
-                } label: {
-                    Image(systemName: "plus.rectangle")
-                }
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .help("Add a terminal tab or split in this session")
-                .clickCursor()
-                Button {
-                    model.deepRefreshSelectedTerminal()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .help("Repaint clean — restart the CLI and resume this conversation so the pane redraws from the transcript (fixes garbled renders; drops an in-flight reply)")
-                .hintTarget { model.deepRefreshSelectedTerminal() }
-                .clickCursor()
-            }
-            .buttonStyle(TitlebarIconStyle())
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if let pair {
-                GeometryReader { geo in
-                    if let layout = pairFrames(geo.size) {
-                        HStack(spacing: layout.divider.width) {
-                            SessionPairHeader(id: pair.first, side: "Left")
-                                .frame(width: layout.first.width)
-                            SessionPairHeader(id: pair.second, side: "Right")
-                                .frame(width: layout.second.width)
-                        }
-                    }
-                }
-                .frame(height: 86)
-                .padding(.horizontal, 10)
-            }
-            GeometryReader { geo in
-            let frames = splitFrames(geo.size)
-            let pairFrames = pairFrames(geo.size)
-            let agentRect = pairFrames.map { pair?.first == meta.id ? $0.first : $0.second } ?? tabFrame(.agent, frames: frames)
-            let partnerRect = pairFrames.map { pair?.first == meta.id ? $0.second : $0.first }
-            ZStack(alignment: .topLeading) {
-                // A split only narrows (or shortens) the agent and, side by side, slides
-                // it right of the editor, so its view identity, and with it the live
-                // surface, never changes when a split opens or closes: one reflow, not a
-                // remount. A session pair (juancode-8rk) does the same, and its partner
-                // is drawn from the same pool, offset into its own half.
-                terminal(partner: partnerRect.map { $0.offsetBy(dx: -agentRect.minX, dy: -agentRect.minY) },
-                         size: agentRect.size)
-                    .frame(width: agentRect.width, height: agentRect.height)
-                    // Focus rim flash on teleport landings (juancode-vz1): belongs to
-                    // the visible pane container, not the pooled panes inside `terminal`.
-                    .overlay { FocusRimFlash(token: model.focusRimFlashToken) }
-                    .overlay(alignment: .topLeading) { SessionRestoredBadges(id: meta.id) }
-                    .overlay(alignment: .topTrailing) { HandoffStatusCard(meta: meta) }
-                    // "Starting agent…" over a live-but-unpainted pane, faded out on
-                    // its first pty byte (juancode-p6tw).
-                    .overlay { SessionBootingOverlay(meta: meta) }
-                    // Which of a pair holds the keyboard.
-                    .overlay {
-                        if pair != nil {
-                            RoundedRectangle(cornerRadius: 4)
-                                .strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1.5)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    // In-pane find bar (⌘F, juancode-972) — overlays the visible
-                    // session's pane; never reflows the pty grid.
-                    .overlay(alignment: .top) {
-                        if model.showingFindBar {
-                            TerminalFindBar(sessionId: meta.id)
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-                    }
-                    // Translate the whole session UP by the panel height rather than
-                    // resizing the window or squeezing the grid. An `.offset` moves the
-                    // layer with a pure transform — no frame change, so no SIGWINCH and
-                    // no pty reflow; the newest rows (the prompt) end up right above the
-                    // panel and the oldest scroll off the top, exactly like scrolling.
-                    // Closing slides it back into place (juancode).
-                    // Stacked, the agent already sits above the panel (translating the
-                    // top pane would push it out of sight), so only the other layouts move.
-                    .offset(y: model.bottomTerminalShown && splitAxis != .stacked ? -CGFloat(bottomHeight) : 0)
-                    .opacity(pair != nil || agentShown ? 1 : 0)
-                    .allowsHitTesting(pair != nil || agentShown)
-                    .padding(.leading, agentRect.minX)
-                    .padding(.top, agentRect.minY)
-
-                // In-place editor tabs, above the agent pane and its overlays, or beside
-                // it in a split. Unlike the agent this one is resized (not translated) by
-                // the bottom panel: the editor redraws on SIGWINCH, and translating it
-                // would hide its top rows with no scrollback to reach them.
-                editorPanes
-                    .frame(width: tabFrame(.editor, frames: frames).width, height: tabFrame(.editor, frames: frames).height)
-                    .padding(.leading, tabFrame(.editor, frames: frames).minX)
-                    .padding(.top, tabFrame(.editor, frames: frames).minY)
-
-                sessionShellPanes(frames: frames, pairFrames: pairFrames)
-
-                // Where a file opened from the Diff rail flies to. A stand-in rather than
-                // the panes themselves, which are empty until the first editor opens.
-                Color.clear
-                    .frame(width: frames.editor.width, height: frames.editor.height)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
-                        if model.selection == meta.id { model.editorSpawn.target = rect }
-                    }
-                    .padding(.leading, frames.editor.minX)
-                    .padding(.top, frames.editor.minY)
-                    .allowsHitTesting(false)
-
-                if let axis = splitAxis {
-                    splitDivider(axis: axis, frames: frames, size: geo.size)
-                }
-                if let pairFrames {
-                    pairDivider(frames: pairFrames, size: geo.size)
-                }
-                // Where a session dragged in from the sidebar would land.
-                if let zone = dropZone { SessionDropZoneHint(zone: zone, size: geo.size) }
-
-                // Keep-alive bottom panel, pinned to the bottom edge and slid in from
-                // below via a transform. Once this folder has shells the panel stays
-                // MOUNTED across toggles at a CONSTANT height — the toggle only moves it,
-                // so the shell never reflows either (the height-animating collapse this
-                // replaced was the toggle jank, juancode-it1). The `hidden` flag still
-                // pauses the shell's rendering while it's off-screen. Never mounts for
-                // folders that never opened a terminal.
-                // Not under Agents at work, which draws the same shells: two live surfaces would
-                // both answer the shell's device queries.
-                if !model.showingAgentMap, model.bottomTerminalShown || !model.terminalPanel(meta.cwd).isEmpty {
-                    VStack(spacing: 0) {
-                        // Drag the top edge to resize the panel; previewOnly commits once
-                        // on release so the shell reflows in a single clean jump. Just
-                        // rewrites `bottomHeight` now — no window resize.
-                        DragResizeHandle(axis: .horizontal, value: $bottomHeight,
-                                         min: 120, max: 720, previewOnly: true)
-                        BottomTerminalPanel(cwd: meta.cwd, hidden: !chromeShown || !model.bottomTerminalShown)
-                    }
-                    .frame(height: CGFloat(bottomHeight))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .offset(y: model.bottomTerminalShown ? 0 : CGFloat(bottomHeight))
-                    .allowsHitTesting(model.bottomTerminalShown)
-                }
-            }
-            // Drag a sidebar session onto the pane to show it beside this one
-            // (juancode-8rk). A terminal only takes file drags, so a session row's
-            // text payload falls through to here.
-            .onDrop(of: [.text], delegate: SessionSplitDropDelegate(
-                size: geo.size, enabled: TerminalBackend.shared.useGhostty,
-                isSession: { id in id != meta.id && model.sessions.contains(where: { $0.id == id }) },
-                zone: $dropZone,
-                onDrop: { id, zone in model.splitSession(meta.id, with: id, zone: zone) }))
-            }
-            .clipped()
-            // Breathing room so the terminal isn't glued to the window edges. Constant
-            // on both sides: nothing about the side panel's visibility may change the
-            // terminal's layout (see the overlay note below).
-            .padding(.horizontal, 10)
-            .padding(.top, 6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .navigationTitle(model.showingAgentMap ? "" : meta.title)
-        .navigationSubtitle(chromeShown ? sessionSubtitle : "")
-        .toolbar {
-            // One stable item whose content changes, never items coming and going per
-            // render, so the titlebar's other popovers are not torn down mid-click.
-            ToolbarItem(placement: .primaryAction) {
-                if chromeShown { sessionToolbar }
-            }
-            .titlebarGlassHidden()
-        }
-        .perfTrackBody()
-        // Opening an exited session auto-revives it — no manual "Reactivate" click.
-        // Fires once per id change (the container itself is no longer keyed);
-        // `openPersistedPane` no-ops if already live, reactivates otherwise, and
-        // announces a "restored from disk" banner (juancode-mya) on a session's first
-        // revival this run. The pane-pool note backstops the synchronous one in the
-        // `selection` setter for opens that reach here by another route.
-        .task(id: "\(meta.id)#\(model.paneOpenToken)") {
-            await model.openPersistedPane(meta.id)
-            model.noteLivePaneVisible(meta.id)
-            // So the header can tell whether this branch has an open PR.
-            model.loadSessionPrContext(meta)
-        }
-        // The live Session OBJECT behind the selected id can change while we're
-        // showing it — a reactivation or a permissions flip mints a new one. The
-        // pool keys panes by object identity, so re-note to mount the new pty's
-        // pane (the stale entry is pruned by `AppModel.refresh`).
-        .onChange(of: model.liveSession(meta.id).map(ObjectIdentifier.init)) { _, _ in
-            model.noteLivePaneVisible(meta.id)
-        }
-        // A pair's other half is opened like the selection is: revived if it exited,
-        // and kept in the pane pool (`noteLivePaneVisible` notes both).
-        .task(id: pair?.partner(of: meta.id)) {
-            guard let partner = pair?.partner(of: meta.id) else { return }
-            await model.openPersistedPane(partner)
-            model.noteLivePaneVisible(meta.id)
-        }
-        .onChange(of: pair.flatMap { $0.partner(of: meta.id) }.flatMap { model.liveSession($0) }.map(ObjectIdentifier.init)) { _, _ in
-            model.noteLivePaneVisible(meta.id)
-        }
-        // Covered (the map, GitHub, a design…), its terminals still sit in AppKit's drag
-        // routing: a file dropped on the cover must not type into them (juancode-l4im.49).
-        .environment(\.terminalDropsAllowed, chromeShown)
-    }
-
-    /// Review nudge in the top bar once the agent settles a turn with unreviewed
-    /// changes; clears when its Changes panel is opened (see `AppModel.changeBadge`).
-    @ViewBuilder
-    private var changeReviewBanner: some View {
-        if let stat = model.changeBadge(meta.id) {
-            ChangeReviewBanner(counts: stat.counts) { model.openChanges(for: meta.id) }
-                .hintTarget { model.openChanges(for: meta.id) }
-        }
-    }
-
-    /// How far the open shell panel translates the pane above the visible area. The
-    /// pane's NSView rejects clicks in that band, which AppKit would otherwise route
-    /// to the terminal instead of the header buttons it now covers (`TerminalHitClip`).
-    private var terminalTopHitInset: CGFloat {
-        model.bottomTerminalShown ? CGFloat(bottomHeight) : 0
-    }
-
-    /// `partner` is the other half of a session pair, relative to this session's
-    /// pane, whose `size` every other pooled pane keeps.
-    @ViewBuilder
-    private func terminal(partner: CGRect?, size: CGSize) -> some View {
-        // Keep-alive pane pool (juancode-073): every recently-viewed live session
-        // keeps its Ghostty surface MOUNTED here, hidden panes with rendering
-        // suspended and pty sizing frozen (`GhosttyLive.hidden`). Switching
-        // sessions just flips which pane is visible — no teardown, so returning
-        // never replays raw scrollback (the replay-garble bug class). Pool
-        // membership/eviction lives in `AppModel.livePanes`; each pane's identity
-        // is its Session object + the refresh token it mounted with, so the
-        // Refresh CTA (token bump on the visible entry) and a permissions flip
-        // (new Session object) still fully recreate that one pane.
-        if TerminalBackend.shared.useGhostty {
-            let current = model.liveSession(meta.id)
-            let partnerId = partner == nil ? nil : pair?.partner(of: meta.id)
-            let partnerSession = partnerId.flatMap { model.liveSession($0) }
-            ZStack(alignment: .topLeading) {
-                ForEach(model.livePanes.entries) { entry in
-                    // The pair's other session is on screen too, in its own half, but
-                    // passive: focus requests go to the selected one only, and a click
-                    // into it makes it the selection.
-                    let isPartner = partnerSession != nil && entry.session === partnerSession
-                    // The map's session panel or a popped-out window hosting this session hides it
-                    // here (juancode-l4im.7, juancode-l4im.25).
-                    let visible = chromeShown
-                        && ((entry.session === current && agentShown)
-                            || (isPartner && model.editorTabs.isShown(.agent, for: entry.sessionId)))
-                        && model.sessionPopOuts.owner(of: entry.sessionId, mapPanelHost: model.agentMapTerminalHost,
-                                                         mapPanelPartner: model.agentMapTerminalPartner) == .pool
-                    let rect = isPartner ? (partner ?? .zero) : CGRect(origin: .zero, size: size)
-                    // `entry.live` re-types the pooled handle (see `LivePanePool.Entry.live`).
-                    if let session = entry.live {
-                        let poolKey = GhosttySurfacePool.Key(
-                            session: entry.session,
-                            refresh: entry.refresh &+ model.mapStore.terminalRefresh[entry.sessionId, default: 0]
-                        )
-                        GhosttyLive(session: session,
-                                    remembersSize: pair == nil,
-                                    focusToken: model.terminalFocusToken,
-                                    resyncToken: model.terminalResyncToken,
-                                    autoFocusOnAppear: !model.suppressTerminalAutoFocus,
-                                    hidden: !visible,
-                                    topHitInset: terminalTopHitInset,
-                                    passive: isPartner,
-                                    onFocused: {
-                                        if isPartner { model.activatePairedPane(entry.sessionId) }
-                                        else if visible { model.editorTabs.select(.agent, for: meta.id) }
-                                    },
-                                    onOpenRef: { model.openTerminalRef($0) },
-                                    onOpenPath: { model.openEditorOverlay(entry.sessionId, file: $0, line: $1) },
-                                    pool: GhosttySurfacePool.forModel(model),
-                                    poolKey: poolKey)
-                            .id(poolKey)
-                            .frame(width: rect.width, height: rect.height)
-                            .offset(x: rect.minX, y: rect.minY)
-                            .opacity(visible ? 1 : 0)
-                            .allowsHitTesting(visible)
-                    }
-                }
-                if current == nil, agentShown { nonLivePane(meta).frame(width: size.width, height: size.height) }
-                if current != nil, agentShown, model.sessionPopOuts.poppedOut.contains(meta.id) {
-                    PoppedOutPlaceholder(sessionId: meta.id).frame(width: size.width, height: size.height)
-                }
-                if let partnerId, let partner, model.editorTabs.isShown(.agent, for: partnerId),
-                   model.sessionPopOuts.poppedOut.contains(partnerId) {
-                    PoppedOutPlaceholder(sessionId: partnerId)
-                        .frame(width: partner.width, height: partner.height)
-                        .offset(x: partner.minX, y: partner.minY)
-                } else if let partnerId, partnerSession == nil, let partner, model.editorTabs.isShown(.agent, for: partnerId),
-                   let partnerMeta = model.sessions.first(where: { $0.id == partnerId }) {
-                    nonLivePane(partnerMeta)
-                        .frame(width: partner.width, height: partner.height)
-                        .contentShape(Rectangle())
-                        .onTapGesture { model.activatePairedPane(partnerId) }
-                        .offset(x: partner.minX, y: partner.minY)
-                }
-            }
-        } else if let session = model.liveSession(meta.id) {
-            // SwiftTerm fallback (JUANCODE_SWIFTTERM=1): no keep-alive pool —
-            // the old behavior, one live pane keyed by Session object identity
-            // (permissions flip) + refresh token (Refresh CTA), teardown+replay
-            // on every switch.
-            SwiftTermLive(session: session,
-                          focusToken: model.terminalFocusToken,
-                          resyncToken: model.terminalResyncToken,
-                          autoFocusOnAppear: agentShown && !model.suppressTerminalAutoFocus,
-                          topHitInset: terminalTopHitInset,
-                          onOpenPath: { path, line in model.openEditorOverlay(meta.id, file: path, line: line) },
-                          onOpenRef: { model.openTerminalRef($0) },
-                          onFocused: { if agentShown { model.editorTabs.select(.agent, for: meta.id) } })
-                .id(TerminalIdentity(session: session, refresh: model.terminalRefreshToken))
-                .opacity(agentShown ? 1 : 0)
-                .allowsHitTesting(agentShown)
-        } else {
-            nonLivePane(meta)
-        }
-    }
-
-    /// A raw scrollback replay repaints a dead CLI's TUI escapes into a freshly-sized
-    /// terminal — garbage — so it's the last resort, reached only once a resume has been tried.
-    private func nonLivePane(_ meta: SessionMeta) -> some View {
-        NonLiveSessionPane(meta: meta) { SwiftTermReplay(scrollback: model.scrollback(meta.id)) }
-    }
-
-    /// The session pair this pane shows, if any (juancode-8rk). A pair shows two
-    /// agents, so while there is one the editor's tab and split stand aside.
-    private var pair: SessionPair? { model.sessionPair(for: meta.id) }
-    private var agentShown: Bool { model.editorTabs.isShown(.agent, for: meta.id) }
-    private var editorShown: Bool { pair == nil && model.editorTabs.isShown(.editor, for: meta.id) }
-    private var splitAxis: SessionSplitAxis? { pair == nil ? model.editorTabs.splitAxis(for: meta.id) : nil }
-
-    private func pairFrames(_ size: CGSize) -> SessionPairFrames? {
-        pair.map {
-            SessionPairFrames.layout(size: size, fraction: $0.fraction,
-                                     bottomInset: model.bottomTerminalShown ? CGFloat(bottomHeight) : 0)
-        }
-    }
-
-    /// The bar between a pair's panes; commits once on release, like `splitDivider`.
-    private func pairDivider(frames: SessionPairFrames, size: CGSize) -> some View {
-        let usable = Double(max(0, size.width - SessionSplitFrames.gap))
-        let extent = Binding<Double>(
-            get: { Double(frames.first.width) },
-            set: { value in
-                guard usable > 0 else { return }
-                LayoutTransitionGate.shared.begin()
-                model.setSessionPairFraction(value / usable, for: meta.id)
-            })
-        let range = SessionPaneLayout.fractionRange
-        return DragResizeHandle(axis: .vertical, value: extent,
-                                min: usable * range.lowerBound, max: usable * range.upperBound,
-                                invert: false, previewOnly: true)
-            .frame(height: frames.divider.height)
-            .padding(.leading, frames.divider.midX - 7)
-    }
-
-    private func tabFrame(_ tab: SessionPaneTab, frames: SessionSplitFrames) -> CGRect {
-        guard let splitAxis else { return tab == .agent ? frames.agent : frames.editor }
-        let isPrimary = model.editorTabs.primaryTab(for: meta.id) == tab
-        var rect = isPrimary ? frames.agent : frames.editor
-        if splitAxis == .sideBySide && model.bottomTerminalShown {
-            // Only the agent translates above the bottom panel; shell/editor panes resize.
-            if isPrimary && tab != .agent { rect.size.height = frames.editor.height }
-            if !isPrimary && tab == .agent { rect.size.height = frames.agent.height }
-        }
-        return rect
-    }
-
-    private func sessionShellPanes(frames: SessionSplitFrames, pairFrames: SessionPairFrames?) -> some View {
-        ForEach(model.sessionTerminalPanes, id: \.pty.id) { pane in
-            let tab = SessionPaneTab.terminal(pane.pty.id)
-            let member = pair?.contains(pane.sessionId) ?? (pane.sessionId == meta.id)
-            let visible = chromeShown && member && model.editorTabs.isShown(tab, for: pane.sessionId)
-            let rect = pairFrames.map { layout in
-                var r = pane.sessionId == pair?.first ? layout.first : layout.second
-                r.size.height = layout.divider.height
-                return r
-            } ?? tabFrame(tab, frames: frames)
-            Group {
-                if TerminalBackend.shared.useGhostty {
-                    GhosttyEphemeral(pty: pane.pty, hidden: !visible,
-                                     focusToken: model.sessionTerminalFocusTokens[pane.pty.id] ?? 0,
-                                     isEditor: false,
-                                     onFocused: {
-                                         if visible {
-                                             model.activatePairedPane(pane.sessionId)
-                                             model.editorTabs.select(tab, for: pane.sessionId)
-                                         }
-                                     }, onExit: {})
-                } else {
-                    SwiftTermEphemeral(pty: pane.pty, hidden: !visible,
-                                       focusToken: model.sessionTerminalFocusTokens[pane.pty.id] ?? 0,
-                                       isEditor: false,
-                                       onFocused: { if visible { model.editorTabs.select(tab, for: meta.id) } }, onExit: {})
-                }
-            }
-            .background(Color.black)
-            .frame(width: rect.width, height: rect.height)
-            .opacity(visible ? 1 : 0)
-            .allowsHitTesting(visible)
-            .padding(.leading, rect.minX)
-            .padding(.top, rect.minY)
-        }
-    }
-
-    private func splitFrames(_ size: CGSize) -> SessionSplitFrames {
-        SessionSplitFrames.layout(size: size, axis: splitAxis,
-                                  fraction: model.paneLayout(for: meta.id).fraction,
-                                  bottomInset: model.bottomTerminalShown ? CGFloat(bottomHeight) : 0)
-    }
-
-    /// The bar between a split's panes. previewOnly: a drag moves only a guide line,
-    /// and the release commits once, so each pane gets one settled resize through
-    /// its grid authority rather than a SIGWINCH per drag tick while the agent streams.
-    private func splitDivider(axis: SessionSplitAxis, frames: SessionSplitFrames, size: CGSize) -> some View {
-        let inset = model.bottomTerminalShown ? CGFloat(bottomHeight) : 0
-        let span = axis == .sideBySide ? size.width : size.height - inset
-        let usable = Double(max(0, span - SessionSplitFrames.gap))
-        let extent = Binding<Double>(
-            get: { Double(axis == .sideBySide ? frames.agent.width : frames.agent.height) },
-            set: { value in
-                model.setSplitFraction(SessionSplitFrames.fraction(forAgentExtent: value, axis: axis,
-                                                                   size: size, bottomInset: inset),
-                                       for: meta.id)
-            })
-        let range = SessionPaneLayout.fractionRange
-        let handle = DragResizeHandle(axis: axis == .sideBySide ? .vertical : .horizontal,
-                                      value: extent,
-                                      min: usable * range.lowerBound, max: usable * range.upperBound,
-                                      // Side by side the agent is right of the bar, so
-                                      // dragging right shrinks it.
-                                      invert: axis == .sideBySide, previewOnly: true)
-        let hit: CGFloat = 14
-        return Group {
-            if axis == .sideBySide {
-                handle
-                    .frame(height: frames.divider.height)
-                    .padding(.leading, frames.divider.midX - hit / 2)
-            } else {
-                handle
-                    .frame(width: frames.divider.width)
-                    .padding(.top, frames.divider.midY - hit / 2)
-            }
-        }
-    }
-
-    /// Show the agent and its editor at once, or back to tabs. Right-click picks
-    /// the axis, or which pane to keep.
-    private var splitButton: some View {
-        let axis = splitAxis
-        let remembered = model.paneLayout(for: meta.id).axis
-        return Button {
-            model.toggleSplitEditor(meta.id)
-        } label: {
-            Image(systemName: (axis ?? remembered) == .stacked ? "rectangle.split.1x2" : "rectangle.split.2x1")
-                .foregroundStyle(axis != nil ? Color.accentColor : Color.primary)
-        }
-        .help(axis != nil
-              ? "Back to tabs, keeping the focused pane (⌘\\). Right-click for more."
-              : "Split the selected tab beside the agent (⌘\\). Right-click to stack instead.")
-        .hintTarget { model.toggleSplitEditor(meta.id) }
-        .clickCursor()
-        .contextMenu {
-            Button("Side by Side") { model.splitEditor(meta.id, axis: .sideBySide) }
-            Button("Stacked") { model.splitEditor(meta.id, axis: .stacked) }
-            if axis != nil {
-                Divider()
-                Button("Keep Only the Agent") { model.closeSplit(for: meta.id, keeping: .agent) }
-                Button("Keep Only the Selected Tab") { model.closeSplit(for: meta.id, keeping: model.editorTabs.activeTab(for: meta.id)) }
-            }
-        }
-    }
-
-    /// Every open in-place editor, mounted for as long as it lives — a hidden one
-    /// keeps its surface (rendering suspended, sizing frozen) so switching sessions
-    /// or tabs never remounts it blank. Only this session's, with its tab in front
-    /// or split beside the agent, is visible.
-    @ViewBuilder
-    private var editorPanes: some View {
-        let panes = model.sessionEditorPanes
-        if !panes.isEmpty {
-            ZStack {
-                ForEach(panes, id: \.entry.id) { pane in
-                    let visible = chromeShown && pane.entry.sessionId == meta.id && editorShown
-                    Group {
-                        if TerminalBackend.shared.useGhostty {
-                            GhosttyEphemeral(pty: pane.pty, hidden: !visible,
-                                             focusToken: model.editorFocusToken,
-                                             onFocused: { if visible { model.editorTabs.select(.editor, for: meta.id) } }, onExit: {})
-                        } else {
-                            SwiftTermEphemeral(pty: pane.pty, hidden: !visible,
-                                               focusToken: model.editorFocusToken,
-                                               onFocused: { if visible { model.editorTabs.select(.editor, for: meta.id) } }, onExit: {})
-                        }
-                    }
-                    .background(Color.black)
-                    .opacity(visible ? 1 : 0)
-                    .allowsHitTesting(visible)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+        .animation(WorkspaceOverlayMotion.animation(reduceMotion: reduceMotion), value: overlayMotion)
     }
 }
 
 /// "Restored from disk" banner (juancode-mya) and the Continue offer, shown top-leading over a
-/// session's terminal, here and in the Agents at work panel. Overlay only: never resizes the grid.
+/// session's terminal in the Agents at work panel. Overlay only: never resizes the grid.
 struct SessionRestoredBadges: View {
     @Environment(AppModel.self) private var model
     let id: String
@@ -4849,155 +4170,6 @@ struct SessionBootingOverlay: View {
     }
 }
 
-/// Agent, editor, and shell tabs within a session. Closing a companion stops its pty.
-private struct SessionTabStrip: View {
-    let agent: String
-    let tabs: [SessionPaneTab]
-    let active: SessionPaneTab
-    let onSelect: (SessionPaneTab) -> Void
-    let onCloseEditor: () -> Void
-    let onCloseTerminal: (String) -> Void
-    let onSplit: (SessionPaneTab, SessionSplitAxis) -> Void
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                tab(.agent, title: agent, systemImage: "sparkles", shortcut: "⌘1")
-                if tabs.contains(.editor) {
-                    tab(.editor, title: "nvim", systemImage: "chevron.left.forwardslash.chevron.right",
-                        shortcut: "⌘2", closable: true)
-                }
-                ForEach(Array(tabs.enumerated()), id: \.offset) { index, item in
-                    if case .terminal(let id) = item {
-                        tab(item, title: "Terminal \(index - (tabs.contains(.editor) ? 1 : 0))",
-                            systemImage: "terminal", shortcut: "⌃Tab", closable: true)
-                            .contextMenu {
-                                Button("Split Side by Side with Selected Tab") { onSplit(.terminal(id), .sideBySide) }
-                                    .disabled(active == item)
-                                Button("Split Stacked with Selected Tab") { onSplit(.terminal(id), .stacked) }
-                                    .disabled(active == item)
-                            }
-                    }
-                }
-            }
-            .padding(2)
-            .background(Color.appHairline(0.06), in: RoundedRectangle(cornerRadius: 7))
-        }
-        .frame(maxWidth: 420)
-        .frame(height: 26)
-    }
-
-    private func tab(_ which: SessionPaneTab, title: String, systemImage: String,
-                     shortcut: String, closable: Bool = false) -> some View {
-        let selected = active == which
-        return HStack(spacing: 6) {
-            Button { onSelect(which) } label: {
-                Label(title, systemImage: systemImage)
-                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
-            }
-            .buttonStyle(.plain)
-            .help("Show the \(title) tab (\(shortcut), ⌃Tab to flip)")
-            .clickCursor()
-            if closable {
-                Button {
-                    if case .terminal(let id) = which { onCloseTerminal(id) } else { onCloseEditor() }
-                } label: {
-                    Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help(which == .editor ? "Close the editor (discards an unsaved buffer)" : "Close terminal and stop its shell")
-                .clickCursor()
-            }
-        }
-        .padding(.horizontal, 8).padding(.vertical, 3)
-        .background(selected ? Color.appHairline(0.14) : .clear, in: RoundedRectangle(cornerRadius: 5))
-        .foregroundStyle(selected ? .primary : .secondary)
-    }
-}
-
-private struct SessionPairHeader: View {
-    @Environment(AppModel.self) private var model
-    let id: String
-    let side: String
-    @State private var notes = false
-
-    var body: some View {
-        if let session = model.sessions.first(where: { $0.id == id }) {
-            let selected = model.selection == id
-            let provider = session.provider.rawValue.capitalized
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Button {
-                        model.activatePairedPane(id)
-                        model.focusTerminal()
-                    } label: {
-                        HStack {
-                            Text(side.uppercased()).foregroundStyle(Color.accentColor)
-                            Text(session.title).fontWeight(.semibold)
-                            Spacer(minLength: 0)
-                            Text(selected ? "Input here" : "Focus").foregroundStyle(.secondary)
-                        }.contentShape(Rectangle())
-                    }
-                    Button {
-                        model.sessionPopOuts.popOut(id) {
-                            SessionPopOuts.window(for: id, title: session.title, model: model)
-                        }
-                    } label: {
-                        ViewThatFits {
-                            Label("Pop out", systemImage: "arrow.up.forward.square")
-                            Image(systemName: "arrow.up.forward.square")
-                        }
-                    }
-                    .disabled(model.liveSession(id) == nil)
-                    .help("Pop out the agent terminal")
-                    .accessibilityLabel("Pop out " + session.title)
-                }
-                Text(session.status.rawValue.capitalized + " · " + (session.effectiveCwd as NSString).abbreviatingWithTildeInPath)
-                    .foregroundStyle(.secondary).truncationMode(.middle)
-                HStack(spacing: 4) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            tab(.agent, provider)
-                            if let chain = model.chain(forSession: id) {
-                                Button("Notes") { notes = true }
-                                    .popover(isPresented: $notes) {
-                                        ChainNotesPanel(chain: chain).frame(width: 380, height: 400)
-                                    }
-                                    .onChange(of: model.notesModal) { _, modal in if modal != nil { notes = false } }
-                            }
-                            ForEach(Array(model.editorTabs.terminalIds(for: id).enumerated()), id: \.element) { index, shell in
-                                tab(.terminal(shell), "Shell \(index + 1)")
-                                Button { model.closeSessionTerminal(shell, for: id) } label: {
-                                    Image(systemName: "xmark").font(.caption2)
-                                }.help("Close terminal and stop its shell")
-                            }
-                        }
-                    }
-                    Button { model.openSessionTerminal(id) } label: {
-                        Label("Terminal", systemImage: "plus")
-                    }.foregroundStyle(Color.accentColor).help("New shell in this checkout")
-                }.frame(height: 26)
-            }
-            .lineLimit(1).font(.system(size: 11)).buttonStyle(.plain)
-            .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.appSurface, in: RoundedRectangle(cornerRadius: 6))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(selected ? Color.accentColor : Color.appHairline(0.15))
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-
-    private func tab(_ item: SessionPaneTab, _ title: String) -> some View {
-        let active = model.editorTabs.activeTab(for: id) == item
-        return Button(title) { model.showSessionTab(item, for: id) }
-            .padding(4)
-            .background(active ? Color.appHairline(0.14) : .clear, in: RoundedRectangle(cornerRadius: 4))
-    }
-}
-
 /// The pane for a session whose pty is being brought back (juancode-p6tw): opening an
 /// exited session auto-resumes it, and until the fresh pty attaches there is nothing
 /// honest to draw — the recorded scrollback is a dead CLI's TUI escapes, which repaint
@@ -5045,32 +4217,6 @@ private struct PendingSessionRow: View {
             Spacer(minLength: 4)
         }
         .padding(.vertical, 2)
-    }
-}
-
-/// The pane for a session whose create hasn't returned: says what is being started
-/// so the click visibly landed, until the real session's pane replaces it.
-private struct PendingSessionCard: View {
-    let pending: AppModel.PendingCreate
-
-    var body: some View {
-        ZStack {
-            Color.black
-            VStack(spacing: 12) {
-                ProgressView().controlSize(.small)
-                Text("Starting \(Providers.spec(for: pending.provider).label)…")
-                    .font(.title3)
-                Text(URL(fileURLWithPath: pending.cwd).lastPathComponent)
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
-                Text(pending.isolateWorktree
-                     ? "Cutting a worktree and launching the CLI."
-                     : "Launching the CLI.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(24)
-        }
     }
 }
 
@@ -5162,31 +4308,6 @@ struct ResumeFailedCard: View {
         }
         // The terminal area is dark in either appearance.
         .environment(\.colorScheme, .dark)
-    }
-}
-
-/// An accent rim that flashes on a teleport landing (juancode-vz1). Each `token`
-/// bump snaps the rim to full opacity with animations disabled, then fades it out
-/// over ~1.5s — the SwiftUI equivalent of orca's remove-class + forced-reflow +
-/// re-add, so a bump mid-fade restarts cleanly from full instead of continuing the
-/// in-flight fade. Purely decorative: never hit-tests, so clicks fall through to
-/// the terminal beneath.
-private struct FocusRimFlash: View {
-    let token: Int
-    @State private var opacity: Double = 0
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .strokeBorder(Color.accentColor, lineWidth: 2.5)
-            .shadow(color: Color.accentColor.opacity(0.6), radius: 6)
-            .opacity(opacity)
-            .allowsHitTesting(false)
-            .onChange(of: token) { _, _ in
-                var snap = Transaction()
-                snap.disablesAnimations = true
-                withTransaction(snap) { opacity = 1 }
-                withAnimation(.easeOut(duration: 1.5)) { opacity = 0 }
-            }
     }
 }
 

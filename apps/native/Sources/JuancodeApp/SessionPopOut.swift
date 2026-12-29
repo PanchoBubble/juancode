@@ -71,7 +71,7 @@ private struct SessionPopOutView: View {
 
     var body: some View {
         Group {
-            if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
+            if let session = model.liveSession(sessionId) {
                 // remembersSize false: the window's grid is not the main panes' spawn size.
                 MapLiveTerminal(session: session, sessionId: sessionId, focusToken: 0)
                     // A reactivation mints a new live session behind the same id: a new surface.

@@ -786,7 +786,7 @@ struct AgentMapDenseList: View {
         Button("Open in Split") { splitSession(id) }
         Button("Open Terminal") { openSession(id) }
         if let meta = model.sessions.first(where: { $0.id == id }) {
-            if TerminalBackend.shared.useGhostty, model.liveSession(id) != nil,
+            if model.liveSession(id) != nil,
                !model.sessionPopOuts.poppedOut.contains(id) {
                 Button("Pop Out") {
                     let title = meta.title

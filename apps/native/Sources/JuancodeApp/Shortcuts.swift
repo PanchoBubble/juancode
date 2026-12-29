@@ -33,7 +33,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case recalcGeometry
     case toggleTerminal
     case openEditor
-    case splitEditor
     case togglePin
     case oracle
     case globalIssues
@@ -78,7 +77,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .recalcGeometry: return "Recalculate Terminal Geometry"
         case .toggleTerminal: return "Toggle Terminal"
         case .openEditor: return "Open Editor for Session"
-        case .splitEditor: return "Split Editor Beside Agent"
         case .togglePin: return "Pin Session to Top"
         case .oracle: return "Assistant"
         case .globalIssues: return "Assistant Tickets"
@@ -100,7 +98,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .previousChainTab: return "Previous Chain Tab"
         case .focusSessionsPanel: return "Focus Sessions"
         case .hintMode: return "Show Keyboard Hints"
-        case .closeSession: return "Close Session (keep history)"
+        case .closeSession: return "Close Panel"
         case .agentsAtWork: return "Agents at Work"
         }
     }
@@ -125,11 +123,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .keepAwake: return KeyBinding(key: "a", shift: true, control: true)
         case .recalcGeometry: return KeyBinding(key: "r", shift: true, control: true)
         case .toggleTerminal: return KeyBinding(key: "t", control: true)
-        // ⌘⇧E opens the selected session's worktree in $EDITOR (nvim) in a tab beside it.
+        // ⌘⇧E opens the selected session's worktree in $EDITOR (nvim), floating.
         case .openEditor: return KeyBinding(key: "e", command: true, shift: true)
-        // ⌘\ shows the agent and its editor at once (opening the editor if needed),
-        // and back to tabs — the split-pane key in most editors.
-        case .splitEditor: return KeyBinding(key: "\\", command: true)
         // ⇧⌃P pins/unpins whatever list you're looking at (the Oracle rail when the
         // dock is open, else the sidebar selection). Shift+control so it never eats
         // a TUI's own ⌃P (nvim completion, readline history).
@@ -172,7 +167,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         // terminal it shadows readline's forward-char; from the editor it is nvim's
         // page-down, so there the key stays the pty's (see `HintActivation`).
         case .hintMode: return KeyBinding(key: "f", control: true)
-        // Replaces the window's ⌘W: the app is single-window, a session is what you close.
+        // Replaces the window's ⌘W: the app is single-window, the open panel is what you close.
         case .closeSession: return KeyBinding(key: "w", command: true)
         // The map the app opens on (juancode-l4im.30), from any view, a terminal included.
         case .agentsAtWork: return KeyBinding(key: "a", command: true, shift: true)
@@ -216,8 +211,6 @@ struct FixedShortcut {
         FixedShortcut(binding: KeyBinding(key: "e", command: true), title: "Open Editor in Terminal (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "e", control: true), title: "Open Editor (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "t", command: true), title: "New Terminal Tab (built-in)"),
-        FixedShortcut(binding: KeyBinding(key: "1", command: true), title: "Agent Tab (built-in)"),
-        FixedShortcut(binding: KeyBinding(key: "2", command: true), title: "Editor Tab (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "n", control: true), title: "New Oracle in Dock (built-in)"),
     ]
 }
@@ -461,8 +454,6 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
             || !model.panelNavigation.performAction("editor") {
             model.openEditorForSelection()
         }
-    case .splitEditor:
-        if model.inTerminalView, let sel = model.selection { model.toggleSplitEditor(sel) }
     case .togglePin:
         if let id = pinShortcutTarget(model: model, oracle: oracle) { model.togglePinned(id) }
     case .globalIssues: model.openOracleBeads()
@@ -499,25 +490,18 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .hintMode: HintController.shared.toggle(in: model.hostWindow)
     case .agentsAtWork: model.openAgentMap()
     case .closeSession:
-        // On Agents at work ⌘W only puts the session panel away: it never closes a session
-        // (juancode-wlzn). A sheet, popover or other window keeps the stock Close below.
-        if model.showingAgentMap, NSApp.keyWindow == nil || NSApp.keyWindow === model.hostWindow,
+        // ⌘W only puts what covers Agents at work, or its session panel, away: it never closes a
+        // session (juancode-wlzn). A sheet, popover or other window keeps the stock Close below.
+        if NSApp.keyWindow == nil || NSApp.keyWindow === model.hostWindow,
            model.hostWindow?.attachedSheet == nil, NSApp.modalWindow == nil {
             if model.showingDiffReview { model.closeDiffReview() }
+            else if !model.showingAgentMap { model.openAgentMap() }
             else if model.chainCoversMap { model.exitChain() }
             else if model.agentMapActivePanel != .assistant { model.agentMapPanelKeys?.handle(.close) }
             return
         }
-        let chat = model.selection.flatMap { id in oracle.oracleSessions.contains { $0.id == id } ? id : nil }
-        if let chat, SessionKeyGate.closesSession(.keyboard(main: model.hostWindow)) {
-            oracle.closeAssistantChat(chat)
-        } else if SessionKeyGate.closesSession(.keyboard(main: model.hostWindow)),
-           let id = model.selection, !model.isExternal(id) {
-            model.closeKeepingHistory(id)
-        } else {
-            // The stock Close: the key window (sheet, popover or this one) closes.
-            NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: nil, from: nil)
-        }
+        // The stock Close: the key window (sheet, popover or another window) closes.
+        NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: nil, from: nil)
     }
 }
 

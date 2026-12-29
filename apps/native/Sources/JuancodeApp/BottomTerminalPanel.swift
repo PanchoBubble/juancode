@@ -11,7 +11,7 @@ import JuancodeDesktop
 /// The pure tab/pane layout lives in `TerminalPanelModel`; this view stays thin,
 /// rendering the model and routing tab/split/close actions back to `AppModel`. Each
 /// pane is backed by a live `EphemeralPty` (a `$SHELL -i` spawned in `cwd`) rendered
-/// by `SwiftTermEphemeral`.
+/// by `GhosttyEphemeral`.
 struct BottomTerminalPanel: View {
     @Environment(AppModel.self) private var model
     let cwd: String
@@ -166,18 +166,12 @@ struct BottomTerminalPanel: View {
         if let pty = model.shellPty(pane) {
             VStack(spacing: 0) {
                 ProgramStatusBadge(feed: pty.programStatus, source: pty.id)
-                if TerminalBackend.shared.useGhostty {
-                    GhosttyEphemeral(pty: pty, hidden: hidden, focusToken: focusToken,
-                                     focusOnAppear: model.shellFocusPending, isEditor: false,
-                                     onFocused: { model.shellFocusPending = false },
-                                     onOpenPath: { model.openEditorOverlay(model.currentSessionId, file: $0,
-                                                                           line: $1, root: cwd) },
-                                     onExit: {})
-                } else {
-                    SwiftTermEphemeral(pty: pty, hidden: hidden, focusToken: focusToken,
-                                       focusOnAppear: model.shellFocusPending, isEditor: false,
-                                       onFocused: { model.shellFocusPending = false }, onExit: {})
-                }
+                GhosttyEphemeral(pty: pty, hidden: hidden, focusToken: focusToken,
+                                 focusOnAppear: model.shellFocusPending, isEditor: false,
+                                 onFocused: { model.shellFocusPending = false },
+                                 onOpenPath: { model.openEditorOverlay(model.currentSessionId, file: $0,
+                                                                       line: $1, root: cwd) },
+                                 onExit: {})
             }
             .background(Color.black)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -209,7 +203,6 @@ struct AgentMapShellStack<Content: View>: View {
 }
 
 struct AgentMapShellArea: View {
-    /// The height the terminal view's panel uses too.
     @AppStorage("session.bottomPanel.height") private var stored = 240.0
     let cwd: String
     let available: Double

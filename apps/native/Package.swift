@@ -194,8 +194,7 @@ let package = Package(
             name: "Serve",
             dependencies: ["JuancodeServer", "JuancodeClient"]
         ),
-        // SwiftUI shell (juancode-u34.4): NavigationSplitView sidebar + SwiftTerm
-        // session view (an in-process subscriber to the registry — no WS hop) +
+        // SwiftUI shell (juancode-u34.4): NavigationSplitView sidebar + Agents at work (an in-process subscriber to the registry — no WS hop) +
         // new-session flow. Reaches the core only through JuancodeClient, which also
         // boots the embedded server so remote clients still work.
         .executableTarget(
@@ -204,9 +203,8 @@ let package = Package(
                 "JuancodeCore", "JuancodeServices", "JuancodePersistence", "JuancodeClient",
                 "JuancodeDesktop",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
-                // SPIKE: GhosttyKit (libghostty) GPU-rendered terminal, the default
-                // live surface; JUANCODE_SWIFTTERM=1 falls back to SwiftTerm for
-                // A/B comparison. See GhosttyLive.swift.
+                // libghostty draws every session terminal and shell (GhosttyLive.swift);
+                // SwiftTerm draws the floating file editor (EditorOverlay.swift).
                 .product(name: "GhosttyTerminal", package: "libghostty-spm"),
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
                 .product(name: "cmark-gfm", package: "swift-cmark"),

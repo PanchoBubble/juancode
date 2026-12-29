@@ -97,11 +97,11 @@ import Testing
 
 /// The waiting_input edge on the map: only the session open in the map panel is watched.
 @Suite struct WaitingInputOnMapTests {
-    @Test func mapHidesStaleSelection() {
-        #expect(isWatchingSession("a", appActive: true, showingAgentMap: true, selection: "a", mapPanelSession: nil) == false)
-        #expect(isWatchingSession("a", appActive: true, showingAgentMap: true, selection: "b", mapPanelSession: "a"))
-        #expect(isWatchingSession("a", appActive: true, showingAgentMap: false, selection: "a", mapPanelSession: nil))
-        #expect(isWatchingSession("a", appActive: false, showingAgentMap: false, selection: "a", mapPanelSession: nil) == false)
+    @Test func onlyTheOpenSessionIsWatched() {
+        #expect(!isWatchingSession("a", appActive: true, openSession: nil))
+        #expect(!isWatchingSession("a", appActive: true, openSession: "b"))
+        #expect(isWatchingSession("a", appActive: true, openSession: "a"))
+        #expect(!isWatchingSession("a", appActive: false, openSession: "a"))
         // Not watched → the waiting edge notifies.
         #expect(agentNotificationEffect(prev: .busy, next: .waitingInput, notify: true,
                                         isSelected: false, appActive: true) == .waitingForInput)

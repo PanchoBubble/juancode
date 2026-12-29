@@ -193,6 +193,7 @@ extension AppModel {
         // The review sits over Agents at work, on the session asked for.
         if !showingAgentMap { openOnAgentMap(id) }
         diffReviewPrId = nil
+        diffReviewOverGitHub = false
         diffReviewSessionId = id
         showingDiffReview = true
         loadDiffReview(id)
@@ -209,6 +210,7 @@ extension AppModel {
                                      intent: intent ?? diffReview.prTarget(id)?.intent), for: id)
         diffReviewPrId = id
         diffReviewSessionId = nil
+        if !showingDiffReview { diffReviewOverGitHub = showingGitHub }
         showingDiffReview = true
         loadDiffReview(id)
         diffReviewFocusToken &+= 1
@@ -221,21 +223,14 @@ extension AppModel {
         beginNavigationChange()
         defer { endNavigationChange() }
         guard showingDiffReview else { return }
-        // A PR reviewed by URL was not opened from the GitHub view, so there is no
-        // detail there to go back to.
-        let fromPr = diffReviewPrId.flatMap { diffReview.prTarget($0) }
-            .map { !PrAddress.isRemote(cwd: $0.cwd) } ?? false
         showingDiffReview = false
         for id in Array(diffReview.watchTokens.keys) where diffReview.liveInViewer[id] == nil {
             stopWatchingDiffReview(id)
         }
-        // Over the map, closing simply uncovers it (it was never unmounted). A session's
-        // review hands the keyboard back to that terminal; the map takes it after a PR's.
-        if showingAgentMap {
-            if chainCoversMap { terminalFocusToken &+= 1 } else if diffReviewSessionId != nil { focusTerminal() }
-            return
-        }
-        if fromPr { showingGitHub = true } else { openAgentMap(); focusTerminal() }
+        // Closing uncovers the map (it was never unmounted). A session's review hands the
+        // keyboard back to that terminal; the map takes it after a PR's.
+        if diffReviewOverGitHub { showingGitHub = true }
+        else if diffReviewSessionId != nil { focusTerminal() }
     }
 
     /// ⌘⇧D: over a PR's detail in the GitHub view it reviews that PR, anywhere else
@@ -501,7 +496,7 @@ extension AppModel {
                     review.say("Sent \(sent.count) comment\(sent.count == 1 ? "" : "s") to the session", in: id)
                     // Hand the window back to the agent so its answer is in view. Only
                     // if the review still shows this session: a switch meanwhile wins.
-                    if self.selection == id { self.closeDiffReview() }
+                    if self.diffReviewTargetId == id { self.closeDiffReview() }
                 case .rejected(let reason), .aborted(let reason):
                     review.say("Review not sent: \(reason). Your comments are kept.", isError: true, in: id)
                 }

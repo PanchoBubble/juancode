@@ -578,7 +578,7 @@ struct DiffReviewPanel: View {
         }
     }
 
-    private var fromMap: Bool { model.showingAgentMap && prTarget != nil }
+    private var fromMap: Bool { !model.diffReviewOverGitHub && prTarget != nil }
 
     /// The session the review's agent notes go to: the PR's watcher unless the picker changed it.
     private var recipient: SessionMeta? {

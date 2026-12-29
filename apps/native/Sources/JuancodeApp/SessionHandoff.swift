@@ -158,7 +158,7 @@ extension AppModel {
             }
             handoffOutcomes[id] = outcome
             // Away from the source, its card is out of sight: say what went wrong here.
-            if selection != id {
+            if currentSessionId != id {
                 switch outcome {
                 case .refused(let why), .unknown(let why): errorMessage = "Couldn't hand off: " + why
                 default: break
@@ -190,9 +190,9 @@ extension AppModel {
     /// is what is open. Called as handoffs, outcomes and sessions change.
     func followHandoff() {
         guard let next = handoffFollow.successorToSelect(
-            selection: showingAgentMap ? agentMapLastSession : selection, sessions: sessions) else { return }
-        // On Agents at work the panel follows in place, and nothing navigates.
-        if inTerminalView { selection = next } else { replaceAgentMapSession(with: next) }
+            selection: agentMapLastSession, sessions: sessions) else { return }
+        // The panel follows in place, and nothing navigates.
+        replaceAgentMapSession(with: next)
     }
 
     /// "Check again" after an unknown outcome: a recorded successor, else ready to retry.

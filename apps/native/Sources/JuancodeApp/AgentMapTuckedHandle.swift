@@ -199,7 +199,7 @@ struct AgentMapTuckedHandle: View {
         if model.splitTarget(for: s.id) != nil {
             Button("Open in Split") { model.openInSplit(s.id) }
         }
-        if TerminalBackend.shared.useGhostty, model.liveSession(s.id) != nil,
+        if model.liveSession(s.id) != nil,
            !model.sessionPopOuts.poppedOut.contains(s.id) {
             Button("Pop Out") {
                 let id = s.id, title = s.title

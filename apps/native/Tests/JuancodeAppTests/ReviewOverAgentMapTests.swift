@@ -14,8 +14,6 @@ import Testing
         }
         let app = AppModel(core: FakeOracleCore(rows, liveIds: Set(rows.map(\.id))))
         app.sessions = rows
-        app.selection = "hidden"
-        app.showingAgentMap = true
         app.agentMapLastSession = "open"
         return app
     }
@@ -26,11 +24,25 @@ import Testing
             open()
             #expect(app.showingDiffReview && app.showingAgentMap)
             #expect(app.diffReviewTargetId == "open")
-            #expect(app.selection == "hidden")
             app.toggleDiffReview()
             #expect(!app.showingDiffReview && app.showingAgentMap)
-            #expect(app.currentSessionId == "open" && app.selection == "hidden")
+            #expect(app.currentSessionId == "open")
         }
+    }
+
+    @Test func aPrReviewOpenedFromGitHubClosesBackToIt() {
+        let app = model()
+        let pr = PullRequest(number: 7, title: "Fix", url: "https://github.com/test/repo/pull/7",
+                             branch: "fix", draft: false, checks: .pending, author: "owner")
+        app.showingGitHub = true
+        app.openPrDiffReview(pr, cwd: "/tmp/review-map")
+        #expect(app.showingDiffReview && !app.showingGitHub)
+        app.closeDiffReview()
+        #expect(app.showingGitHub && !app.showingAgentMap)
+        app.openAgentMap()
+        app.openPrDiffReview(pr, cwd: "/tmp/review-map")
+        app.closeDiffReview()
+        #expect(app.showingAgentMap)
     }
 
     @Test func goingToAnotherSessionUncoversIt() {

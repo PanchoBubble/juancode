@@ -23,7 +23,6 @@ import JuancodeWire
         core.editors.withLock { $0 = [] }
         let app = AppModel(core: core)
         app.sessions = rows
-        app.showingAgentMap = true
         app.agentMapLastSession = "a"
         func editors() -> [FakeShell] { core.editors.withLock { $0 ?? [] } }
 
@@ -45,7 +44,6 @@ import JuancodeWire
     }
 
     @Test func aCommandClickedPathOpensThatFileAndLine() async throws {
-        guard TerminalBackend.shared.useGhostty else { return }
         _ = NSApplication.shared
         let shell = FakeShell(cwd: "/tmp")
         let pty = EphemeralPty(id: UUID().uuidString, backend: shell)

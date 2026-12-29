@@ -7,56 +7,13 @@ import JuancodeClient
 import JuancodeCore
 import JuancodeServices
 
-/// A drop-in alternative to `SwiftTermLive`, rendering the live pty with libghostty's
-/// GPU surface instead of SwiftTerm's CoreGraphics one. Same public `View` interface, so
-/// the call site can swap between them (see `TerminalBackend`).
+/// Every live session's terminal: the live pty rendered with libghostty's GPU surface.
 ///
 /// The architecture is preserved: *we* own the pty (local `forkpty` / remote
 /// `node-pty`); libghostty's `InMemoryTerminalSession` is a host-driven backend —
 /// pty output is pushed in via `receive(_:)`, user input comes back via the `write`
 /// callback, and grid changes arrive via the resize delegate → our SIGWINCH. No
 /// process is spawned by Ghostty.
-
-/// Which surface the live panes use: libghostty (the default) or SwiftTerm. A user-facing
-/// Setting rather than the old `JUANCODE_GHOSTTY=1`-only switch, which is now just the
-/// first-launch seed — set `JUANCODE_GHOSTTY=0` to start a fresh install on SwiftTerm.
-///
-/// Ghostty was forced off entirely for a while: on 1.2.x, `ghostty_surface_write_buffer`
-/// wrote synchronously on the calling thread and deadlocked main on a Zig futex when
-/// several panes attached at once (juancode-d89). Fixed upstream in libghostty-spm 1.3.0
-/// (their PR #29 queues those writes per session), which is why this is a toggle again
-/// and why `Package.swift` floors the dependency at 1.3.2. It's the default again as of
-/// 2026-07-31: it's the surface this app is developed against, so a fresh clone should
-/// get the fast GPU path without hunting through Settings first.
-///
-/// `@Observable` so flipping it re-runs the pane bodies that read it: visible panes swap
-/// surface immediately, replaying their scrollback into the new one, exactly as they do
-/// when a session is first opened. Same singleton pattern as `TerminalRenderer`.
-@MainActor
-@Observable
-final class TerminalBackend {
-    static let shared = TerminalBackend()
-
-    private let defaultsKey = "juancode.terminal.useGhostty"
-
-    private(set) var useGhostty: Bool
-
-    private init() {
-        if UserDefaults.standard.object(forKey: defaultsKey) != nil {
-            useGhostty = UserDefaults.standard.bool(forKey: defaultsKey)
-        } else {
-            // On by default; the env var is only an escape hatch for a first launch
-            // (`JUANCODE_GHOSTTY=0`) before the Setting exists to be flipped.
-            useGhostty = ProcessInfo.processInfo.environment["JUANCODE_GHOSTTY"] != "0"
-        }
-    }
-
-    func setUseGhostty(_ on: Bool) {
-        guard on != useGhostty else { return }
-        useGhostty = on
-        UserDefaults.standard.set(on, forKey: defaultsKey)
-    }
-}
 
 /// Marker for "the first responder is one of our live terminal surfaces", adopted
 /// by both SwiftTerm's `TerminalView` and Ghostty's `AppTerminalView`. The
@@ -678,7 +635,7 @@ final class GhosttyHostView: NSView {
         }
         // Freeze surface layout during discrete panel/sidebar animations
         // (`LayoutTransitionGate`) and apply the settled bounds once when the gate
-        // expires — mirrors `SwiftTermLive.TerminalHostView.requestSize`.
+        // expires — mirrors `TerminalHostView.requestSize`.
         if !force, didApplySize, LayoutTransitionGate.shared.active {
             pendingGateSize = size
             armGateSettle()

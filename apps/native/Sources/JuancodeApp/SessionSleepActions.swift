@@ -27,7 +27,7 @@ extension AppModel {
     func sleepIdleSessions(inProject cwd: String? = nil) -> Int {
         let targets = sessions.filter { meta in
             guard cwd == nil || meta.cwd == cwd else { return false }
-            guard meta.id != selection, isLive(meta.id) else { return false }
+            guard meta.id != mapPanelSessionId, isLive(meta.id) else { return false }
             return core.liveSession(meta.id)?.activity == .idle
         }
         for meta in targets { sleepSession(meta.id) }
@@ -83,7 +83,7 @@ extension AppModel {
         let recorded = core.globalPause.take()
         let ordered = GlobalPause.revivals(paused: recorded,
                                            present: pauseCandidates(),
-                                           focus: selection)
+                                           focus: mapPanelSessionId)
         guard !ordered.isEmpty else { refresh(); return }
         core.logSessionEvent("globalResume", sessionId: "-", project: "-",
                              fields: ["count": "\(ordered.count)"])

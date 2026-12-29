@@ -167,14 +167,14 @@ import JuancodeWire
         let core = FakeOracleCore([chat, worker], liveIds: [chat.id, worker.id])
         let app = AppModel(core: core)
         let oracle = OracleModel(app: app)
-        app.selection = worker.id
+        app.agentMapLastSession = worker.id
         func shown() -> [NSWindow] { NSApp.windows.filter { $0 is AssistantWindow && $0.isVisible } }
 
         performShortcut(.oracle, model: app, oracle: oracle)
         #expect(shown().count == 1)
         performShortcut(.oracle, model: app, oracle: oracle)
         #expect(shown().isEmpty)
-        #expect(app.selection == worker.id)
+        #expect(app.agentMapLastSession == worker.id)
 
         // The same chord pressed inside the window hides it.
         let window = AssistantWindow(model: app, oracle: oracle)

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GhosttyTerminal
 import SwiftUI
 import Testing
 import JuancodeCore
@@ -87,14 +88,12 @@ import JuancodeServices
         let app = AppModel(core: core)
         let window = FocusWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
                                  styleMask: [.titled], backing: .buffered, defer: false)
-        let terminal = CopyOnSelectTerminalView(frame: window.contentView!.bounds)
-        let host = TerminalHostView(terminal: terminal)
+        let terminal = GhosttyTerminal.TerminalView(frame: window.contentView!.bounds)
+        let host = GhosttyHostView(terminal: terminal)
         host.agentSessionID = "solo"
         window.contentView = host
         defer { window.contentView = nil }
         app.hostWindow = window
-        app.selection = "other"
-        app.showingAgentMap = true
         app.agentMapTerminalHost = "solo"
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         let first = try completion("solo"), other = try completion("other")
@@ -127,8 +126,6 @@ import JuancodeServices
         await Nap.ms(10)
         #expect(app.unreadResultCount == 2)
         #expect(app.sessions.isEmpty)
-        app.selection = "solo"
-        app.showingAgentMap = true
         let project = app.agentMapProject
         defer { app.agentMapProject = project }
         app.agentMapProject = "/unrelated-project"
@@ -162,7 +159,6 @@ import JuancodeServices
         publish([item])
         for _ in 0..<100 where app.savedResults.isEmpty { await Nap.ms(10) }
         app.mapStore.rebuild()
-        app.showingAgentMap = true
         #expect(app.canOpenMapTerminal(session.id))
         app.agentMap(.terminal(session.id))
         #expect(app.agentMapCommand == .terminal(session.id))
@@ -237,8 +233,6 @@ import JuancodeServices
         publish([solo, lead])
         await Nap.ms(20)
         app.mapStore.rebuild()
-        app.selection = "selected-terminal"
-        app.showingAgentMap = true
         app.agentMapSelection = ["selected-map-terminal"]
         #expect(Set(app.sidebarUniverse.map(\.id)) == ["solo", "orchestrator"])
         #expect(Set(app.agentMap.sessions.map(\.id)) == ["solo", "orchestrator"])
@@ -255,7 +249,6 @@ import JuancodeServices
         app.closeSavedOutput()
         app.selectSidebarSession("solo")
         #expect(app.savedOutputId == solo.id)
-        #expect(app.selection == "selected-terminal")
         #expect(app.agentMapSelection == ["selected-map-terminal"])
         #expect(core.created.withLock { $0 }.isEmpty)
         #expect(core.acknowledgedAttention.withLock { $0 }.isEmpty)
@@ -270,7 +263,6 @@ import JuancodeServices
         #expect(app.savedOutput?.result?.output == "Saved solo")
         #expect(core.acknowledgedAttention.withLock { $0 } == [solo.id])
         #expect(app.sessions.isEmpty)
-        #expect(app.selection == "selected-terminal")
     }
 
     @Test func denseCardOnClosedUnreopenableOrchestratorKeepsTerminalPanelOverSavedOutput() async throws {
@@ -306,7 +298,6 @@ import JuancodeServices
         app.mapStore.rebuild()
 
         // Released worktree snapshot without a daemon row cannot be reopened; on-map click falls back to SavedResultViewer.
-        app.showingAgentMap = true
         #expect(!app.canOpenMapTerminal("wt-closed"))
         #expect(!app.canReopenSession("wt-closed"))
         #expect(!app.openMapSession("wt-closed"))

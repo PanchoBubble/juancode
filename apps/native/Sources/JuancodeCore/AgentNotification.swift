@@ -84,10 +84,9 @@ public struct NeedsYouNotices: Sendable, Equatable {
     }
 }
 
-/// Whether the owner is looking at `id` right now. On the map the pane behind it is
-/// hidden, so only the session open in the map's panel counts, not `selection`.
-public func isWatchingSession(_ id: String, appActive: Bool, showingAgentMap: Bool,
-                              selection: String?, mapPanelSession: String?) -> Bool {
+/// Whether the owner is looking at `id` right now: it is the session open and uncovered on
+/// Agents at work.
+public func isWatchingSession(_ id: String, appActive: Bool, openSession: String?) -> Bool {
     guard appActive else { return false }
-    return (showingAgentMap ? mapPanelSession : selection) == id
+    return openSession == id
 }

@@ -29,9 +29,14 @@ import JuancodeWire
         #expect(core.sessions().allSatisfy { !$0.archived })
     }
 
-    /// juancode-l4im.30: the app opens on Agents at work, over the restored session's pane.
+    /// juancode-l4im.30: the app opens on Agents at work, whatever terminal
+    /// surface an older version saved.
     @Test func launchOpensOnAgentsAtWork() {
         _ = NSApplication.shared
+        let key = "juancode.terminal.useGhostty"
+        let saved = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(false, forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
         let model = AppModel(core: StoreCore([]))
         #expect(model.showingAgentMap)
     }

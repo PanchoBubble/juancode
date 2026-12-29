@@ -152,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Apply the user's saved appearance (juancode light/dark toggle) to the window
         // chrome at launch; defaults to dark to preserve the app's pure-black look that
-        // blends into the SwiftTerm views. Runtime changes go through
+        // blends into the terminal views. Runtime changes go through
         // `AppModel.applyAppearance`. The SwiftUI tree follows via RootView's
         // `preferredColorScheme`.
         NSApp.appearance = ThemePreference.persisted.nsAppearance
@@ -474,7 +474,7 @@ struct JuancodeApp: App {
                 Button("Start Chain…") { model.startLoop() }
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Close Session (keep history)") {
+                Button("Close Panel") {
                     performShortcut(.closeSession, model: model, oracle: oracle)
                 }
                 .appShortcut(.closeSession, shortcuts)
@@ -572,21 +572,16 @@ struct JuancodeApp: App {
                 .appShortcut(.previousChainTab, shortcuts)
                 .disabled(model.chainView == nil)
                 // ⌃T toggles the bottom shell-terminal panel from anywhere. A menu
-                // key-equivalent fires even while the SwiftTerm view holds focus.
+                // key-equivalent fires even while a terminal holds focus.
                 Button("Toggle Terminal") {
                     performShortcut(.toggleTerminal, model: model, oracle: oracle)
                 }
                 .appShortcut(.toggleTerminal, shortcuts)
-                // ⌘⇧E opens the selected session's worktree in $EDITOR (nvim) in a tab
-                // beside its agent, so the editor lands in the agent's checkout.
+                // ⌘⇧E opens the selected session's worktree in $EDITOR (nvim), floating.
                 Button("Open Editor for Session") {
                     performShortcut(.openEditor, model: model, oracle: oracle)
                 }
                 .appShortcut(.openEditor, shortcuts)
-                Button("Split Editor Beside Agent") {
-                    performShortcut(.splitEditor, model: model, oracle: oracle)
-                }
-                .appShortcut(.splitEditor, shortcuts)
                 // ⇧⌃P pins the row you're looking at to the top of its list — the
                 // active Oracle when the dock is open, else the sidebar selection.
                 Button(pinCommandTitle(model: model, oracle: oracle)) {
