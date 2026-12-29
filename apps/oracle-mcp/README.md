@@ -594,6 +594,34 @@ Core comments anchor to a point only, so a comment's region and the layers insid
 kept beside the doc in `<doc>.fig.regions.json`, keyed by the core comment id; the core
 comment is pinned on the frame at the region's top-left, so OpenPencil still shows it.
 
+### Live canvas room (juancode-wq6i.11)
+
+`ws://…/api/designs/room?path=<abs .fig path>` lets a canvas edit a doc together with the agents
+(`src/design-room.ts`, on `@open-pencil/collab`). The sidecar stays the only writer of the file.
+The room opens with the first canvas; with none, nothing here runs. The upgrade follows the same
+origin and token rules as the routes.
+
+- **Joining:** the sidecar first sends `{epoch, saved}`. The canvas answers `{"join": "<epoch>"}`,
+  then syncs; binary frames are collab's messages (`src/design-room-frame.ts`, which has no Node
+  imports, so the page can use it). An epoch the canvas has not seen (a restart, a reload from disk)
+  is a new history: open a fresh room with `holdsDocument` before joining. An old epoch is refused,
+  because merging it would double every layer.
+- **Order:** what a canvas sends goes through the doc's queue, so it never lands in the middle of
+  a tool call or a save.
+- **Saves:** 250 ms after an edit, then a design event with `tool: "canvas"` and no `sessionId`.
+  `{saved: false}` means edits are waiting, `saveError` why the last save failed (retried every
+  5 s). A normal stop writes what is waiting; a crash loses at most what was not saved yet.
+- **File changed on disk:** checked every 2 s while a canvas is open and before each save. The disk
+  version wins and the socket closes with 4000 to rejoin; `{editsLost}` comes first if that dropped
+  unsaved edits.
+- **Memory:** a doc with a canvas open, or with unsaved edits, is never evicted.
+
+| Route                                    | Returns                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `GET /api/designs/fonts`                 | the Mac's font families, for `fontManager.setHostFontCatalog`                              |
+| `GET /api/designs/font?family=…&style=…` | one face's bytes, for `setHostFontLoader`                                                  |
+| `GET /designs/canvas/`                   | the canvas page, from `apps/design-canvas/dist`, under a strict CSP; 404 until it is built |
+
 ```sh
 P=$(pwd); F=$(curl -s "localhost:4281/api/designs?project=$P" | jq -r '.[0].path')
 ID=$(curl -sG localhost:4281/api/designs/frames --data-urlencode "path=$F" | jq -r '.[0].frames[0].id')

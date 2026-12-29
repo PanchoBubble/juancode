@@ -38,6 +38,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.29.0
         version: 1.29.0(zod@3.25.76)
+      '@open-pencil/collab':
+        specifier: 0.19.0
+        version: 0.19.0(typescript@5.9.3)
       '@open-pencil/core':
         specifier: 0.19.0
         version: 0.19.0(@typescript-eslint/types@8.62.0)(typescript@5.9.3)(vite@6.4.3(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)(yaml@2.9.1))(vue@3.5.47(typescript@5.9.3))
@@ -51,6 +54,9 @@ importers:
         specifier: ^3.24.1
         version: 3.25.76
     devDependencies:
+      '@open-pencil/scene-graph':
+        specifier: 0.19.0
+        version: 0.19.0(typescript@5.9.3)
       '@types/express':
         specifier: ^5.0.0
         version: 5.0.6
@@ -567,6 +573,9 @@ packages:
 
   '@open-pencil/canvaskit@0.19.0':
     resolution: {integrity: sha512-uAPfJSNlrt3BOxx7ZKpYQRmHoWQJCCWVoYBdp+/wBdRdQMetBivKwm9qLAIlsyi15TqDQWOJPMpvDj6aJHVxdQ==}
+
+  '@open-pencil/collab@0.19.0':
+    resolution: {integrity: sha512-zdxZxF2XcctW0MV8PNjb8AGkgD84OJ437OV+IgILwAqPYooVhzFT3Aop/nwlQd5Tj00O5xaXRIA04MrpK6RDtQ==}
 
   '@open-pencil/comark@0.19.0':
     resolution: {integrity: sha512-fYi4Rxn3WUsBFq+HondRCxx9ghPMaAKv6x9IFgCqO2gU9mpLb3txucSgHTJG8auxATMig7lw+urkQZE8gZoACA==}
@@ -1610,6 +1619,9 @@ packages:
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
+  isomorphic.js@0.2.5:
+    resolution: {integrity: sha512-PIeMbHqMt4DnUP3MA/Flc0HElYjMXArsw1qwJZcm9sqR8mq3l8NYizFMty0pWwE/tzIGH3EKK5+jes5mAr85yw==}
+
   jiti@2.7.0:
     resolution: {integrity: sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==}
     hasBin: true
@@ -1669,6 +1681,11 @@ packages:
   levn@0.4.1:
     resolution: {integrity: sha512-+bT2uH4E5LGE7h/n3evcS/sQlJXCpIp6ym8OWJ5eV6+67Dsql/LaaT7qJBAt2rzfoa/5QBGBhxDix1dMt2kQKQ==}
     engines: {node: '>= 0.8.0'}
+
+  lib0@0.2.121:
+    resolution: {integrity: sha512-w86wgI9XTeaTaqkl7SRAKE18in8zsPsYXmAEZZddCNj2LiqPk8x76w8ukr6Y4SroVdPJ35Bq2JqG+rJW3GR+tQ==}
+    engines: {node: '>=16'}
+    hasBin: true
 
   lie@3.3.0:
     resolution: {integrity: sha512-UaiMJzeWRlEujzAuw5LokY1L5ecNQYZKfmyZ9L7wDHb/p5etKaxXhohBcrw0EYby+G/NA52vRSN4N39dxHAIwQ==}
@@ -2500,6 +2517,12 @@ packages:
   xspattern@3.1.0:
     resolution: {integrity: sha512-rxtOX8ORJizRqswIdZ72G3thKrHd0Q+TvyUCMByc5VdjDz1nkuZKfPXM3xGdrGi0fwEy+DDJN7DqtAZ06Re4bA==}
 
+  y-protocols@1.0.7:
+    resolution: {integrity: sha512-YSVsLoXxO67J6eE/nV4AtFtT3QEotZf5sK5BHxFBXso7VDUT3Tx07IfA6hsu5Q5OmBdMkQVmFZ9QOA7fikWvnw==}
+    engines: {node: '>=16.0.0', npm: '>=8.0.0'}
+    peerDependencies:
+      yjs: ^13.0.0
+
   yaml@2.9.0:
     resolution: {integrity: sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA==}
     engines: {node: '>= 14.6'}
@@ -2509,6 +2532,10 @@ packages:
     resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
     engines: {node: '>= 14.6'}
     hasBin: true
+
+  yjs@13.6.33:
+    resolution: {integrity: sha512-q/UYvr1gOk4XII+Cu1CW2dINjYqJJFifTzogEaIARznrvX7uOlHsdTEXcnOBMuIsrCGEEKdNxi74kyMLZlKVfw==}
+    engines: {node: '>=16.0.0', npm: '>=8.0.0'}
 
   yocto-queue@0.1.0:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
@@ -2846,6 +2873,20 @@ snapshots:
   '@open-pencil/canvaskit@0.19.0':
     dependencies:
       '@webgpu/types': 0.1.21
+
+  '@open-pencil/collab@0.19.0(typescript@5.9.3)':
+    dependencies:
+      '@noble/hashes': 2.5.0
+      '@open-pencil/scene-graph': 0.19.0(typescript@5.9.3)
+      '@open-pencil/std': 0.19.0
+      es-toolkit: 1.53.2
+      fflate: 0.8.4
+      lib0: 0.2.121
+      valibot: 1.6.0(typescript@5.9.3)
+      y-protocols: 1.0.7(yjs@13.6.33)
+      yjs: 13.6.33
+    transitivePeerDependencies:
+      - typescript
 
   '@open-pencil/comark@0.19.0(typescript@5.9.3)(vue@3.5.47(typescript@5.9.3))':
     dependencies:
@@ -4064,6 +4105,8 @@ snapshots:
 
   isexe@2.0.0: {}
 
+  isomorphic.js@0.2.5: {}
+
   jiti@2.7.0:
     optional: true
 
@@ -4114,6 +4157,10 @@ snapshots:
     dependencies:
       prelude-ls: 1.2.1
       type-check: 0.4.0
+
+  lib0@0.2.121:
+    dependencies:
+      isomorphic.js: 0.2.5
 
   lie@3.3.0:
     dependencies:
@@ -4896,9 +4943,18 @@ snapshots:
     dependencies:
       whynot: 5.0.0
 
+  y-protocols@1.0.7(yjs@13.6.33):
+    dependencies:
+      lib0: 0.2.121
+      yjs: 13.6.33
+
   yaml@2.9.0: {}
 
   yaml@2.9.1: {}
+
+  yjs@13.6.33:
+    dependencies:
+      lib0: 0.2.121
 
   yocto-queue@0.1.0: {}
 

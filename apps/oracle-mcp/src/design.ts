@@ -13,6 +13,8 @@ import type * as Raster from "@open-pencil/core/io/formats/raster";
 import type * as NodeFs from "@open-pencil/core/node/fs";
 import type * as Text from "@open-pencil/core/text";
 import type { ToolDef } from "@open-pencil/core/tools";
+import type { WebSocket } from "ws";
+import type { DocRoom } from "./design-room.ts";
 import { publishDesignEvent, type DesignEvent, type DesignEventNode } from "./design-events.ts";
 
 /** Where a project keeps its design docs, relative to its root. */
@@ -42,9 +44,15 @@ type Core = {
   writeFileAtomic: typeof NodeFs.writeFileAtomic;
   FigmaAPI: typeof Api.FigmaAPI;
   tools: ToolDef[];
+  fonts: SystemFonts;
 };
 
-type SceneGraph = Awaited<ReturnType<Core["parseFigFile"]>>;
+type SystemFonts = {
+  catalog: ReturnType<typeof Text.installedFamilies>;
+  load: (family: string, style: string) => Promise<ArrayBuffer | null>;
+};
+
+export type SceneGraph = Awaited<ReturnType<Core["parseFigFile"]>>;
 
 let corePromise: Promise<Core> | null = null;
 
@@ -58,8 +66,9 @@ function core(): Promise<Core> {
       import("@open-pencil/core/tools"),
       import("@open-pencil/core/text"),
     ]);
-    await installSystemFonts(text);
+    const fonts = await installSystemFonts(text);
     return {
+      fonts,
       parseFigFile: fig.parseFigFile,
       exportFigFile: fig.exportFigFile,
       headlessRenderNodes: raster.headlessRenderNodes,
@@ -80,7 +89,7 @@ function core(): Promise<Core> {
 
 /** Lists the faces in the macOS font folders (table directories only) and hands core a
  *  loader for them, so a doc's text draws in its own fonts; core asks per family/style. */
-async function installSystemFonts(text: typeof Text): Promise<void> {
+async function installSystemFonts(text: typeof Text): Promise<SystemFonts> {
   const files = (
     await Promise.all(
       FONT_DIRS.map((d) =>
@@ -117,13 +126,17 @@ async function installSystemFonts(text: typeof Text): Promise<void> {
       }),
     )
   ).flat();
-  text.fontManager.setHostFontCatalog(text.installedFamilies(faces));
-  text.fontManager.setHostFontLoader((family, style) =>
-    text.loadInstalledFace(faces, family, style, async ({ file, index }) => {
-      const data = await readFile(file).catch(() => null);
-      return data ? { data: new Uint8Array(data), index } : null;
-    }),
-  );
+  const fonts: SystemFonts = {
+    catalog: text.installedFamilies(faces),
+    load: (family, style) =>
+      text.loadInstalledFace(faces, family, style, async ({ file, index }) => {
+        const data = await readFile(file).catch(() => null);
+        return data ? { data: new Uint8Array(data), index } : null;
+      }),
+  };
+  text.fontManager.setHostFontCatalog(fonts.catalog);
+  text.fontManager.setHostFontLoader(fonts.load);
+  return fonts;
 }
 
 type Doc = {
@@ -143,12 +156,21 @@ const docs = new Map<string, Promise<Doc>>();
 /** An open doc costs 10-100+ MB of heap (populated graph + renders), and every worktree's copy
  *  of a .fig is its own path, so the cache is bounded: least recently used out past the cap,
  *  and any doc idle this long is dropped (juancode-3rvh.3). Safe because every edit is saved
- *  inside its op: an evicted doc just reloads from disk on next use. */
+ *  inside its op: an evicted doc just reloads from disk on next use. A doc whose room is `held`
+ *  (a canvas is open, or its edits are still unsaved) is never evicted. */
 const MAX_OPEN_DOCS = 6;
 const DOC_IDLE_MS = 10 * 60_000;
 const idleTimers = new Map<string, NodeJS.Timeout>();
+/** The live room of each open doc that a canvas has asked for (juancode-wq6i.11). */
+const rooms = new Map<string, DocRoom>();
 
-function forgetDoc(path: string): void {
+function closeRoom(path: string, reason: string): void {
+  rooms.get(path)?.close(reason);
+  rooms.delete(path);
+}
+
+function forgetDoc(path: string, reason = "the design was closed"): void {
+  closeRoom(path, reason);
   docs.delete(path);
   clearTimeout(idleTimers.get(path));
   idleTimers.delete(path);
@@ -162,12 +184,14 @@ function touchDoc(path: string, entry: Promise<Doc>): void {
   idleTimers.set(
     path,
     setTimeout(() => {
-      if (docs.get(path) === entry) forgetDoc(path);
+      if (docs.get(path) !== entry) return;
+      if (rooms.get(path)?.held) touchDoc(path, entry);
+      else forgetDoc(path);
     }, DOC_IDLE_MS).unref(),
   );
   for (const oldest of docs.keys()) {
     if (docs.size <= MAX_OPEN_DOCS) break;
-    forgetDoc(oldest);
+    if (oldest !== path && !rooms.get(oldest)?.held) forgetDoc(oldest);
   }
 }
 /** Per-file op chain: a tool call, its save and a render never interleave on one graph. */
@@ -212,16 +236,21 @@ async function load(path: string): Promise<Doc> {
 }
 
 /** The open doc for a file, reloaded when the file changed on disk since (the user saved it
- *  from another editor). We save after every edit, so there are never edits to lose here. */
+ *  from another editor). We save after every edit, so there are none to lose here, except a
+ *  canvas's from the last moment: the file on disk wins and the room tells the canvas. */
 async function doc(path: string): Promise<Doc> {
   const cached = docs.get(path);
   if (cached) {
     const d = await cached.catch(() => null);
-    const st = await stat(path);
+    const st = await stat(path).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") forgetDoc(path, "the file was deleted");
+      throw e;
+    });
     if (d && d.mtimeMs === st.mtimeMs && d.size === st.size) {
       touchDoc(path, cached);
       return d;
     }
+    closeRoom(path, "the file changed on disk");
   }
   const next = load(path);
   touchDoc(path, next);
@@ -247,11 +276,18 @@ async function doc(path: string): Promise<Doc> {
 }
 
 async function save(d: Doc): Promise<void> {
-  const c = await core();
-  await c.writeFileAtomic(d.path, await c.exportFigFile(d.graph), { symlink: "follow" });
-  const st = await stat(d.path);
-  d.mtimeMs = st.mtimeMs;
-  d.size = st.size;
+  const room = rooms.get(d.path);
+  try {
+    const c = await core();
+    await c.writeFileAtomic(d.path, await c.exportFigFile(d.graph), { symlink: "follow" });
+    const st = await stat(d.path);
+    d.mtimeMs = st.mtimeMs;
+    d.size = st.size;
+  } catch (e) {
+    room?.saveFailed(e);
+    throw e;
+  }
+  room?.saved();
 }
 
 // ── Public surface ────────────────────────────────────────────────────────────
@@ -406,6 +442,7 @@ export async function callDesignTool(
       ran = await exec(d, name, args);
     } finally {
       touched.stop();
+      rooms.get(abs)?.documentChanged();
     }
     const { result, mutates } = ran;
     const failed = (result as { error?: unknown } | null)?.error;
@@ -466,7 +503,7 @@ function frameListSig(g: SceneGraph): string {
 /** Drops only the renders an edit could have changed (juancode-jx9m.12). Anything we cannot
  *  place in a frame, a deletion, or a component edit (its instances live in other frames)
  *  clears them all, as does an empty frame list. */
-function invalidateRenders(d: Doc, t: Touched, frames: string[]): void {
+function invalidateRenders(d: Doc, t: Pick<Touched, "ids" | "deleted">, frames: string[]): void {
   const g = d.graph;
   const inComponent = (id: string): boolean => {
     for (let n = g.getNode(id); n; n = n.parentId ? g.getNode(n.parentId) : undefined)
@@ -510,7 +547,7 @@ function prerender(abs: string, d: Doc, frames: string[]): void {
   }).catch(() => undefined); // best effort: the viewer's own fetch renders it
 }
 
-type Touched = { ids: Set<string>; deleted: Map<string, string | null>; stop: () => void };
+export type Touched = { ids: Set<string>; deleted: Map<string, string | null>; stop: () => void };
 
 /** Collects the node ids core reports changed until `stop`. */
 function watchNodes(graph: SceneGraph): Touched {
@@ -546,7 +583,10 @@ function frameOf(graph: SceneGraph, id: string): string | null {
 
 const MAX_EVENT_NODES = 50;
 
-function changeOf(d: Doc, t: Touched): Pick<DesignEvent, "frames" | "nodes" | "summary"> {
+function changeOf(
+  d: Doc,
+  t: Pick<Touched, "ids" | "deleted">,
+): Pick<DesignEvent, "frames" | "nodes" | "summary"> {
   const g = d.graph;
   const frames = new Set<string>();
   const nodes: DesignEventNode[] = [];
@@ -703,6 +743,8 @@ export async function addFrameComments(
       if (!d.graph.getNode(frameId)) throw new DesignNotFound(`no node ${frameId} in ${abs}`);
     const out: FrameComment[] = [];
     const regions = await readRegions(abs);
+    const { graph } = d;
+    const before = structuredClone(graph.getNode(graph.rootId)?.pluginData ?? []);
     try {
       for (const { frameId, region, text } of items) {
         const r = {
@@ -727,9 +769,9 @@ export async function addFrameComments(
         out.push({ ...c, region: r, nodeIds });
       }
     } catch (e) {
-      // Nothing saved yet: core cannot delete a comment, so drop the graph and reopen the
-      // file on next use, losing only this half-made batch (every other edit is saved).
-      forgetDoc(abs);
+      // Nothing saved yet: core cannot delete a comment, so put back the document data that
+      // holds them. Dropping the graph instead would take a canvas's unsaved edits with it.
+      graph.updateNode(graph.rootId, { pluginData: before });
       throw e;
     }
     await writeRegions(abs, regions);
@@ -868,6 +910,79 @@ export async function ownerThreadNews(
     title: `Design ${name} needs your review`,
     body: `An agent ${what} your comment "${thread.text}" in ${abs}.${reply}`,
   };
+}
+
+// ── Live canvas (juancode-wq6i.11) ───────────────────────────────────────────
+
+/** Lets a canvas into the doc's live room, opening the room for the first one. */
+export async function joinDesignRoom(path: string, ws: WebSocket): Promise<void> {
+  const abs = checkPath(path);
+  const { DocRoom } = await import("./design-room.ts");
+  await serial(abs, async () => {
+    const d = await doc(abs);
+    let room = rooms.get(abs);
+    if (!room) {
+      room = new DocRoom(d.graph, basename(abs, ".fig"), {
+        queue: (op) =>
+          void serial(abs, async () => op()).catch((e) => console.error("[design room]", e)),
+        watch: () => watchNodes(d.graph),
+        save: () => void saveCanvasEdits(abs),
+        checkDisk: () => void serial(abs, () => doc(abs)).catch(() => undefined),
+      });
+      rooms.set(abs, room);
+    }
+    room.attach(ws);
+  });
+}
+
+/** Saves what canvases changed, in the doc's queue like any agent edit, and publishes it as an
+ *  edit without a session, so no agent gets the credit. */
+function saveCanvasEdits(abs: string): Promise<void> {
+  return serial(abs, async () => {
+    const room = rooms.get(abs);
+    if (!room?.unsaved) return;
+    try {
+      const d = await doc(abs);
+      if (rooms.get(abs) !== room) return; // changed on disk: that version won
+      await save(d);
+      const touched = room.takeEdits();
+      const change = changeOf(d, touched);
+      invalidateRenders(d, touched, change.frames);
+      publishDesignEvent({
+        ...change,
+        // Not edited: the retry of an agent's save that had failed.
+        summary: touched.edited ? `You edited ${change.summary ?? "the design"}` : "saved",
+        kind: "edit",
+        path: abs,
+        mtimeMs: d.mtimeMs,
+        tool: "canvas",
+        at: Date.now(),
+      });
+      prerender(abs, d, change.frames);
+    } catch (e) {
+      console.error(`[design room] could not save ${abs}:`, e);
+      if (rooms.get(abs) === room) room.saveFailed(e);
+    }
+  });
+}
+
+/** Hangs up on every canvas and writes the edits still waiting; call before the process exits. */
+export async function closeDesignRooms(): Promise<void> {
+  await Promise.all(
+    [...rooms].map(([abs, room]) => {
+      room.hangUp();
+      return saveCanvasEdits(abs);
+    }),
+  );
+}
+
+/** The Mac's font families, for the canvas page: a web view cannot list them. */
+export async function designFonts(): Promise<SystemFonts["catalog"]> {
+  return (await core()).fonts.catalog;
+}
+
+export async function designFontFace(family: string, style: string): Promise<ArrayBuffer | null> {
+  return (await core()).fonts.load(family, style);
 }
 
 /** How many docs are parsed and held open (tests). */

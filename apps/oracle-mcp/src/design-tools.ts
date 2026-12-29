@@ -26,6 +26,7 @@ import {
   watchDesignEdits,
 } from "./design-chat.ts";
 import { registerDesignEventRoute } from "./design-events.ts";
+import { registerCanvasRoutes } from "./design-room-socket.ts";
 import {
   docRecipient,
   docSession,
@@ -276,6 +277,7 @@ function designErr(res: Response, e: unknown): void {
 /** Routes the native Designs panel reads (juancode-st5u.3). Behind remoteAuth like the rest. */
 export function registerDesignRoutes(app: Express): void {
   registerDesignEventRoute(app);
+  registerCanvasRoutes(app);
   watchDesignEdits();
   // The design chat (juancode-r9e3.4).
   app.get("/api/designs/chat", async (req, res) => {

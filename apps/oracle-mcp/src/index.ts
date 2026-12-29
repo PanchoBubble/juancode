@@ -133,6 +133,8 @@ import {
   onNativeConnection,
 } from "./native-events.ts";
 import { registerAttentionTools } from "./attention-tools.ts";
+import { closeDesignRooms } from "./design.ts";
+import { serveDesignRooms } from "./design-room-socket.ts";
 import { registerDesignRoutes, registerDesignTools } from "./design-tools.ts";
 import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
@@ -846,7 +848,8 @@ registerDesignRoutes(app);
 registerWorkspaceRoutes(app);
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.once(signal, () => {
-    void assistantService.stop().finally(() => {
+    // Canvas edits first: they may still be waiting for their save.
+    void Promise.allSettled([closeDesignRooms(), assistantService.stop()]).finally(() => {
       assistantStore.close();
       process.exit(0);
     });
@@ -1806,7 +1809,7 @@ app.delete("/mcp", methodNotAllowed);
 
 const port = Number(process.env.ORACLE_MCP_PORT ?? 4281);
 const host = process.env.ORACLE_MCP_HOST ?? "127.0.0.1";
-app.listen(port, host, (error?: Error) => {
+const server = app.listen(port, host, (error?: Error) => {
   // Express 5 hands a bind failure (EADDRINUSE...) to this callback; without the check
   // we logged "listening" and ran on with no port.
   if (error) {
@@ -1914,3 +1917,4 @@ app.listen(port, host, (error?: Error) => {
   // so an empty/absent oracle-triggers.json just means nothing fires.
   startScheduleTriggers();
 });
+serveDesignRooms(server, pairingToken);
