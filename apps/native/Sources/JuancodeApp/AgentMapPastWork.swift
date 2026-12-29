@@ -30,7 +30,7 @@ struct AgentMapPastWork: View {
     /// Card id → where the search text was found, nil while not searching.
     @State private var matches: [String: String]?
     /// Rows shown per period before 'Show more'.
-    @State private var limits: [PastWork.Period: Int] = [:]
+    @State private var limits: [PastWork.Period?: Int] = [:]
     @State private var sent: AddToWork.Sent?
     @FocusState private var searching: Bool
 
@@ -89,8 +89,10 @@ struct AgentMapPastWork: View {
             if let sent { sentLine(sent) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
+                    let watched = shown.filter(\.watched)
+                    if !watched.isEmpty { section(nil, watched, selected: selected) }
                     ForEach(PastWork.Period.allCases, id: \.self) { period in
-                        let group = shown.filter { PastWork.Period.of($0.updatedAt) == period }
+                        let group = shown.filter { !$0.watched && PastWork.Period.of($0.createdAt) == period }
                         if !group.isEmpty { section(period, group, selected: selected) }
                     }
                     if shown.isEmpty {
@@ -160,11 +162,12 @@ struct AgentMapPastWork: View {
         }.padding(.leading, 10).padding(.trailing, 4).frame(height: 34).modifier(WorkCard())
     }
 
-    @ViewBuilder private func section(_ period: PastWork.Period, _ group: [PastWorkEntry], selected: String?) -> some View {
+    @ViewBuilder private func section(_ period: PastWork.Period?, _ group: [PastWorkEntry], selected: String?) -> some View {
+        let label = period?.label ?? "Watched"
         let limit = matches != nil ? group.count : limits[period] ?? 8
         let cost = SessionUsageFormat.cost(group.compactMap(\.facts.cost).reduce(0, +))
         HStack(spacing: 6) {
-            Text(period.label).font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text(label).font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Text(matches == nil ? "\(group.count)" : "\(group.count) match\(group.count == 1 ? "" : "es")").foregroundStyle(AgentMapStyle.labelDim)
             Spacer()
             if let cost, group.contains(where: { $0.facts.cost != nil }) {
@@ -173,7 +176,7 @@ struct AgentMapPastWork: View {
         }.padding(.top, 4)
         ForEach(group.prefix(limit)) { row($0, selected: $0.id == selected) }
         if group.count > limit {
-            Button("Show \(min(30, group.count - limit)) more from \(period.label.lowercased())") { limits[period] = limit + 30 }
+            Button("Show \(min(30, group.count - limit)) more from \(label.lowercased())") { limits[period] = limit + 30 }
                 .buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(WorkspaceTheme.accent).clickCursor().padding(.vertical, 4)
         }
     }
@@ -204,7 +207,7 @@ struct AgentMapPastWork: View {
                 VStack(alignment: .trailing, spacing: 8) {
                     HStack(spacing: 6) {
                         if !stacked { PastOutcomeLabel(outcome: entry.outcome) }
-                        Text(shortAge(entry.updatedAt)).foregroundStyle(AgentMapStyle.labelDim)
+                        Text(shortAge(entry.createdAt)).foregroundStyle(AgentMapStyle.labelDim)
                     }.fixedSize()
                     if !stacked { actions }
                 }

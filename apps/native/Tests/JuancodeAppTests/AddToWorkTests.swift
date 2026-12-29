@@ -24,7 +24,8 @@ import Testing
         }
         let card = DenseMapList.Card(id: "swarm:film", title: "Film", chain: chain, sessions: [pebble("lead"), pebble("worker")],
                                      terminalSessionId: "lead")
-        return PastWorkEntry(card: card, facts: WorkFacts(card, metas: [:]), origin: "one", project: "/tmp/one", updatedAt: 2,
+        return PastWorkEntry(card: card, facts: WorkFacts(card, metas: [:]), origin: "one", project: "/tmp/one",
+                             createdAt: 1, watched: false, updatedAt: 2,
                              replies: reply, prs: [:], status: .done(endedEarly: false))
     }
 

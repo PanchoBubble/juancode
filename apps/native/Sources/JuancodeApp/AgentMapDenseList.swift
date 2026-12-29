@@ -4,9 +4,7 @@ import JuancodeCore
 import JuancodeServices
 import JuancodeWire
 
-/// Agents at work: one Active list in a fixed order, then Past work, over a strip of projects
-/// (designs/list-view-split.fig, 'A · Lanes / Split open, wide list, project tint'). In a narrow
-/// list Past work sits below Active instead of beside it. 'View more' swaps the lanes for the Past work page (AgentMapPastWork.swift).
+/// Active and Past work share one scroll view. View all opens AgentMapPastWork.
 struct AgentMapDenseList: View {
     let map: AgentMap
     let groups: [MapProjects.Group]
@@ -21,8 +19,7 @@ struct AgentMapDenseList: View {
     /// A working session's latest tool.
     var action: (String) -> MapCurrentAction? = { _ in nil }
     static let watchedStorageKey = "agentMap.watchedCards"
-    /// Below this Past work goes under Active instead of beside it.
-    static let stackedWidth = 860.0
+    static let wideWidth = 860.0
     /// Two columns of cards from this width, else one.
     static let twoColumnWidth = 560.0
     /// Every Active card's height, whatever it shows, so a question never shifts the rows below.
@@ -63,8 +60,6 @@ struct AgentMapDenseList: View {
         /// Past work cards the owner put there, still there.
         var moved: Set<String> = []
         var watched: Set<String> = []
-        var origins: [String: String] = [:]
-        var updated: [String: Int] = [:]
         var projects: [ProjectTile] = []
         var all: [DenseMapList.Card] = []
     }
@@ -86,7 +81,7 @@ struct AgentMapDenseList: View {
         GeometryReader { geometry in
             if past != nil {
                 AgentMapPastWork(
-                    entries: lanes.past, target: $past, drafts: $drafts, stacked: geometry.size.width < Self.stackedWidth,
+                    entries: lanes.past, target: $past, drafts: $drafts, stacked: geometry.size.width < Self.wideWidth,
                     projects: lanes.projects.map(\.id), panes: panes,
                     openSession: openSession, splitSession: splitSession,
                     continueWork: { past = nil; continueWork($0) },
@@ -174,22 +169,23 @@ struct AgentMapDenseList: View {
         out.watched = Set(layout.watched.map(\.id))
         out.all = layout.watched + layout.live + layout.older
         let metas = model.resultSessionsById
-        for card in out.all {
-            let at = card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.activityAt }.max()
-            out.updated[card.id] = at ?? card.updatedAt
+        func startedAt(_ card: DenseMapList.Card) -> Int? {
+            (card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.createdAt }
+                + [card.chain.flatMap { model.chains[$0]?.createdAt }].compactMap { $0 }).min()
         }
-        out.origins = Self.origins(out.all, groups: groups, projects: roots.filter { !MapProjects.isControlPath($0.value, controlDir: control) })
+        let origins = Self.origins(out.all, groups: groups, projects: roots.filter { !MapProjects.isControlPath($0.value, controlDir: control) })
         // Saved results come newest first.
         let replies = Dictionary(model.savedResults.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
         let prs = Dictionary(model.trackedList.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
         let moves = LaneMove.decode(movesRaw)
         var movedSessions: Set<String> = []
         for card in out.all {
+            let activity = card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.activityAt }.max() ?? card.updatedAt
             let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
             let move = LaneMove.of(card, in: moves, chains: model.chains)
             let lane = WorkLane.of(
                 card, needsYou: question != nil || Self.status(card)?.needsAttention == true,
-                lastActivity: out.updated[card.id] ?? 0, now: nowMs(), move: move,
+                lastActivity: activity, now: nowMs(), move: move,
                 // A question re-read at launch is stamped then, not when it was asked.
                 askedAt: Self.latestQuestion(card, handoffs: model.assistantQuestions,
                                              prose: model.proseQuestions.filter { !$0.value.restored })?.askedAt,
@@ -207,22 +203,20 @@ struct AgentMapDenseList: View {
             case .active: out.active.append(card)
             case .past:
                 out.past.append(PastWorkEntry(
-                    card: card, facts: WorkFacts(card, metas: metas), origin: out.origins[card.id] ?? "",
+                    card: card, facts: WorkFacts(card, metas: metas), origin: origins[card.id] ?? "",
                     project: card.sessions.lazy.compactMap { roots[$0.id] }.first { !MapProjects.isControlPath($0, controlDir: control) },
-                    updatedAt: out.updated[card.id] ?? 0, replies: replies, prs: prs, status: Self.status(card)))
+                    createdAt: startedAt(card) ?? 0, watched: out.watched.contains(card.id),
+                    updatedAt: activity, replies: replies, prs: prs, status: Self.status(card)))
             }
         }
-        out.active = DenseMapList.activeOrder(out.active, watched: out.watched) { card in
-            (card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.createdAt }
-                + [card.chain.flatMap { model.chains[$0]?.createdAt }].compactMap { $0 }).min() ?? .max
-        }
+        out.active = DenseMapList.activeOrder(out.active, watched: out.watched) { startedAt($0) ?? .max }
         for card in out.active {
             let own = card.sessions.compactMap { roots[$0.id] }.filter { !MapProjects.isControlPath($0, controlDir: control) }
             let lead = card.sessions.first?.id ?? ""
             let main = groups.first { $0.sessions.contains(lead) }?.project ?? own.first
             out.projectOf[card.id] = (main, Set(own).filter { $0 != main }.count)
         }
-        out.past.sort { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
+        out.past.sort(by: PastWorkEntry.newestFirst)
 
         var tiles: [String: ProjectTile] = [:]
         for meta in sessions where meta.kind == .agent && !meta.archived {
@@ -246,71 +240,38 @@ struct AgentMapDenseList: View {
     // MARK: Lanes page
 
     private func page(_ lanes: Lanes, size: CGSize) -> some View {
-        let stacked = size.width < Self.stackedWidth
-        // Three at least, more when the window is tall; watched and open ones always show.
-        let room = max(3, Int((size.height - 300) / 128))
-        let pinned = lanes.past.filter { lanes.watched.contains($0.id) || isOpen($0.card) }
-        let recent = lanes.past.filter { entry in !pinned.contains { $0.id == entry.id } }
-        let pastShown = stacked ? [] : pinned + recent.prefix(max(0, room - pinned.count))
-        let shown = lanes.active + pastShown.map(\.card)
-        let columns = size.width - 28 >= Self.twoColumnWidth ? 2 : 1
-        // What the cards leave free, three rows at least.
-        let cardRows = (lanes.active.count + columns - 1) / columns
-        let pastRows = min(6, max(3, Int((size.height - 150 - Double(cardRows) * (Self.cardHeight + 8)) / 50)))
-        // The pinned Past work section, so the empty space above it still takes clicks.
-        let pastHeight = lanes.past.isEmpty ? 0 : 56 + 50 * Double(min(pastRows, (lanes.past.count + columns - 1) / columns))
-        return VStack(spacing: 0) {
-            ScrollViewReader { scroller in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        projectFilter(lanes, stacked: stacked)
-                        if stacked {
-                            activeList(lanes, columns: columns)
-                        } else {
-                            HStack(alignment: .top, spacing: 14) {
-                                activeList(lanes, columns: (size.width - 54) * 2 / 3 >= Self.twoColumnWidth ? 2 : 1)
-                                    .frame(width: (size.width - 54) * 2 / 3)
-                                pastLane(pastShown, lanes: lanes)
-                            }
-                            Spacer(minLength: 8)
-                            projectStrip(lanes.projects, width: size.width - 40)
-                        }
+        let compact = size.width < Self.wideWidth
+        let padding = compact ? 14.0 : 20.0
+        let columns = size.width - 2 * padding >= Self.twoColumnWidth ? 2 : 1
+        let focus = Self.focusedCard(model.agentMapFocusScope, cards: lanes.active + lanes.past.map(\.card), groups: groups)
+        // Include reveals beyond the preview without promoting them above newer work.
+        let preview = lanes.past.enumerated().compactMap { index, entry in
+            index < 3 * columns || entry.watched || entry.id == focus || isOpen(entry.card) ? entry : nil
+        }
+        let shown = lanes.active + preview.map(\.card)
+        return ScrollViewReader { scroller in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    projectFilter(lanes, stacked: compact)
+                    activeList(lanes, columns: columns)
+                    Divider()
+                    pastList(preview, lanes: lanes, columns: columns)
+                    if !compact {
+                        Spacer(minLength: 8)
+                        projectStrip(lanes.projects, width: size.width - 2 * padding)
                     }
-                    .padding(stacked ? 14 : 20)
-                    // Animate only structural changes, not live activity ticks.
-                    .animation(.snappy, value: shown.map(\.id))
-                    .frame(maxWidth: .infinity, minHeight: size.height - (stacked ? pastHeight : 0), alignment: .topLeading)
-                    // Behind the cards, so they keep their own clicks.
-                    .background { tapCatcher }
                 }
+                .padding(padding)
+                .animation(.snappy, value: shown.map(\.id))
+                .frame(maxWidth: .infinity, minHeight: size.height, alignment: .topLeading)
                 .background { tapCatcher }
-                // A reveal (Feedback's new session, Needs you, a sidebar pick) lands on its card,
-                // also when the card only appears after the request.
-                .onChange(of: shown.first { $0.contains(sessionId: selected) }?.id, initial: true) { _, id in
-                    if let id { withAnimation(.snappy) { scroller.scrollTo(id) } }
-                }
-                .onChange(of: Self.focusedCard(model.agentMapFocusScope, cards: shown, groups: groups)) { _, id in
-                    if let id { withAnimation(.snappy) { scroller.scrollTo(id, anchor: .top) } }
-                }
             }
-            if stacked, !lanes.past.isEmpty {
-                VStack(spacing: 8) {
-                    HStack {
-                        laneHeader("Past work", count: lanes.past.count, color: AgentMapStyle.color(.done))
-                        Spacer()
-                        Button("View all ›") { past = PastWorkTarget() }
-                            .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).clickCursor()
-                            .mapHintTarget("past-work") { past = PastWorkTarget() }
-                    }
-                    let watched = lanes.past.filter { lanes.watched.contains($0.id) }
-                    let rest = lanes.past.filter { !lanes.watched.contains($0.id) }
-                    LazyVGrid(columns: Self.grid(columns), spacing: 8) {
-                        ForEach((watched + rest).prefix(pastRows * columns)) { pastRow($0, watched: lanes.watched.contains($0.id), moved: lanes.moved.contains($0.id)) }
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .overlay(alignment: .top) { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1) }
+            .background { tapCatcher }
+            .onChange(of: shown.first { $0.contains(sessionId: selected) }?.id, initial: true) { _, id in
+                if let id { withAnimation(.snappy) { scroller.scrollTo(id) } }
+            }
+            .onChange(of: focus) { _, id in
+                if let id { withAnimation(.snappy) { scroller.scrollTo(id, anchor: .top) } }
             }
         }
     }
@@ -357,35 +318,29 @@ struct AgentMapDenseList: View {
         }.frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func pastLane(_ entries: [PastWorkEntry], lanes: Lanes) -> some View {
+    private func pastList(_ entries: [PastWorkEntry], lanes: Lanes, columns: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            laneHeader("Past work", count: lanes.past.count, color: AgentMapStyle.color(.done))
-            ForEach(entries) { pastCard($0, lanes: lanes).id($0.id) }
-            if entries.isEmpty { emptyLane("No finished work yet") }
-            if !lanes.past.isEmpty { viewMore(lanes.past.count) }
-        }.frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private func viewMore(_ count: Int) -> some View {
-        Button { past = PastWorkTarget() } label: {
-            HStack(spacing: 8) {
-                Text("View more past work").font(.system(size: 12, weight: .semibold)).foregroundStyle(WorkspaceTheme.accent)
-                Text("\(count) item\(count == 1 ? "" : "s")").foregroundStyle(AgentMapStyle.labelDim)
-                Spacer(minLength: 4)
-                Text("Search, continue or add to any of it")
-                    .foregroundStyle(AgentMapStyle.labelDim)
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(WorkspaceTheme.accent)
+            HStack {
+                laneHeader("Past work", count: lanes.past.count, color: AgentMapStyle.color(.done))
+                    .help("Watched first, then newest by creation date")
+                Spacer()
+                if !entries.isEmpty {
+                    Button("View all ›") { past = PastWorkTarget() }
+                        .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).clickCursor()
+                        .mapHintTarget("past-work") { past = PastWorkTarget() }
+                }
             }
-            .lineLimit(1).padding(.horizontal, 12).frame(height: 36)
-            .background(WorkStyle.needsFill, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WorkStyle.accentEdge))
-            .contentShape(Rectangle())
+            LazyVGrid(columns: Self.grid(columns), spacing: 8) {
+                ForEach(entries) { entry in
+                    pastRow(entry, moved: lanes.moved.contains(entry.id)).id(entry.id)
+                }
+            }
+            if entries.isEmpty { emptyLane("No finished work yet") }
         }
-        .buttonStyle(.plain).clickCursor().mapHintTarget("past-work") { past = PastWorkTarget() }
     }
 
     /// One finished piece of work; a click opens its session again.
-    private func pastRow(_ entry: PastWorkEntry, watched: Bool, moved: Bool) -> some View {
+    private func pastRow(_ entry: PastWorkEntry, moved: Bool) -> some View {
         HStack(spacing: 8) {
             Button { openCard(entry.card) } label: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -394,7 +349,7 @@ struct AgentMapDenseList: View {
                         if let project = entry.project { ProjectIconArtwork(project: project) }
                         Text(entry.project.map(MapProjects.name) ?? entry.originLabel).fontWeight(.semibold)
                             .foregroundStyle(entry.project.map(AgentMapStyle.project) ?? AgentMapStyle.labelDim)
-                        Text("· \(shortAge(entry.updatedAt)) · \(entry.outcome.label)").foregroundStyle(AgentMapStyle.labelDim)
+                        Text("· \(shortAge(entry.createdAt)) · \(entry.outcome.label)").foregroundStyle(AgentMapStyle.labelDim)
                     }
                 }
                 .lineLimit(1).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -402,15 +357,11 @@ struct AgentMapDenseList: View {
             .buttonStyle(.plain).clickCursor().help("Open its session again")
             .mapHintTarget(entry.id) { openCard(entry.card) }
             CardPaneBadge(card: entry.card, panes: panes)
-            addButton(entry, title: "+ Add")
+            AddToWorkButton(title: "+ Add") { past = PastWorkTarget(card: entry.id, composing: true) }
         }
         .padding(.horizontal, 10).frame(height: 42).modifier(WorkCard(selected: isOpen(entry.card)))
-        .contextMenu { cardMenu(entry.card, watched: watched, moved: moved) }
+        .contextMenu { cardMenu(entry.card, watched: entry.watched, moved: moved) }
         .overlay { SecondaryClick(id: entry.card.terminalSessionId ?? entry.card.sessions.first?.id, split: splitSession) }
-    }
-
-    private func addButton(_ entry: PastWorkEntry, title: String = "+ Add to it") -> some View {
-        AddToWorkButton(title: title) { past = PastWorkTarget(card: entry.id, composing: true) }
     }
 
     // MARK: Projects
@@ -507,43 +458,6 @@ struct AgentMapDenseList: View {
     }
 
     // MARK: Cards
-
-    /// Icon, title and one facts line; the whole of it opens the card's lead.
-    private func cardHeader(_ card: DenseMapList.Card, lanes: Lanes, facts: WorkFacts) -> some View {
-        let lead = card.sessions.first
-        return HStack(spacing: 9) {
-            if let lead {
-                AgentMapListSessionIcon(session: lead, size: 24, open: { openSession(lead.id) })
-                    .contextMenu { sessionMenu(lead.id) }
-            }
-            Button { openCard(card) } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(card.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        if card.sessions.count > 1 { LeadTag() }
-                    }
-                    origin(card, lanes: lanes)
-                    WorkFactsLine(facts: facts)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
-            if lanes.watched.contains(card.id) {
-                WorkspaceIconButton(label: "Stop watching \(card.title)", systemImage: "eye.fill", isSelected: true) { toggleWatch(card) }
-            }
-            Text(shortAge(lanes.updated[card.id] ?? 0)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
-            CardPaneBadge(card: card, panes: panes)
-        }
-    }
-
-    private func origin(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
-        let past = lanes.past.first { $0.id == card.id }
-        let project = past?.project ?? groups.first { $0.sessions.contains(card.sessions.first?.id ?? "") }?.project
-        return HStack(spacing: 5) {
-            if let project { ProjectIconArtwork(project: project) }
-            Text(past?.originLabel ?? lanes.origins[card.id] ?? "").lineLimit(1)
-        }.foregroundStyle(AgentMapStyle.labelDim)
-    }
 
     /// Whose it is and where it stands, then one line: the question, or what is running.
     private func activeCard(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
@@ -681,24 +595,6 @@ struct AgentMapDenseList: View {
             if let percent = facts.contextPercent { ContextUse(percent: percent) }
         }
         .lineLimit(1).frame(height: 14)
-    }
-
-    private func pastCard(_ entry: PastWorkEntry, lanes: Lanes) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            cardHeader(entry.card, lanes: lanes, facts: entry.facts)
-            if let summary = entry.summary {
-                Text(summary).font(.system(size: 12)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    .foregroundStyle(AgentMapStyle.label.opacity(0.85))
-            }
-            HStack(spacing: 6) {
-                PastOutcomeLabel(outcome: entry.outcome)
-                Spacer(minLength: 4)
-                addButton(entry)
-            }
-        }
-        .padding(11).modifier(WorkCard(selected: isOpen(entry.card)))
-        .contextMenu { cardMenu(entry.card, watched: lanes.watched.contains(entry.id), moved: lanes.moved.contains(entry.id)) }
-        .overlay { SecondaryClick(id: entry.card.terminalSessionId ?? entry.card.sessions.first?.id, split: splitSession) }
     }
 
     /// "Edit SidebarChainRow.swift" while a call runs, nil when the session is not working.

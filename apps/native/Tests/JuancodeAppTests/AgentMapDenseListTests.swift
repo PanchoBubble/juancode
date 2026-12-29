@@ -229,9 +229,9 @@ import JuancodeWire
         #expect(backgroundTaps == 1)
     }
 
-    @Test func olderChainAndSoloCardsOpenLeadAndSession() async throws {
+    @Test func pastHintsOpenNewestCreatedFirstEvenWhenOlderChainIsSelectedAndUpdatedLast() async throws {
         _ = NSApplication.shared
-        let now = Int(Date.now.timeIntervalSince1970 * 1000)
+        let now = Int(Date.now.timeIntervalSince1970 * 1000) - 2 * WorkLane.restsAfterMs
         let orch = SessionMeta(id: "old-orch", provider: .codex, cwd: "/tmp/one", title: "Lead",
                                status: .exited, exitCode: 0, createdAt: now - 300_000, updatedAt: now - 120_000,
                                cliSessionId: "cli-1", skipPermissions: false, worktreePath: nil, usage: nil)
@@ -240,7 +240,7 @@ import JuancodeWire
                                  cliSessionId: "cli-2", skipPermissions: false, worktreePath: nil, usage: nil,
                                  parentSessionId: "old-orch")
         let solo = SessionMeta(id: "old-solo", provider: .claude, cwd: "/tmp/one", title: "Old solo",
-                               status: .exited, exitCode: 0, createdAt: now - 200_000, updatedAt: now - 60_000,
+                               status: .exited, exitCode: 0, createdAt: now - 200_000, updatedAt: now - 170_000,
                                cliSessionId: "cli-3", skipPermissions: false, worktreePath: nil, usage: nil)
         let chain = Chain(slug: "old-chain", name: "Closed chain", state: .inactive,
                           createdAt: now - 300_000, closedAt: now - 90_000,
@@ -270,16 +270,15 @@ import JuancodeWire
         for _ in 0..<50 {
             await Nap.ms(100)
             host.layoutSubtreeIfNeeded()
-            if HintRegistry.shared.targets(in: window).count == 5 { break }
+            if HintRegistry.shared.targets(in: window).count == 3 { break }
         }
 
-        // Reading order: each card's lead icon and body, the open one first, then 'View more'.
         let targets = HintRegistry.shared.targets(in: window)
-        #expect(targets.count == 5)
-        targets.prefix(4).forEach { $0.activate() }
-        #expect(opened == ["old-orch", "old-orch", "old-solo", "old-solo"])
-        // 'View more' swaps the lanes for the Past work page, the newest work's sessions beside the list.
-        targets[4].activate()
+        try #require(targets.count == 3)
+        targets.dropFirst().forEach { $0.activate() }
+        #expect(opened == ["old-solo", "old-orch"])
+        // View all opens the newest card on the wide page.
+        targets[0].activate()
         await Nap.ms(200)
         host.layoutSubtreeIfNeeded()
         opened.removeAll()

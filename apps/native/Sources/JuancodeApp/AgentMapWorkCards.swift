@@ -247,21 +247,31 @@ struct PastWorkEntry: Identifiable {
     let facts: WorkFacts
     let origin: String
     let project: String?
+    let createdAt: Int
+    let watched: Bool
     let updatedAt: Int
     /// The lead's final reply, else the newest one any of its sessions left.
     let reply: AttentionItem?
     let pr: TrackedPr?
     let status: ChainStatus?
 
+    static func newestFirst(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.watched != rhs.watched { return lhs.watched }
+        return (lhs.createdAt, lhs.id) > (rhs.createdAt, rhs.id)
+    }
+
     var id: String { card.id }
     var lead: MapSession? { card.sessions.first { $0.id == card.terminalSessionId } ?? card.sessions.first }
 
-    init(card: DenseMapList.Card, facts: WorkFacts, origin: String, project: String?, updatedAt: Int,
+    init(card: DenseMapList.Card, facts: WorkFacts, origin: String, project: String?,
+         createdAt: Int, watched: Bool, updatedAt: Int,
          replies: [String: AttentionItem], prs: [String: TrackedPr], status: ChainStatus?) {
         self.card = card
         self.facts = facts
         self.origin = origin
         self.project = project
+        self.createdAt = createdAt
+        self.watched = watched
         self.updatedAt = updatedAt
         self.status = status
         func ids(_ s: MapSession) -> [String] { [s.id] + s.predecessors }
