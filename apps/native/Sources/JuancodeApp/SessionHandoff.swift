@@ -186,12 +186,13 @@ extension AppModel {
             }?.target.sessionId
     }
 
-    /// Move the selection to the successor of a handoff just observed, when the source
+    /// Move the open session to the successor of a handoff just observed, when the source
     /// is what is open. Called as handoffs, outcomes and sessions change.
     func followHandoff() {
-        if let next = handoffFollow.successorToSelect(selection: selection, sessions: sessions) {
-            selection = next
-        }
+        guard let next = handoffFollow.successorToSelect(
+            selection: showingAgentMap ? agentMapLastSession : selection, sessions: sessions) else { return }
+        // On Agents at work the panel follows in place, and nothing navigates.
+        if showingAgentMap { replaceAgentMapSession(with: next) } else { selection = next }
     }
 
     /// "Check again" after an unknown outcome: a recorded successor, else ready to retry.

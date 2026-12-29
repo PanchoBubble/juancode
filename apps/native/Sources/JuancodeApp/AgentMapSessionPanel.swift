@@ -439,6 +439,8 @@ struct AgentMapSessionPanel: View {
                 Menu("Session") {
                     if TerminalBackend.shared.useGhostty, model.isLive(session.id) {
                         Button("Refresh Terminal") { model.mapStore.refreshTerminal(session.id) }
+                        Button("Deep Refresh (restart and resume)") { Task { await model.deepRefresh(session.id) } }
+                            .disabled(model.isActivating(session.id))
                     }
                     if !poppedOut, TerminalBackend.shared.useGhostty, model.liveSession(session.id) != nil {
                         Button("Pop out") {

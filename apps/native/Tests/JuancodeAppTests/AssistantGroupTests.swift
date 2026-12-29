@@ -467,7 +467,8 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
                          fields: [String: String]) {}
     func flushSessionLog() -> String { "" }
     func setReaperIdleWindow(minutes: Int) async {}
-    func setReaperProtectedIds(_ ids: Set<String>) async {}
+    let reaperProtected = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+    func setReaperProtectedIds(_ ids: Set<String>) async { reaperProtected.withLock { $0 = ids } }
     func shutdown() {}
     func shutdownGracefully(timeout: TimeInterval) {}
 }

@@ -184,12 +184,14 @@ extension AppModel {
 
     // MARK: - Open / close
 
-    /// Open the review over the session the window shows, loading its diff and
+    /// Open the review over `sessionId`, else the session the window shows, loading its diff and
     /// following edits to it while open.
-    func openDiffReview() {
+    func openDiffReview(_ sessionId: String? = nil) {
         beginNavigationChange()
         defer { endNavigationChange() }
-        guard let id = selection else { return }
+        guard let id = sessionId ?? currentSessionId else { return }
+        // The panel reviews `selection`, so it must be the session asked for.
+        if selection != id { selection = id }
         diffReviewPrId = nil
         showingDiffReview = true
         loadDiffReview(id)
@@ -259,7 +261,7 @@ extension AppModel {
             openPrDiffReview(target.pr, cwd: target.cwd, intent: target.intent)
         } else if sessions.contains(where: { $0.id == id }) {
             selectSidebarSession(id)
-            openDiffReview()
+            openDiffReview(id)
         } else {
             errorMessage = "This review's session is no longer available. Its notes are still saved."
         }

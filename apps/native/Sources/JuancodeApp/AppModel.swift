@@ -172,9 +172,9 @@ final class AppModel {
     private var metaCache: [String: SessionMeta] = [:]
     var activities: [String: SessionActivity] = [:]
     var selection: String? {
-        willSet { beginNavigationChange() }
+        willSet { if !clearingSelectionBehindMap { beginNavigationChange() } }
         didSet {
-            defer { endNavigationChange() }
+            defer { if !clearingSelectionBehindMap { endNavigationChange() } }
             // A session past the load limit, opened by id (search, deep link, ⌘-click).
             if let sel = selection { ensureLoaded([sel]) }
             // A chain view follows a sidebar click onto one of its sessions, and closes
@@ -202,19 +202,52 @@ final class AppModel {
             // Navigating to a session (jump palette, notification click-through,
             // "Go to session", search hits) dismisses the GitHub overlay — every
             // landing path routes through this setter (juancode-2t6).
-            showingGitHub = false
-            showingBeads = false
-            showingBrief = false
-            showingAgentMap = false
-            // Any session navigation dismisses the review, including selecting the
-            // session already underneath a PR review.
-            showingDiffReview = false
+            if !clearingSelectionBehindMap {
+                showingGitHub = false
+                showingBeads = false
+                showingBrief = false
+                showingAgentMap = false
+                // Any session navigation dismisses the review, including selecting the
+                // session already underneath a PR review.
+                showingDiffReview = false
+            }
             if selection != oldValue { rememberLastFocused(selection) }
             // The open pane is never a reap candidate — and the pane you just left
             // becomes one again.
             applyReaperProtection()
         }
     }
+    @ObservationIgnored private var clearingSelectionBehindMap = false
+    /// Drop a session that closed from the terminal view. Not a navigation while Agents at
+    /// work covers it: the owner stays where they are.
+    private func clearSelection() {
+        clearingSelectionBehindMap = showingAgentMap
+        defer { clearingSelectionBehindMap = false }
+        selection = nil
+    }
+
+    /// The one session shortcuts, menus and background work act on: the
+    /// session panel's on Agents at work, `selection` in the terminal view. Nil with no panel
+    /// open, or while the Assistant, Tickets, a design or a saved output covers it; never the
+    /// covered `selection`.
+    var currentSessionId: String? {
+        guard showingAgentMap else { return selection }
+        guard savedOutputId == nil else { return nil }
+        switch agentMapActivePanel {
+        case .assistant, .tickets, .designs: return nil
+        case .prs, nil: return mapPanelSessionId
+        }
+    }
+
+    /// The session Agents at work's panel draws, covered or not: a predecessor opens as its successor.
+    private var mapPanelSessionId: String? {
+        agentMapLastSession.map { sessionOnAgentMap($0)?.id ?? $0 }
+    }
+
+    private func clearUnreadOnMap() {
+        if showingAgentMap, let id = currentSessionId { clearUnread(id) }
+    }
+
     /// Remember the session for the next launch to revive first (`restorePlan.focus`).
     private func rememberLastFocused(_ id: String?) {
         guard let id, pendingCreate(id) == nil else { return }
@@ -466,8 +499,10 @@ final class AppModel {
         didSet {
             defer { endNavigationChange() }
             if showingAgentMap, !oldValue { LocalAnalytics.track("panel.agentMap") }
-            if showingAgentMap { showingGitHub = false; showingBeads = false; showingBrief = false; showingDiffReview = false }
-            else { agentMapHoveredSession = nil }
+            if showingAgentMap {
+                showingGitHub = false; showingBeads = false; showingBrief = false; showingDiffReview = false
+                clearUnreadOnMap()
+            } else { agentMapHoveredSession = nil }
         }
     }
     /// The full-width diff-review panel (DiffReviewPanel.swift, juancode-a5j): the
@@ -893,7 +928,7 @@ final class AppModel {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.core.markDesktopActive()
-                if let sel = self.selection { self.clearUnread(sel) }
+                if let id = self.currentSessionId { self.clearUnread(id) }
             }
         }
         // Stepping away records one final stamp so `lastActiveMs` reflects exactly when
@@ -1173,7 +1208,7 @@ final class AppModel {
     /// have open can't be deleted out from under its pane.
     private func pruneSessionsPerProject() {
         var keep = Set(core.liveSessions().map(\.id))
-        if let sel = selection { keep.insert(sel) }
+        keep.formUnion([selection, mapPanelSessionId].compactMap { $0 })
         keep.formUnion(activatingSessions)
         let repoRoots = worktreeRepoRoots
         core.enforceSessionCap(
@@ -1518,7 +1553,7 @@ final class AppModel {
     /// don't bounce focus back into the pty, and nudge the list to become first responder.
     func focusSidebar() {
         suppressTerminalAutoFocus = true
-        if selection == nil { selectFirst() }
+        if selection == nil, !showingAgentMap { selectFirst() }
         sidebarFocusToken &+= 1
     }
 
@@ -1630,7 +1665,7 @@ final class AppModel {
     /// transcript reprint discards those bytes. Cost: any in-flight reply is
     /// dropped — this is an explicit repair action, not a routine one.
     func deepRefreshSelectedTerminal() {
-        guard let id = selection else { return }
+        guard let id = currentSessionId else { return }
         Task { @MainActor [weak self] in _ = await self?.deepRefresh(id) }
     }
 
@@ -1641,11 +1676,16 @@ final class AppModel {
     /// conversation and genuinely lose the pane's content).
     @discardableResult
     func deepRefresh(_ id: String, grid: (cols: Int, rows: Int)? = nil) async -> Bool {
+        // Already restarting: a second kill would hit the CLI that is just coming back.
+        guard !isActivating(id) else { return false }
         guard let meta = core.session(id) ?? metaCache[id],
               meta.cliSessionId != nil, !resumeNeedsFreshStart(meta) else {
-            if selection == id { refreshTerminal() }
+            if showingAgentMap { mapStore.refreshTerminal(id) }
+            else if selection == id { refreshTerminal() }
             return false
         }
+        activatingSessions.insert(id)
+        defer { activatingSessions.remove(id) }
         var g = grid
         if let live = liveSession(id) {
             g = g ?? live.appliedGrid()
@@ -1694,6 +1734,11 @@ final class AppModel {
               let meta = sessions.first(where: { $0.id == dropped }),
               meta.kind != .editor
         else { return }
+        if showingAgentMap {
+            splitOnAgentMap(target, with: dropped, zone: zone)
+            if currentSessionId != target { openOnAgentMap(target) }
+            return
+        }
         LayoutTransitionGate.shared.begin()
         for id in [target, dropped] where editorTabs.splitAxis(for: id) != nil {
             editorTabs.unsplit(for: id, keeping: .agent)
@@ -1721,7 +1766,7 @@ final class AppModel {
 
     func splitTarget(for id: String) -> String? {
         guard TerminalBackend.shared.useGhostty,
-              let target = (showingAgentMap ? agentMapTerminalHost : nil) ?? selection,
+              let target = currentSessionId,
               target != id, sessionPair(for: target)?.contains(id) != true,
               [target, id].allSatisfy({ candidate in
                   !isExternal(candidate) && sessions.contains { $0.id == candidate && $0.kind != .editor }
@@ -1824,7 +1869,7 @@ final class AppModel {
                 // Sidebar "done since you last looked" check (juancode-t9p): set on
                 // a turn finishing off-screen, dropped when a new turn starts.
                 switch unseenCompletionEffect(prev: prev, next: st, notify: notify,
-                                              isSelected: self.selection == s.id) {
+                                              isSelected: self.currentSessionId == s.id) {
                 // Set/Set insert and remove both go through the observable setter even
                 // when the membership doesn't change, so both are guarded too.
                 case .set: if !self.unseenCompletions.contains(s.id) { self.unseenCompletions.insert(s.id) }
@@ -1860,7 +1905,7 @@ final class AppModel {
                 // or the selected one, to avoid shelling out to git for every background
                 // session on every turn.
                 if prev == .busy, st != .busy,
-                   self.diffBySession[s.id] != nil || self.selection == s.id {
+                   self.diffBySession[s.id] != nil || self.currentSessionId == s.id {
                     self.loadChanges(s.id)
                 }
                 // Review nudge: on that same settle edge, compute a cheap change
@@ -1877,7 +1922,7 @@ final class AppModel {
             // selected, land back on the session it was opened from instead of an
             // empty (black) detail pane, and refocus that terminal.
             if s.meta.kind == .editor, self.selection == s.id,
-               let parent = s.meta.parentSessionId {
+               let parent = s.meta.parentSessionId, !self.showingAgentMap {
                 self.selection = parent
                 self.refresh()
                 self.focusTerminal()
@@ -2030,8 +2075,9 @@ final class AppModel {
     /// `selection` setter, the Oracle's session switch) and again on the health
     /// tick, so a navigation path added later can't silently leave the set stale.
     func applyReaperProtection() {
-        let partner = selection.flatMap { sessionPair(for: $0)?.partner(of: $0) }
-        let ids = Set([selection, partner, agentMapTerminalPartner, activeOracleSessionId].compactMap { $0 })
+        let open = [selection, mapPanelSessionId].compactMap { $0 }
+        let partners = open.compactMap { sessionPair(for: $0)?.partner(of: $0) }
+        let ids = Set(open + partners + [activeOracleSessionId].compactMap { $0 })
             .union(keepAliveSessions)
             .union(restorePlan.midTurn.subtracting(handledContinueOffers))
         guard ids != pushedProtectedIds else { return }
@@ -2284,7 +2330,7 @@ final class AppModel {
     private func notifyTurnEnd(sessionId: String, state: SessionActivity) {
         guard notifyOnTurnEnd else { return }
         if state == .idle, ProseQuestionRouting.requiresOrchestrator(sessionId, chains: chains, sessions: sessions) { return }
-        if NSApp.isActive, selection == sessionId { return }
+        if isWatchingSession(sessionId) { return }
         // Only a session blocked on you goes in the bell/unread list; a finished turn keeps
         // just its green done-unseen check (`unseenCompletions`).
         if state == .waitingInput {
@@ -2538,7 +2584,7 @@ final class AppModel {
     /// the sidebar) claims it; if none does, the New Session sheet opens instead so
     /// ⌘⇧N is never a silent no-op. Nothing selected → the sheet straight away.
     func quickNewSession() {
-        guard let sel = selection,
+        guard let sel = currentSessionId,
               let meta = (sessions + externalSessions).first(where: { $0.id == sel }) else {
             showingNewSession = true
             return
@@ -2594,7 +2640,7 @@ final class AppModel {
     /// isolated session — so the root is resolved before the flag is looked up, else
     /// a clone off a worktree session misses it and lands in that checkout.
     func newSessionTarget(provider: ProviderId? = nil, sessionId: String? = nil) -> NewSessionTarget? {
-        guard let sel = sessionId ?? selection,
+        guard let sel = sessionId ?? currentSessionId,
               let meta = (sessions + externalSessions).first(where: { $0.id == sel }) else {
             return nil
         }
@@ -2612,7 +2658,7 @@ final class AppModel {
             return
         }
         guard !creatingSplit else { return }
-        guard let target = selection,
+        guard let target = currentSessionId,
               let meta = sessions.first(where: { $0.id == target && $0.kind != .editor }) else {
             showingNewSession = true
             return
@@ -2627,9 +2673,9 @@ final class AppModel {
                                              skipPermissions: true,
                                              isolateWorktree: worktree) else { return }
             // A completed spawn must not pull the user away from another session.
-            guard selection == target, sessions.contains(where: { $0.id == target }) else { return }
+            guard currentSessionId == target, sessions.contains(where: { $0.id == target }) else { return }
             splitSession(target, with: created.id, zone: .trailing)
-            selection = created.id
+            if showingAgentMap { agentMapLastSession = created.id } else { selection = created.id }
             focusTerminal()
         }
     }
@@ -3228,12 +3274,13 @@ final class AppModel {
         return githubFolders
     }
 
-    /// The repo root behind the currently selected session — the "current" project.
+    /// The repo root behind the current session — the "current" project; the map's project
+    /// filter with no session open there.
     /// The GitHub view sorts this folder's section to the top and accents it, so the
     /// PRs for what you're actually working on lead the list.
     var activeProjectFolder: String? {
-        guard let id = selection,
-              let meta = liveSession(id)?.meta ?? core.session(id) else { return nil }
+        guard let id = currentSessionId,
+              let meta = liveSession(id)?.meta ?? core.session(id) else { return mapProjectDefault }
         return repoRoot(forSession: meta)
     }
 
@@ -3824,7 +3871,7 @@ final class AppModel {
     /// it's live and rooted in `cwd`, else the most recently-created live session
     /// in that folder. `nil` when the folder has no live session.
     private func focusedLiveSession(in cwd: String) -> (any LiveSession)? {
-        if let sel = selection, let s = liveSession(sel), s.meta.cwd == cwd { return s }
+        if let sel = currentSessionId, let s = liveSession(sel), s.meta.cwd == cwd { return s }
         return core.liveSessions()
             .filter { $0.meta.cwd == cwd }
             .max { $0.meta.createdAt < $1.meta.createdAt }
@@ -4053,6 +4100,8 @@ final class AppModel {
                 errorMessage = "Couldn't track PR #\(pr.number) in that session."
                 return
             }
+            // The watch lands seconds later: on Agents at work the owner stays where they are.
+            guard !showingAgentMap else { return }
             selection = sessionId
             focusTerminal()
         }
@@ -4921,7 +4970,7 @@ final class AppModel {
         } else {
             core.setArchived(id, archived: archived)
         }
-        if archived, selection == id { selection = nil }
+        if archived, selection == id { clearSelection() }
         refresh()
         return true
     }
@@ -5126,13 +5175,13 @@ final class AppModel {
         persistPromptTemplates()
     }
 
-    /// The folder the palette acts in: the selected session's cwd, else the default.
+    /// The folder the palette acts in: the current session's cwd, else the default.
     private var promptPaletteCwd: String {
-        if let sel = selection,
+        if let sel = currentSessionId,
            let meta = (sessions + externalSessions).first(where: { $0.id == sel }) {
             return meta.cwd
         }
-        return Config.defaultCwd
+        return mapProjectDefault ?? Config.defaultCwd
     }
 
     /// Insert a template's body into the active session's composer without sending,
@@ -5148,16 +5197,21 @@ final class AppModel {
     }
 
     /// Shared insert/submit path. A live session in the resolved folder receives the
-    /// body (pasted, optionally with the submitting Enter); otherwise a fresh Claude
+    /// body (pasted, optionally with the submitting Enter), on Agents at work only the one
+    /// in the open panel, so a prompt never lands in a session out of sight; otherwise a fresh Claude
     /// session is spawned, seeded with the prompt as its initial input.
     private func applyTemplate(_ template: PromptTemplate, submit: Bool) {
         let body = template.body
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let cwd = promptPaletteCwd
-        if let session = focusedLiveSession(in: cwd) {
+        if let session = showingAgentMap ? currentSessionId.flatMap { liveSession($0) } : focusedLiveSession(in: cwd) {
             if submit { session.submit(body) } else { session.insert(body) }
-            selection = session.id
-            terminalFocusToken += 1
+            if showingAgentMap {
+                focusTerminal()
+            } else {
+                selection = session.id
+                terminalFocusToken += 1
+            }
             return
         }
         // No live session in this folder — seed a fresh Claude session with the
@@ -5652,7 +5706,7 @@ final class AppModel {
     /// (the ⌥⌘C shortcut, the in-pane banner) just get the panel toggled open.
     func openChanges(for id: String) {
         if selection != id, sessions.contains(where: { $0.id == id }) { selection = id }
-        if !showingDiffReview || diffReviewPrId != nil { openDiffReview() }
+        if !showingDiffReview || diffReviewPrId != nil { openDiffReview(id) }
         markChangesViewed(id)
     }
 
@@ -6634,7 +6688,7 @@ final class AppModel {
     /// Owner looking at `id` now: its pane, or its map panel while the map is up.
     func isWatchingSession(_ id: String) -> Bool {
         JuancodeCore.isWatchingSession(id, appActive: NSApp?.isActive ?? false, showingAgentMap: showingAgentMap,
-                                       selection: selection, mapPanelSession: agentMapTerminalHost)
+                                       selection: selection, mapPanelSession: currentSessionId)
     }
 
     @ObservationIgnored private var needsYouNotices = NeedsYouNotices()
@@ -6920,9 +6974,12 @@ final class AppModel {
         didSet { UserDefaults.standard.set(agentMapProject, forKey: "agentMap.project") }
     }
 
-    /// The repo root of the session currently selected in the sidebar (excluding Assistant chats).
+    private var mapProjectDefault: String? { showingAgentMap ? agentMapProject : nil }
+
+    /// The repo root of the open session, else of the row last clicked in the sidebar
+    /// (excluding Assistant chats).
     var agentMapSidebarProject: String? {
-        let id = agentMapSidebarSession ?? selection
+        let id = currentSessionId ?? agentMapSidebarSession
         guard let id, let meta = liveSession(id)?.meta ?? core.session(id),
               !MapProjects.isControlPath(meta.cwd, controlDir: OraclePaths.controlDir) else { return nil }
         let root = repoRoot(forSession: meta)
@@ -7178,7 +7235,9 @@ final class AppModel {
     /// the map consumes it, opening first if it was closed.
     var agentMapCommand: AgentMapCommand?
 
-    var agentMapActivePanel: MapPanelTab?
+    var agentMapActivePanel: MapPanelTab? {
+        didSet { if agentMapActivePanel != oldValue { clearUnreadOnMap() } }
+    }
     /// Toolbar projection of the map's inbox, nil when the compact Outputs bar owns it.
     var agentMapInboxOpen: Bool?
 
@@ -7197,6 +7256,8 @@ final class AppModel {
         didSet {
             endNavigationChange()
             if agentMapLastSession != oldValue { rememberLastFocused(agentMapLastSession) }
+            clearUnreadOnMap()
+            applyReaperProtection()
         }
     }
     /// Bumped when Back/Forward navigates to a map destination so `AgentMapView` clears
@@ -7237,10 +7298,10 @@ final class AppModel {
     @ObservationIgnored var pastWorkFind: (() -> Void)?
 
     /// Opens `id` beside `target` on Agents at work; a session beside `target` already gives way.
-    func splitOnAgentMap(_ target: String, with id: String) {
+    func splitOnAgentMap(_ target: String, with id: String, zone: SessionDropZone? = nil) {
         guard TerminalBackend.shared.useGhostty, target != id, openMapSession(id, savedOutput: false) else { return }
         LayoutTransitionGate.shared.begin()
-        let zone: SessionDropZone = sessionPairs.pair(for: target)?.second == target ? .leading : .trailing
+        let zone = zone ?? (sessionPairs.pair(for: target)?.second == target ? .leading : .trailing)
         sessionPairs.split(target, with: id, zone: zone)
         noteLivePaneVisible(target)
         applyReaperProtection()
@@ -7507,8 +7568,9 @@ final class AppModel {
         showingGitHub = false
         showingBeads = false
         showingBrief = false
+        let panelSession = currentSessionId
         showingAgentMap = false
-        let returnTo = chainView?.returnTo ?? selection
+        let returnTo = chainView?.returnTo ?? panelSession ?? selection
         UserDefaults.standard.set(mode.rawValue, forKey: ChainOverviewMode.storageKey)
         chainView = ChainViewState(slug: slug, returnTo: returnTo)
         if let tab = ChainTabs.opening(in: chain, requested: member) {
@@ -7570,11 +7632,11 @@ final class AppModel {
         selectChainMember(tab)
     }
 
-    /// The chain shortcut: exit an open chain view, else open the selected session's.
+    /// The chain shortcut: exit an open chain view, else open the current session's.
     func toggleChainForSelection() {
         if chainView != nil {
             exitChain()
-        } else if let id = selection, let chain = chain(forSession: id) {
+        } else if let id = currentSessionId, let chain = chain(forSession: id) {
             openChain(slug: chain.slug)
         }
     }
@@ -7803,15 +7865,7 @@ final class AppModel {
         sessionPairs.remove(session: id)
         pinnedSessions.remove(id)
         if selection == id {
-            if showingAgentMap {
-                let wasNavigating = navigatingHistory
-                navigatingHistory = true
-                defer { navigatingHistory = wasNavigating }
-                selection = nil
-                showingAgentMap = true
-            } else {
-                selection = editorParent ?? neighbor
-            }
+            if showingAgentMap { clearSelection() } else { selection = editorParent ?? neighbor }
         }
         if agentMapLastSession == id { replaceAgentMapSession(with: nil) }
         clearUnread(id)
@@ -7840,7 +7894,8 @@ final class AppModel {
         guard let session = core.liveSession(id) else { return }
         // Resolved BEFORE the kill: liveness is read off the registry, so after the
         // kill the dying row would look like every other dead row.
-        let landing = selection == id ? landingAfterKill(id) : nil
+        // On Agents at work the panel keeps the killed session and shows its stopped card.
+        let landing = selection == id && !showingAgentMap ? landingAfterKill(id) : nil
         session.kill()
         stoppedPanes.insert(id)
         if let landing { selection = landing }
@@ -7903,8 +7958,10 @@ final class AppModel {
             sessionPairs.remove(session: id)
             pinnedSessions.remove(id)
             if selection == id {
-                selection = editorParent.flatMap { idSet.contains($0) ? nil : $0 } ?? fallback
+                if showingAgentMap { clearSelection() }
+                else { selection = editorParent.flatMap { idSet.contains($0) ? nil : $0 } ?? fallback }
             }
+            if agentMapLastSession == id { replaceAgentMapSession(with: nil) }
             clearUnread(id)
         }
         refresh()
@@ -8135,7 +8192,7 @@ final class AppModel {
         }
         // Keep whatever the user has open in a pane, even after its pty exited — that's
         // the folder they're most likely about to commit in.
-        if let sel = selection, let cwd = gitCwd(of: sel) {
+        for cwd in [selection, mapPanelSessionId].compactMap({ $0 }).compactMap(gitCwd(of:)) {
             wanted.insert(WorkAtRiskScan.normalize(cwd))
         }
 

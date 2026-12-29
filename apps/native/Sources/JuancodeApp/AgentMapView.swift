@@ -394,6 +394,7 @@ struct AgentMapView: View {
                             }
                         }
                         .frame(width: sw, height: panelHeight)
+                        .modifier(SessionSplitDrop(target: pebble.id, enabled: !coveringTerminal))
                         .overlay(alignment: .leading) {
                             DragResizeHandle(axis: .vertical,
                                              value: Binding(get: { sw }, set: { w in
@@ -611,10 +612,10 @@ struct AgentMapView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// The selected session's pair, when both of its sessions are on the map.
+    /// The selected session's pair, on the canvas or not.
     private func splitPair(_ session: MapSession) -> (pair: SessionPair, first: MapSession, second: MapSession)? {
         guard let pair = model.sessionPair(for: session.id),
-              let first = model.sessionOnAgentMap(pair.first), let second = model.sessionOnAgentMap(pair.second),
+              let first = model.panelSession(pair.first), let second = model.panelSession(pair.second),
               first.id == pair.first, second.id == pair.second else { return nil }
         return (pair, first, second)
     }

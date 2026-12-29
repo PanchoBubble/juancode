@@ -4446,18 +4446,7 @@ struct SessionContainer: View {
                     pairDivider(frames: pairFrames, size: geo.size)
                 }
                 // Where a session dragged in from the sidebar would land.
-                if let zone = dropZone {
-                    let r = zone.rect(in: geo.size).insetBy(dx: 4, dy: 4)
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.accentColor.opacity(0.16))
-                        .overlay(RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 2))
-                        .frame(width: max(0, r.width), height: max(0, r.height))
-                        .padding(.leading, r.minX)
-                        .padding(.top, r.minY)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
+                if let zone = dropZone { SessionDropZoneHint(zone: zone, size: geo.size) }
 
                 // Keep-alive bottom panel, pinned to the bottom edge and slid in from
                 // below via a transform. Once this folder has shells the panel stays
@@ -5058,64 +5047,6 @@ private struct SessionPairHeader: View {
         return Button(title) { model.showSessionTab(item, for: id) }
             .padding(4)
             .background(active ? Color.appHairline(0.14) : .clear, in: RoundedRectangle(cornerRadius: 4))
-    }
-}
-
-/// Drops a sidebar session row on the open pane to show the two together
-/// (juancode-8rk). The zone follows the pointer; the payload, the dragged row's
-/// session id, is read once on enter so a project header or text from another app
-/// never offers a split, and again on drop.
-private struct SessionSplitDropDelegate: DropDelegate {
-    let size: CGSize
-    let enabled: Bool
-    let isSession: @MainActor (String) -> Bool
-    @Binding var zone: SessionDropZone?
-    let onDrop: @MainActor (String, SessionDropZone) -> Void
-
-    func validateDrop(info: DropInfo) -> Bool {
-        enabled && info.hasItemsConforming(to: [.text])
-    }
-
-    func dropEntered(info: DropInfo) {
-        guard validateDrop(info: info) else { return }
-        withAnimation(.easeOut(duration: 0.12)) { zone = SessionDropZone.at(info.location, in: size) }
-        // Withdraw the offer once the payload turns out not to be another session. A
-        // payload that can't be read until the drop keeps it; the drop re-checks.
-        load(info) { id in
-            if let id, !isSession(id) { zone = nil }
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard validateDrop(info: info), zone != nil else { return DropProposal(operation: .forbidden) }
-        let next = SessionDropZone.at(info.location, in: size)
-        if next != zone { withAnimation(.easeOut(duration: 0.12)) { zone = next } }
-        return DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        withAnimation(.easeOut(duration: 0.12)) { zone = nil }
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard let landed = zone else { return false }
-        zone = nil
-        load(info) { id in
-            guard let id, isSession(id) else { return }
-            onDrop(id, landed)
-        }
-        return true
-    }
-
-    private func load(_ info: DropInfo, _ then: @escaping @MainActor (String?) -> Void) {
-        guard let provider = info.itemProviders(for: [.text]).first else {
-            then(nil)
-            return
-        }
-        _ = provider.loadTransferable(type: String.self) { result in
-            let id = try? result.get()
-            Task { @MainActor in then(id) }
-        }
     }
 }
 
