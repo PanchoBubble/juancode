@@ -8,7 +8,7 @@ struct AssistantSourceRef: Codable, Hashable {
     var revision: String
 }
 
-struct AssistantSource: Codable {
+struct AssistantSource: Codable, Equatable {
     var version = 1
     var sourceKind: String
     var accountId: String
@@ -65,7 +65,7 @@ struct AssistantItem: Codable, Identifiable {
     var inInbox: Bool { triagedAt == nil && state == "proposed" && kind != "dispatch" }
 }
 
-struct AssistantMemory: Codable, Identifiable {
+struct AssistantMemory: Codable, Identifiable, Equatable {
     var version = 1
     var id: String
     var assistantId: String
@@ -79,6 +79,13 @@ struct AssistantMemory: Codable, Identifiable {
     var observedAt: String
     var state: String
     var ownerOverride: Bool
+}
+
+/// What Settings > Assistant lists: megabytes, so it is loaded apart from the snapshot.
+struct AssistantMemories: Codable, Equatable {
+    var memories: [AssistantMemory]
+    /// The excerpts those memories cite.
+    var sources: [AssistantSource]
 }
 
 struct AssistantBrief: Codable {
@@ -157,7 +164,8 @@ struct AssistantSnapshot: Codable {
     var conversationId: String
     var brief: AssistantBrief?
     var items: [AssistantItem]
-    var memories: [AssistantMemory]
+    /// Empty from the sidecar (see `AssistantMemories`), filled by an older one and the fixture.
+    var memories: [AssistantMemory]?
     var sources: [AssistantSource]
     var messages: [AssistantMessage]
     var coverage: [AssistantCoverage]?
@@ -201,6 +209,7 @@ enum AssistantAction: Equatable {
     /// snapshot and its new tag.
     func load(ifNoneMatch tag: String?) async throws -> (snapshot: AssistantSnapshot, tag: String?)?
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot
+    func memories() async throws -> AssistantMemories
     /// decision: approve | always | deny. Throws when the approval is no longer pending.
     func resolveApproval(id: String, decision: String) async throws
     /// The exact call an approval holds (pretty JSON when it parses).
@@ -215,6 +224,11 @@ enum AssistantAction: Equatable {
 extension AssistantService {
     func load(ifNoneMatch tag: String?) async throws -> (snapshot: AssistantSnapshot, tag: String?)? {
         (try await load(), nil)
+    }
+    /// The fixture keeps its memories in the snapshot.
+    func memories() async throws -> AssistantMemories {
+        let snapshot = try await load()
+        return .init(memories: snapshot.memories ?? [], sources: snapshot.sources)
     }
     func resolveApproval(id: String, decision: String) async throws { throw AssistantFailure.invalidAction }
     func approvalArgs(id: String) async throws -> String { throw AssistantFailure.invalidAction }
@@ -247,15 +261,15 @@ extension AssistantService {
             snapshot.messages.append(.init(id: UUID().uuidString, conversationId: conversationId,
                 role: "assistant", text: "Fixture: your message is saved locally. Live assistant generation is not connected.", createdAt: Self.instant()))
         case let .correct(id, value):
-            guard let index = snapshot.memories.firstIndex(where: { $0.id == id && $0.state != "forgotten" }),
+            guard let index = snapshot.memories?.firstIndex(where: { $0.id == id && $0.state != "forgotten" }),
                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AssistantFailure.invalidAction }
-            snapshot.memories[index].value = value
-            snapshot.memories[index].ownerOverride = true
+            snapshot.memories?[index].value = value
+            snapshot.memories?[index].ownerOverride = true
         case let .forget(id):
-            guard let index = snapshot.memories.firstIndex(where: { $0.id == id }) else { throw AssistantFailure.invalidAction }
-            snapshot.memories[index].value = ""
-            snapshot.memories[index].sourceRefs = []
-            snapshot.memories[index].state = "forgotten"
+            guard let index = snapshot.memories?.firstIndex(where: { $0.id == id }) else { throw AssistantFailure.invalidAction }
+            snapshot.memories?[index].value = ""
+            snapshot.memories?[index].sourceRefs = []
+            snapshot.memories?[index].state = "forgotten"
         default:
             let id: String
             switch action {
@@ -363,11 +377,23 @@ enum AssistantFailure: LocalizedError {
         let (data, response) = try await send(request)
         if tag != nil, response.statusCode == 304 { return nil }
         guard response.statusCode == 200 else { throw AssistantFailure.invalidAction }
-        return (try await Self.decodeSnapshot(data), response.value(forHTTPHeaderField: "ETag"))
+        return (try await Self.decode(data), response.value(forHTTPHeaderField: "ETag"))
     }
-    /// Snapshots run to megabytes: decoding one on the main actor stalls the UI.
-    private nonisolated static func decodeSnapshot(_ data: Data) async throws -> AssistantSnapshot {
-        try await Task.detached(priority: .utility) { try JSONDecoder().decode(AssistantSnapshot.self, from: data) }.value
+    /// These bodies run to megabytes: decoding one on the main actor stalls the UI.
+    private nonisolated static func decode<T: Decodable & Sendable>(_ data: Data) async throws -> T {
+        try await Task.detached(priority: .utility) { try JSONDecoder().decode(T.self, from: data) }.value
+    }
+    func memories() async throws -> AssistantMemories {
+        var request = try ownerRequest(path: "memories")
+        request.timeoutInterval = 180
+        let (data, response) = try await send(request)
+        // A sidecar from before the route sends memories on the snapshot.
+        if response.statusCode == 404 {
+            let snapshot = try await load()
+            return .init(memories: snapshot.memories ?? [], sources: snapshot.sources)
+        }
+        guard response.statusCode == 200 else { throw AssistantFailure.invalidAction }
+        return try await Self.decode(data)
     }
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
         var payload: [String: Any] = ["version": 1]
@@ -411,7 +437,7 @@ enum AssistantFailure: LocalizedError {
         let key = stored ?? UUID().uuidString
         defaults.set(key, forKey: receipt)
         payload["key"] = key
-        let result = try await Self.decodeSnapshot(try await requestData(path: "mutate", body: JSONSerialization.data(withJSONObject: payload)))
+        let result: AssistantSnapshot = try await Self.decode(try await requestData(path: "mutate", body: JSONSerialization.data(withJSONObject: payload)))
         if result.requestState == "done" {
             defaults.removeObject(forKey: receipt)
         } else if result.requestState == "interrupted" {

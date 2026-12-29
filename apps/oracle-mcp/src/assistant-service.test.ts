@@ -183,7 +183,7 @@ describe("owner-local assistant composition", () => {
     expect(s.snapshot().coverage.find((c) => c.sourceKind === "chat")?.status).toBe("ok");
     const reply = await s.mutate(chat());
     expect(reply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
-    await vi.waitFor(() => expect(s.snapshot().memories[0]?.value).toBe(text));
+    await vi.waitFor(() => expect(s.memories().memories[0]?.value).toBe(text));
     await s.mutate(chat());
     expect(generate).toHaveBeenCalledTimes(2);
     await s.mutate({
@@ -196,7 +196,11 @@ describe("owner-local assistant composition", () => {
       disclosure: "analysis-v1",
     });
     const plan = await s.mutate(refresh());
-    expect(plan.memories[0]?.sourceRefs).toHaveLength(2);
+    const listed = s.memories();
+    expect(listed.memories[0]?.sourceRefs).toHaveLength(2);
+    // The snapshot leaves memories out; their route carries the evidence they cite.
+    expect(plan.memories).toEqual([]);
+    expect(listed.sources.map((r) => r.sourceKind).sort()).toEqual(["chat", "slack"]);
     expect(plan.brief?.coverage.find((c) => c.sourceKind === "slack")?.status).toBe("fixture");
     expect(plan.brief?.itemIds).toHaveLength(1);
     expect(plan.items[0]?.whyNow).toContain(text);
@@ -214,7 +218,7 @@ describe("owner-local assistant composition", () => {
     expect(reopened.snapshot().messages).toHaveLength(3);
     expect((await reopened.mutate(chat())).messages).toHaveLength(3);
     expect(reopened.snapshot().brief?.id).toBe(plan.brief?.id);
-    expect(reopened.snapshot().memories[0]?.value).toBe(text);
+    expect(reopened.memories().memories[0]?.value).toBe(text);
   });
 
   it("still plans the day when memory extraction rejects a claim", async () => {
@@ -316,7 +320,7 @@ describe("owner-local assistant composition", () => {
     await enable(s);
     await s.mutate(chat());
     await s.mutate(refresh());
-    const memory = s.snapshot().memories[0]!;
+    const memory = s.memories().memories[0]!;
     await s.mutate({
       version: 1,
       key: "correct",
@@ -324,7 +328,7 @@ describe("owner-local assistant composition", () => {
       memoryId: memory.id,
       value: "Owner exact edit",
     });
-    expect(s.snapshot().memories[0]?.ownerOverride).toBe(true);
+    expect(s.memories().memories[0]?.ownerOverride).toBe(true);
     await expect(
       s.mutate({
         version: 1,
@@ -334,7 +338,7 @@ describe("owner-local assistant composition", () => {
         value: "Different",
       }),
     ).rejects.toThrow("conflict");
-    expect(s.snapshot().memories[0]?.value).toBe("Owner exact edit");
+    expect(s.memories().memories[0]?.value).toBe("Owner exact edit");
     const item = {
       version: 1 as const,
       assistantId: "owner",
@@ -383,6 +387,7 @@ describe("owner-local assistant composition", () => {
     await s.mutate(refresh("after-forget"));
     expect(s.snapshot().items.filter((i) => i.state === "proposed")).toEqual([]);
     expect(s.snapshot().sources).toEqual([]);
+    expect(s.memories().sources).toEqual([]);
     // Only the brief written after the forget is still context.
     expect(s.store.contextMessages(s.conversationId).map((m) => m.id)).toEqual([
       expect.stringMatching(/^brief:refresh-/),
@@ -442,7 +447,7 @@ describe("owner-local assistant composition", () => {
       s.snapshot().coverage.find((c) => c.sourceKind === "slack" && c.accountId === "synthetic")
         ?.status,
     ).toBe("fixture");
-    expect(s.snapshot().memories[0]?.value).toBe(text);
+    expect(s.memories().memories[0]?.value).toBe(text);
     const previous = generate.mock.calls.length;
     await s.mutate({
       version: 1,
@@ -512,7 +517,7 @@ describe("owner-local assistant composition", () => {
     expect(s.snapshot().recovery).toBeNull();
     await expect(s.mutate(chat())).rejects.toThrow();
     expect(s.snapshot().messages).toHaveLength(1);
-    expect(s.snapshot().memories).toEqual([]);
+    expect(s.memories().memories).toEqual([]);
   });
 
   it("requires explicit source and file consent; restart never renews a file selection", async () => {
@@ -822,7 +827,7 @@ describe("owner-local assistant composition", () => {
     expect(coverageRows.map((c) => c.scope)).toEqual(["new-scope"]);
     expect(store.sourceCursors("slack").every((c) => c.id.includes("new-scope"))).toBe(true);
     const plan = await next.mutate(refresh("after-reenable"));
-    expect(plan.memories.some((m) => m.state === "active")).toBe(true);
+    expect(next.memories().memories.some((m) => m.state === "active")).toBe(true);
     expect(plan.items.length).toBeGreaterThan(0);
   });
 
@@ -989,8 +994,8 @@ describe("owner-local assistant composition", () => {
     await enable(s);
     for (let i = 0; i < 40; i++) s.store.putSource({ ...source, externalId: `denied-${i}` });
     await s.mutate(chat());
-    await vi.waitFor(() => expect(s.snapshot().memories).toHaveLength(1));
-    expect(s.snapshot().memories[0]?.sourceRefs[0]?.sourceKind).toBe("chat");
+    await vi.waitFor(() => expect(s.memories().memories).toHaveLength(1));
+    expect(s.memories().memories[0]?.sourceRefs[0]?.sourceKind).toBe("chat");
     await s.mutate({
       version: 1,
       key: "allow-cached",
@@ -1002,7 +1007,7 @@ describe("owner-local assistant composition", () => {
     });
     expect(await s.memory.runPending(1)).toBe(1);
     expect(
-      s.snapshot().memories.some((m) => m.sourceRefs.some((r) => r.sourceKind === "slack")),
+      s.memories().memories.some((m) => m.sourceRefs.some((r) => r.sourceKind === "slack")),
     ).toBe(true);
   });
 });
@@ -1958,7 +1963,7 @@ it("returns done immediately for chat replies even when memory extraction fails 
   expect(slowReply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
   expect(slowStore.serviceState("receipt:slow-extract", receiptState)?.state).toBe("done");
   releaseExtract();
-  await vi.waitFor(() => expect(slowService.snapshot().memories[0]?.value).toBe(text));
+  await vi.waitFor(() => expect(slowService.memories().memories[0]?.value).toBe(text));
 });
 
 it("completes chat messages while a slow background tick poll and memory extraction are in flight without clobbering signals", async () => {
@@ -2079,7 +2084,7 @@ it("completes chat messages while a slow background tick poll and memory extract
   expect(extractSignal?.aborted).toBe(false);
 
   releaseExtract();
-  await vi.waitFor(() => expect(s.snapshot().memories[0]?.value).toBe(text));
+  await vi.waitFor(() => expect(s.memories().memories[0]?.value).toBe(text));
   await s.stop();
 });
 
@@ -2139,8 +2144,8 @@ it("aborts both in-flight background tick and in-flight chat message immediately
 
   await enable(s);
   await s.mutate(chat("seed"));
-  await vi.waitFor(() => expect(s.snapshot().memories).toHaveLength(1));
-  const memoryId = s.snapshot().memories[0]!.id;
+  await vi.waitFor(() => expect(s.memories().memories).toHaveLength(1));
+  const memoryId = s.memories().memories[0]!.id;
 
   await s.mutate({
     version: 1,

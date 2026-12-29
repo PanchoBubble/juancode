@@ -56,6 +56,28 @@ import Testing
         #expect(requests.allSatisfy { $0.url?.path == "/api/assistant/snapshot" && $0.httpMethod == "GET" })
     }
 
+    @Test func memoriesHaveTheirOwnRouteAndAnOlderSidecarFallsBackToTheSnapshot() async throws {
+        let suite = "AssistantTransportTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let seed = FixtureAssistantClient.seed
+        let listed = AssistantMemories(memories: seed.memories ?? [], sources: seed.sources)
+        let current = AssistantRequestLog(data: try JSONEncoder().encode(listed))
+        #expect(try await client(current, defaults: defaults).memories() == listed)
+        #expect(current.requests().map { $0.url?.path } == ["/api/assistant/memories"])
+
+        // An older sidecar 404s the route; its snapshot still carries the memories.
+        let older = AssistantRequestLog(data: try JSONEncoder().encode(seed))
+        older.missing = "/api/assistant/memories"
+        #expect(try await client(older, defaults: defaults).memories() == listed)
+
+        // A snapshot without the key still decodes.
+        var body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(seed)) as? [String: Any])
+        body["memories"] = nil
+        let bare = AssistantRequestLog(data: try JSONSerialization.data(withJSONObject: body))
+        #expect(try await client(bare, defaults: defaults).load().memories == nil)
+    }
+
     @Test func mapsLifecycleConsentAndFileSelectionWithoutExecution() async throws {
         let suite = "AssistantTransportTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -177,6 +199,8 @@ import Testing
 private final class AssistantRequestLog: @unchecked Sendable {
     private let lock = NSLock()
     static let etag = "\"synthetic-etag\""
+    /// A path this sidecar does not serve.
+    nonisolated(unsafe) var missing: String?
     private var values: [URLRequest] = []
     private var failure = false
     private var responseData: Data
@@ -212,7 +236,7 @@ private final class AssistantHTTPStub: URLProtocol, @unchecked Sendable {
         }
         if log.append(captured) { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)); return }
         let unchanged = request.value(forHTTPHeaderField: "If-None-Match") == AssistantRequestLog.etag
-        let response = HTTPURLResponse(url: request.url!, statusCode: unchanged ? 304 : 200, httpVersion: nil,
+        let response = HTTPURLResponse(url: request.url!, statusCode: unchanged ? 304 : request.url?.path == log.missing ? 404 : 200, httpVersion: nil,
                                        headerFields: ["Content-Type": "application/json", "ETag": AssistantRequestLog.etag])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if !unchanged { client?.urlProtocol(self, didLoad: log.data) }

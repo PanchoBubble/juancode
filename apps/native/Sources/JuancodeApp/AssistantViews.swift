@@ -12,6 +12,13 @@ struct AssistantViews: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) { settingsContent }
         .task { if assistant.snapshot == nil { await assistant.load() } }
+        // Memories are not on the snapshot: reread while Settings shows them.
+        .task(id: assistant.fixtureMode) {
+            while !Task.isCancelled {
+                await assistant.loadMemories()
+                await Nap.ms(15000)
+            }
+        }
         // Sample data is a Settings switch; the dock follows it whenever it is shown.
         .task(id: sampleData) {
             while assistant.busy, !Task.isCancelled { await Nap.ms(200) }
@@ -140,15 +147,18 @@ struct AssistantViews: View {
         }
     }
 
-    private var activeMemories: [AssistantMemory] { assistant.snapshot?.memories.filter { $0.state != "forgotten" } ?? [] }
+    private var activeMemories: [AssistantMemory] { assistant.memoryList?.memories.filter { $0.state != "forgotten" } ?? [] }
 
     private var memories: some View {
         // Thousands of rows: lazy so only visible ones are built, and the source index is built once, not per row.
         let active = activeMemories
-        let sources = AssistantEvidence.index(assistant.snapshot)
+        let sources = AssistantEvidence.index(assistant.memoryList?.sources)
         return LazyVStack(alignment: .leading, spacing: 0) {
-            if active.isEmpty {
-                Text("The assistant hasn't remembered anything yet.").font(.caption).foregroundStyle(.secondary)
+            if let error = assistant.memoriesError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            } else if active.isEmpty {
+                Text(assistant.memoryList == nil ? "Loading…" : "The assistant hasn't remembered anything yet.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(Array(active.enumerated()), id: \.element.id) { index, memory in
                 if index > 0 { Rectangle().fill(Color.appHairline(0.08)).frame(height: 1) }
@@ -226,13 +236,13 @@ struct AssistantActivityView: View {
 /// In a sheet a source the snapshot no longer carries is mentioned; in a row it is skipped.
 struct AssistantEvidence: View {
     var assistant: AssistantModel
-    /// `index(snapshot)`, built once by the caller: a per-row scan of the sources is O(rows x sources).
+    /// `index(sources)`, built once by the caller: a per-row scan of the sources is O(rows x sources).
     var sources: [AssistantSourceRef: AssistantSource]
     var refs: [AssistantSourceRef]
     var inSheet: Bool
 
-    static func index(_ snapshot: AssistantSnapshot?) -> [AssistantSourceRef: AssistantSource] {
-        Dictionary((snapshot?.sources ?? []).map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
+    static func index(_ sources: [AssistantSource]?) -> [AssistantSourceRef: AssistantSource] {
+        Dictionary((sources ?? []).map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     var body: some View {
@@ -306,7 +316,7 @@ extension View {
                         Link(TodayText.openLabel(link), destination: url).help(link)
                     }
                     AssistantViews.meta(item)
-                    AssistantEvidence(assistant: assistant, sources: AssistantEvidence.index(assistant.snapshot), refs: item.sourceRefs, inSheet: true)
+                    AssistantEvidence(assistant: assistant, sources: AssistantEvidence.index(assistant.snapshot?.sources), refs: item.sourceRefs, inSheet: true)
                     if item.kind == "dispatch" {
                         Text("This is a preview. Starting agents from here isn't available yet.")
                             .font(.caption).foregroundStyle(.secondary)

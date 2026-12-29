@@ -830,7 +830,8 @@ next to the `?token=`, and the sidecar refuses two credentials at once.
 
 The mobile Assistant has its own authentication boundary; neither the existing
 phone pairing token nor Cloudflare/Tailscale identity grants Assistant access.
-The desktop `/api/assistant/snapshot` and `/mutate` remain direct owner-local only.
+The desktop `/api/assistant/snapshot`, `/memories` and `/mutate` remain direct owner-local only.
+Memories are served only by `/memories` (the snapshot keeps an empty list for older apps).
 No sources, chat, private evidence, credentials, regeneration, dispatch, or arbitrary
 URL opening/proxying are available through the mobile API.
 

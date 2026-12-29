@@ -98,6 +98,9 @@ export function registerAssistantRoutes(
     if (req.headers["if-none-match"] === etag) res.status(304).end();
     else res.json(snapshot);
   });
+  router.get("/memories", (_req, res) => {
+    res.json(service.memories());
+  });
   router.post("/mutate", async (req, res) => {
     const controller = new AbortController();
     const cancel = () => {

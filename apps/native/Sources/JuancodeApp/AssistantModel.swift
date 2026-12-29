@@ -16,6 +16,10 @@ import JuancodeCore
     /// True only inside `refresh()`: `busy` also flips on every background reload and would flicker a spinner.
     private(set) var refreshing = false
     var draft = ""
+    /// nil until Settings > Assistant has loaded them.
+    private(set) var memoryList: AssistantMemories?
+    private(set) var memoriesError: String?
+    @ObservationIgnored private var memoriesGeneration = UUID()
     enum BriefSection { case chat, brief, inbox, activity }
     var briefSection = BriefSection.chat
     /// The sidecar did not answer the last read. Without it the Assistant has no tools to act with.
@@ -340,6 +344,7 @@ import JuancodeCore
         fixtureMode = fixture
         service = fixture ? FixtureAssistantClient() : NativeAssistantClient()
         snapshot = nil; error = nil; draft = ""
+        memoryList = nil; memoriesError = nil; memoriesGeneration = UUID()
         await load()
     }
     func refresh() async {
@@ -471,6 +476,7 @@ import JuancodeCore
             snapshot = updated
             error = nil
             switch action {
+            case .correct, .forget: await loadMemories()
             case let .open(id): openedItemId = id
             case let .reviewDispatch(id): reviewingItemId = id
             case let .source(kind, _, enabled, _):
@@ -481,6 +487,21 @@ import JuancodeCore
             }
         } catch { self.error = error.localizedDescription }
     }
+    /// Only the newest load applies, so a slow one cannot bring back a forgotten memory.
+    func loadMemories() async {
+        let generation = UUID()
+        memoriesGeneration = generation
+        do {
+            let loaded = try await service.memories()
+            guard generation == memoriesGeneration else { return }
+            if loaded != memoryList { memoryList = loaded }
+            memoriesError = nil
+        } catch {
+            guard generation == memoriesGeneration else { return }
+            memoriesError = "Couldn't load memories."
+        }
+    }
+
     /// The owner's last message when nothing answered it and no send is under way.
     var unansweredUserMessage: AssistantMessage? {
         guard sendingText == nil, let snapshot,

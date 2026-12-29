@@ -26,6 +26,8 @@ import {
   sourceRefSchema,
   type Coverage,
   type SourceRecord,
+  type SourceRef,
+  type Memory,
 } from "./assistant-types.ts";
 
 type SourceStatus = SyncOutcome & Pick<Coverage, "coveredFrom" | "coveredTo">;
@@ -473,7 +475,6 @@ export class AssistantService {
   }
   private buildSnapshot() {
     const items = this.store.items(this.assistantId);
-    const memories = this.store.memories(this.assistantId);
     const rows = this.store.coverage();
     if (!rows.some((row) => row.sourceKind === "calendar"))
       rows.push(this.unconfiguredCoverage("calendar"));
@@ -487,13 +488,6 @@ export class AssistantService {
           )),
     );
     const brief = this.store.briefs(this.assistantId).at(-1);
-    // A Set, not refs.some per source: sourceKey parses, and sources × refs blocked the loop for seconds.
-    const cited = new Set(
-      items
-        .flatMap((i) => i.sourceRefs)
-        .concat(memories.flatMap((m) => m.sourceRefs))
-        .map(sourceKey),
-    );
     const notifications = this.notifications.pending();
     return {
       version: 1,
@@ -505,13 +499,16 @@ export class AssistantService {
       mode: "connected",
       fyi: this.triageFyi(),
       items: items.filter((item) => !isDesignNotification(item)),
-      memories,
-      // Only cited minimal evidence is exposed; list/status never returns the source corpus.
-      sources: this.store
-        .sourcesByKey(cited)
-        .filter((s) => !!s.text && cited.has(sourceKey(s)) && !this.store.isSuppressed(s)),
+      // Memories are megabytes and only Settings lists them: see memories(). The empty list stays
+      // because older apps fail to decode a snapshot without it.
+      memories: [] as Memory[],
+      sources: this.evidence(items.flatMap((i) => i.sourceRefs)),
       messages: this.store.messages(this.conversationId),
-      schedules: this.scheduler.inspect(),
+      // Without each schedule's occurrence history, which no client reads.
+      schedules: this.scheduler.inspect().map(({ schedule, nextRun }) => {
+        const { id, enabled, expression, timezone } = schedule;
+        return { schedule: { id, enabled, expression, timezone }, nextRun };
+      }),
       notifications,
       unreadCount: notifications.filter((r) => !r.read).length,
       quietHours: this.store.serviceState(QUIET_HOURS_KEY, quietHoursSchema.nullable()) ?? null,
@@ -522,6 +519,23 @@ export class AssistantService {
         enabled: this.enabled(c.sourceKind, c.accountId),
       })),
     };
+  }
+  /** Every live memory with the evidence it cites, for Settings > Assistant. */
+  memories() {
+    const memories = this.store.memories(this.assistantId);
+    return {
+      version: 1,
+      memories,
+      sources: this.evidence(memories.flatMap((m) => m.sourceRefs)),
+    };
+  }
+  /** Only cited minimal evidence is exposed; list/status never returns the source corpus. */
+  private evidence(refs: SourceRef[]) {
+    // A Set, not refs.some per source: sourceKey parses, and sources × refs blocked the loop for seconds.
+    const cited = new Set(refs.map(sourceKey));
+    return this.store
+      .sourcesByKey(cited)
+      .filter((s) => !!s.text && cited.has(sourceKey(s)) && !this.store.isSuppressed(s));
   }
   private serial<T>(fn: () => Promise<T>, lane: "queue" | "chatQueue" = "queue"): Promise<T> {
     const work = this[lane]

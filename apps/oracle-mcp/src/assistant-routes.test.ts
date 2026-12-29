@@ -179,6 +179,9 @@ describe("scoped assistant HTTP boundary", () => {
     const snapshot = await fetch(`${url}/snapshot`, { headers });
     expect(((await snapshot.json()) as { sources: unknown[] }).sources).toEqual([]);
     expect((await fetch(`${url}/snapshot`)).status).toBe(403);
+    const memories = await fetch(`${url}/memories`, { headers });
+    expect(await memories.json()).toEqual({ version: 1, memories: [], sources: [] });
+    expect((await fetch(`${url}/memories`)).status).toBe(403);
   });
 
   it("answers an unchanged snapshot with 304 and serves fresh content after any write", async () => {

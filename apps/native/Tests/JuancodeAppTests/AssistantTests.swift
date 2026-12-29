@@ -288,8 +288,8 @@ import JuancodeWire
         #expect(restored.assistantId == seed.assistantId)
         #expect(restored.conversationId == seed.conversationId)
         #expect(restored.messages.contains { $0.text == "Keep this conversation" })
-        #expect(restored.memories.first?.value == "December 8")
-        #expect(restored.memories.first?.ownerOverride == true)
+        #expect(restored.memories?.first?.value == "December 8")
+        #expect(restored.memories?.first?.ownerOverride == true)
         _ = try await client.perform(.open(itemId: "fixture-dispatch"))
         restored = try await client.perform(.reviewDispatch(itemId: "fixture-dispatch"))
         #expect(restored.items.first { $0.id == "fixture-dispatch" }?.state == "proposed")
@@ -302,9 +302,23 @@ import JuancodeWire
         restored = try await client.perform(.done(itemId: "fixture-dispatch"))
         #expect(restored.items.first { $0.id == "fixture-dispatch" }?.state == "completed")
         restored = try await client.perform(.forget(memoryId: "fixture-memory"))
-        #expect(restored.memories.first?.state == "forgotten")
-        #expect(restored.memories.first?.value == "")
-        #expect(restored.memories.first?.sourceRefs.isEmpty == true)
+        #expect(restored.memories?.first?.state == "forgotten")
+        #expect(restored.memories?.first?.value == "")
+        #expect(restored.memories?.first?.sourceRefs.isEmpty == true)
+    }
+
+    @Test func settingsListsMemoriesFromTheirOwnLoadAndRereadsThemAfterAnEdit() async throws {
+        let suite = "AssistantTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AssistantModel(service: FixtureAssistantClient(defaults: defaults))
+        await model.load()
+        #expect(model.memoryList == nil)
+        await model.loadMemories()
+        #expect(model.memoryList?.memories.map(\.value) == ["December 7"])
+        #expect(model.memoryList?.sources.map(\.ref) == model.memoryList?.memories.first?.sourceRefs)
+        await model.perform(.correct(memoryId: "fixture-memory", value: "December 8"))
+        #expect(model.memoryList?.memories.map(\.value) == ["December 8"])
     }
 
     @Test func invalidEditsDoNotOverwritePersistedWork() async throws {
@@ -320,7 +334,7 @@ import JuancodeWire
             await #expect(throws: AssistantFailure.self) { _ = try await client.perform(action) }
         }
         let restored = try await client.load()
-        #expect(restored.memories.first?.value == "December 7")
+        #expect(restored.memories?.first?.value == "December 7")
         #expect(restored.items.first?.state == "proposed")
         #expect(restored.messages.count == 1)
     }
