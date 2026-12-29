@@ -4,7 +4,7 @@ import JuancodeServices
 
 // MARK: - Quick Open palette (juancode-dlr)
 //
-// A ⌘P fuzzy file-open palette scoped to the SELECTED session's effective worktree.
+// A ⌘⇧O fuzzy file-open palette scoped to the current session's effective worktree.
 // The worktree is indexed via `git ls-files` (fast, gitignore-aware) and cached, so a
 // 10k-file repo opens instantly; the FSEvents watcher keeps the index fresh. Ranking
 // and match highlighting come from the pure `quickOpenResults`/`fuzzyMatchPath` core.
@@ -12,7 +12,7 @@ import JuancodeServices
 // the prompt (⌘Return), or — when the file is dirty — reveals it in the Changes panel
 // (⌘⇧Return).
 
-/// Presented as a sheet from `RootView`, toggled by `model.showingQuickOpen` (⌘P).
+/// Presented as a sheet from `RootView`, toggled by `model.showingQuickOpen` (⌘⇧O).
 struct QuickOpenView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss

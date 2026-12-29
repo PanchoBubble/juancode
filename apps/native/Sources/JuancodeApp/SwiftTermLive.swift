@@ -482,12 +482,17 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             return true
         }
         // The map's session panel keys, from its terminal or the map; a text field keeps them.
-        if model.showingAgentMap, !model.chainCoversMap, model.agentMapActivePanel != .assistant, let keys = model.agentMapPanelKeys, !(window.firstResponder is NSTextView),
+        if model.showingAgentMap, !model.chainCoversMap, !model.showingDiffReview, model.agentMapActivePanel != .assistant, let keys = model.agentMapPanelKeys, !(window.firstResponder is NSTextView),
            let key = AgentMapPanelKey(event) {
             keys.handle(key)
             return true
         }
         guard window.firstResponder is JuancodeTerminalResponder else { return false }
+        // ⌘C copies a terminal selection; only without one is it the changes toggle.
+        if mods == .command, event.charactersIgnoringModifiers == "c",
+           copyTerminalSelection(window.firstResponder) {
+            return true
+        }
         // In the editor every ⌃-key is a vim motion; only ⌃Tab (back to the agent)
         // stays the app's. ⌘-shortcuts still work.
         if inEditor, mods.contains(.control), !mods.contains(.command), event.keyCode != 48 {

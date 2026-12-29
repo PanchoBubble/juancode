@@ -4118,7 +4118,7 @@ struct DetailView: View {
             beads: model.showingBeads,
             brief: model.showingBrief,
             design: model.designs.shown != nil && !model.showingAgentMap,
-            diffReview: model.showingDiffReview && (model.diffReviewPrId != nil || (shownId != nil && pending == nil))
+            diffReview: model.showingDiffReview && model.diffReviewTargetId != nil
         )
         return ZStack {
             if let id = shownId, let meta = model.sessions.first(where: { $0.id == id }) {
@@ -4171,9 +4171,10 @@ struct DetailView: View {
             if model.showingAgentMap {
                 AgentMapView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .environment(\.terminalDropsAllowed, !model.chainCoversMap)
+                    .environment(\.terminalDropsAllowed, !model.chainCoversMap && !model.showingDiffReview)
                     .zIndex(4)
                 chainOverlay
+                    .environment(\.terminalDropsAllowed, !model.showingDiffReview)
                     .zIndex(4.5)
             }
             // Over the map, the map draws it under its own top bar (juancode-l4im.46).
@@ -4187,13 +4188,7 @@ struct DetailView: View {
             // The diff review (juancode-a5j) reviews whichever session is showing and
             // sends to it — or a PR opened from the GitHub view; keyed by target so a
             // switch starts its view state afresh.
-            if model.showingDiffReview, let id = model.diffReviewPrId {
-                DiffReviewPanel(sessionId: id)
-                    .id(id)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.opacity)
-                    .zIndex(6)
-            } else if model.showingDiffReview, let id = shownId, pending == nil {
+            if model.showingDiffReview, let id = model.diffReviewTargetId {
                 DiffReviewPanel(sessionId: id)
                     .id(id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

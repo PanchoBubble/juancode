@@ -450,7 +450,7 @@ struct JuancodeApp: App {
                 }
                 .appShortcut(.navigateForward, shortcuts)
                 .disabled(!model.canGoForward)
-                // ⌘P Quick Open: fuzzy-find and open a file in the selected session's
+                // ⌘⇧O Quick Open: fuzzy-find and open a file in the selected session's
                 // worktree (open in the editor pane, reveal in Changes, or reference it
                 // in the prompt).
                 Button("Quick Open File…") {
@@ -488,13 +488,14 @@ struct JuancodeApp: App {
                     .appShortcut(action, shortcuts)
                 }
                 // Agents at work's top bar (juancode-l4im.26): each opens the map first if needed.
-                // Find is ⌘F and PRs ⌘P on the map, routed through Find Sessions and Quick Open.
+                // Find is ⌘F on the map, routed through Find Sessions.
                 Menu("Agents at Work") {
                     Button("Show Map") { performShortcut(.agentsAtWork, model: model, oracle: oracle) }
                         .appShortcut(.agentsAtWork, shortcuts)
                     Button("Find on Map") { model.agentMap(.find) }
                     Button("Next Request") { model.agentMap(.needsYou) }
-                    Button("PRs") { model.agentMap(.prs) }
+                    Button("PRs") { performShortcut(.pullRequests, model: model, oracle: oracle) }
+                        .appShortcut(.pullRequests, shortcuts)
                     Button("Designs") { model.agentMap(.designs) }.keyboardShortcut("d", modifiers: .command)
                     Button("Tickets") { model.agentMap(.tickets) }.keyboardShortcut("t", modifiers: [.command, .shift])
                     Button("Assistant") { model.agentMap(.assistant) }.keyboardShortcut("j", modifiers: .command)

@@ -515,11 +515,10 @@ final class AppModel {
         didSet {
             defer { endNavigationChange() }
             if showingDiffReview, !oldValue { LocalAnalytics.track("panel.diffReview") }
-            // A PR review opened over the map keeps the map mounted underneath, so closing it
-            // returns to the same camera, selection and PR (juancode-l4im.9).
+            // A review opened over the map keeps the map mounted underneath, so closing it
+            // returns to the same camera, selection and open session (juancode-l4im.9).
             if showingDiffReview {
                 showingGitHub = false; showingBeads = false; showingBrief = false
-                if diffReviewPrId == nil { showingAgentMap = false }
             } else { diffReviewPrId = nil }
         }
     }
@@ -529,6 +528,10 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet { endNavigationChange() }
     }
+    /// The session the review was opened over when it is not a PR's. On Agents at work
+    /// that is the panel's session, not `selection`. Kept after closing: the map reads it
+    /// to hand the keyboard back to the terminal.
+    var diffReviewSessionId: String?
     /// Comments, bases and loaded diffs behind the diff-review panel.
     let diffReview = DiffReviewModel()
     /// The Worktree viewer's navigation per checkout (WorktreeViewModel.swift).
@@ -553,7 +556,7 @@ final class AppModel {
     var showingPromptPalette = false { didSet { if showingPromptPalette, !oldValue { LocalAnalytics.track("sheet.promptPalette") } } }
     /// ⌘K session jump palette (juancode-dr0): fuzzy-find and switch sessions.
     var showingJumpPalette = false { didSet { if showingJumpPalette, !oldValue { LocalAnalytics.track("sheet.jumpPalette") } } }
-    /// ⌘P Quick Open palette: fuzzy-find a file in the selected session's worktree.
+    /// ⌘⇧O Quick Open palette: fuzzy-find a file in the selected session's worktree.
     var showingQuickOpen = false { didSet { if showingQuickOpen, !oldValue { LocalAnalytics.track("sheet.quickOpen") } } }
     /// ⌘F in-pane find bar (juancode-972): search the visible session's scrollback.
     /// Scoped to `selection`; the bar overlays that session's terminal pane.
@@ -698,7 +701,7 @@ final class AppModel {
 
     // MARK: - Quick Open file index (juancode-dlr)
 
-    /// Per-worktree `git ls-files` cache backing the ⌘P Quick Open palette, invalidated
+    /// Per-worktree `git ls-files` cache backing the ⌘⇧O Quick Open palette, invalidated
     /// by the shared FSEvents watcher. `@ObservationIgnored` — the view observes the
     /// published `quickOpenFiles` snapshot, not the cache.
     @ObservationIgnored private var fileIndex = FileIndex()
@@ -706,6 +709,8 @@ final class AppModel {
     @ObservationIgnored private var fileIndexWatchTokens: [String: WorktreeWatchToken] = [:]
     /// The worktree the Quick Open palette is currently indexing.
     private(set) var quickOpenCwd: String?
+    /// The session Quick Open was opened for; its actions act on it.
+    private(set) var quickOpenSessionId: String?
     /// The file list the palette matches against (cached snapshot for `quickOpenCwd`).
     private(set) var quickOpenFiles: [String] = []
     /// True while a fresh `git ls-files` for the palette is in flight.
@@ -1408,6 +1413,7 @@ final class AppModel {
         var beads: Bool
         var review: Bool
         var reviewId: String?
+        var reviewSession: String?
         var chain: ChainViewState?
         var beadsProject: String?
         var beadsTicket: String?
@@ -1424,6 +1430,7 @@ final class AppModel {
                               githubScope: showingGitHub ? githubScope : nil,
                               beads: showingBeads, review: showingDiffReview,
                               reviewId: showingDiffReview ? diffReviewPrId : nil,
+                              reviewSession: showingDiffReview ? diffReviewSessionId : nil,
                               chain: chainView,
                               beadsProject: showingBeads ? beadsBoard.project : nil,
                               beadsTicket: showingBeads ? beadsBoard.ticket : nil,
@@ -1530,6 +1537,7 @@ final class AppModel {
         beadsBoard.project = target.beadsProject
         beadsBoard.ticket = target.beadsTicket
         diffReviewPrId = target.reviewId
+        diffReviewSessionId = target.reviewSession
         showingDiffReview = target.review
         designs.shown = target.design
         if target.review, let id = diffReviewTargetId {
@@ -5688,7 +5696,7 @@ final class AppModel {
 
     /// Whether the user is already looking at `id`'s diff in the review.
     private func isChangesPanelOpen(for id: String) -> Bool {
-        selection == id && showingDiffReview && diffReviewPrId == nil
+        showingDiffReview && diffReviewTargetId == id
     }
 
     /// Record that a session's changes have been viewed — clears its badge by taking
@@ -5700,14 +5708,10 @@ final class AppModel {
     /// Open the diff review for a session and clear its review badge. The action behind the sidebar badge, the session banner, and
     /// the "Open Changes for current session" shortcut.
     ///
-    /// Lands on the session first: reviewing a diff without its terminal in view means
-    /// the panel talks about work you can't see, and the badge is most often clicked on
-    /// a row that isn't the current selection. `selection`'s didSet also dismisses the
-    /// GitHub overlay, so the diff is actually on screen. Already-selected sessions
-    /// (the ⌥⌘C shortcut, the in-pane banner) just get the panel toggled open.
+    /// In the terminal view it lands on the session first (`openDiffReview` selects it);
+    /// on Agents at work the review goes over the map and nothing underneath moves.
     func openChanges(for id: String) {
-        if selection != id, sessions.contains(where: { $0.id == id }) { selection = id }
-        if !showingDiffReview || diffReviewPrId != nil { openDiffReview(id) }
+        if !showingDiffReview || diffReviewTargetId != id { openDiffReview(id) }
         markChangesViewed(id)
     }
 
@@ -5779,15 +5783,16 @@ final class AppModel {
         }
     }
 
-    // MARK: - Quick Open (⌘P) — fuzzy file open scoped to the session's worktree
+    // MARK: - Quick Open (⌘⇧O) — fuzzy file open scoped to the session's worktree
 
-    /// Open the Quick Open palette for the selected session, scoped to its effective
+    /// Open the Quick Open palette for the current session, scoped to its effective
     /// worktree. Serves the cached file list instantly (a 10k-file repo opens with no
     /// wait), refreshes the dirty snapshot so the reveal-in-Changes action is accurate,
     /// re-indexes in the background on a cold cache, and starts an FSEvents watch that
     /// keeps the index fresh while the tree changes underneath.
     func openQuickOpen() {
-        guard let sel = selection, let cwd = effectiveCwd(of: sel) else { return }
+        guard let sel = currentSessionId, let cwd = effectiveCwd(of: sel) else { return }
+        quickOpenSessionId = sel
         quickOpenCwd = cwd
         quickOpenFiles = fileIndex.files(for: cwd) ?? []
         watchFileIndex(cwd)
@@ -5835,15 +5840,20 @@ final class AppModel {
     /// Open a Quick Open result in the session's editor pane (nvim/$EDITOR), rooted in
     /// its worktree with the file open. Routes through the file-taking editor path.
     func quickOpenInEditor(_ path: String) {
-        guard let sel = selection else { return }
-        openEditorSession(sel, file: path)
+        guard let sel = quickOpenSessionId else { return }
+        // On Agents at work the editor tab would leave the map, so it floats instead.
+        if showingAgentMap {
+            openEditorOverlay(sel, file: path, root: quickOpenCwd)
+        } else {
+            openEditorSession(sel, file: path)
+        }
         showingQuickOpen = false
     }
 
     /// Reveal a (dirty) Quick Open result in the Changes panel — opens the working-tree
     /// diff for the selected session and clears its review badge.
     func quickOpenReveal(_ path: String) {
-        guard let sel = selection else { return }
+        guard let sel = quickOpenSessionId else { return }
         openChanges(for: sel)
         showingQuickOpen = false
     }
@@ -5851,9 +5861,9 @@ final class AppModel {
     /// Insert a Quick Open result's worktree-relative path into the selected session's
     /// prompt (no submit), so the user can reference the file in their next message.
     func quickOpenCopyPath(_ path: String) {
-        guard let sel = selection, let session = liveSession(sel) else { return }
+        guard let sel = quickOpenSessionId, let session = liveSession(sel) else { return }
         session.insert(path)
-        selection = sel
+        if !showingAgentMap { selection = sel }
         focusTerminal()
         showingQuickOpen = false
     }
@@ -5911,9 +5921,9 @@ final class AppModel {
     /// the overlay to render + drive, or nil if there's no cwd or the spawn/path
     /// check fails (a status note is set on failure). Mirrors the web `openEditor`
     /// handshake — the native overlay renders the returned pty directly (no WS hop).
-    func openEditor(_ id: String, file: String, cols: Int, rows: Int) -> EphemeralPty? {
-        let root = file == "." ? (liveSession(id)?.meta ?? core.session(id))?.effectiveCwd : gitCwd(of: id)
-        guard let cwd = root else {
+    func openEditor(_ id: String, file: String, cols: Int, rows: Int, root: String? = nil) -> EphemeralPty? {
+        let fallback = file == "." ? (liveSession(id)?.meta ?? core.session(id))?.effectiveCwd : gitCwd(of: id)
+        guard let cwd = root ?? fallback else {
             gitNoteBySession[id] = GitNote(ok: false, text: "No working directory for this session.")
             return nil
         }
@@ -5935,9 +5945,9 @@ final class AppModel {
     /// Spawns the ephemeral pty now so the overlay binds a live pty; no-op if one's
     /// already open or the spawn fails (`openEditor` sets a git note). The overlay
     /// resizes the pty to its real grid on appear, so the seed cols/rows are nominal.
-    func openEditorOverlay(_ sessionId: String, file: String) {
+    func openEditorOverlay(_ sessionId: String, file: String, root: String? = nil) {
         guard editing == nil else { return }
-        if let pty = openEditor(sessionId, file: file, cols: 80, rows: 24) {
+        if let pty = openEditor(sessionId, file: file, cols: 80, rows: 24, root: root) {
             editing = EditorTarget(sessionId: sessionId, file: file, pty: pty)
         } else if showingAgentMap {
             errorMessage = gitNoteBySession[sessionId]?.text
@@ -7049,6 +7059,7 @@ final class AppModel {
             return
         }
         followChain(to: pebble.id)
+        if showingAgentMap { closeDiffReview() } // else it would cover the session asked for
         workspaceEntry.surface = nil
         savedOutputId = nil
         if !showingAgentMap { openAgentMap() } // a chain member keeps its chain
@@ -7248,6 +7259,7 @@ final class AppModel {
 
     func agentMap(_ command: AgentMapCommand) {
         if !showingAgentMap { openAgentMap() }
+        closeDiffReview()
         chainView = nil // what the command shows is under the chain view
         agentMapCommand = command
     }

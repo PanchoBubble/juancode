@@ -665,7 +665,7 @@ struct AgentMapView: View {
                 questionStore.reconcile(openIds: ids)
             }
             // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
-            .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
+            .onChange(of: model.showingDiffReview) { _, on in if !on, model.diffReviewSessionId == nil { focused = true } }
             // The chain view covers the map: its terminal gives up the keyboard, and
             // takes it back when the chain view uncovers it.
             .onChange(of: model.chainCoversMap, initial: true) { was, covered in

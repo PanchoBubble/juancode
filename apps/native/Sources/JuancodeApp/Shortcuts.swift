@@ -25,6 +25,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case quickWorkspaceInput
     case jumpPalette
     case quickOpen
+    case pullRequests
     case promptTemplates
     case sessionTemplates
     case togglePerfHud
@@ -69,6 +70,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .quickWorkspaceInput: return "Quick Request…"
         case .jumpPalette: return "Jump to Session…"
         case .quickOpen: return "Quick Open File…"
+        case .pullRequests: return "Pull Requests on Agents at Work"
         case .promptTemplates: return "Prompt Templates…"
         case .sessionTemplates: return "Session Templates…"
         case .togglePerfHud: return "Toggle Performance HUD"
@@ -113,8 +115,9 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .newSessionSheet: return KeyBinding(key: "n", command: true, shift: true)
         // ⌘K is the jump palette (juancode-dr0); prompt templates moved to ⌘⇧K.
         case .jumpPalette: return KeyBinding(key: "k", command: true)
-        // ⌘P is Quick Open — fuzzy file open in the selected session's worktree.
-        case .quickOpen: return KeyBinding(key: "p", command: true)
+        // ⌘⇧O is Quick Open — fuzzy file open in the current session's worktree.
+        case .quickOpen: return KeyBinding(key: "o", command: true, shift: true)
+        case .pullRequests: return KeyBinding(key: "p", command: true)
         case .promptTemplates: return KeyBinding(key: "k", command: true, shift: true)
         case .sessionTemplates: return KeyBinding(key: "l", command: true)
         // ⌥⌘P: ⌘⇧P went to Focus PRs (juancode-2wp).
@@ -180,6 +183,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     /// them. A persisted binding still equal to its old default is migrated to the new
     /// one exactly once, when the stored schema is older; see `Shortcuts.load`.
     static let displacedDefaults: [(schema: Int, action: ShortcutAction, old: KeyBinding)] = [
+        (4, .quickOpen, KeyBinding(key: "p", command: true)),
         (3, .focusSessionSearch, KeyBinding(key: "f", control: true)),
         (3, .findInTerminal, KeyBinding(key: "f", command: true)),
         (3, .navigateBack, KeyBinding(key: "[", command: true)),
@@ -295,7 +299,7 @@ final class Shortcuts {
     private let defaultsKey = "juancode.shortcuts.v1"
     /// Which factory layout the persisted bindings were last migrated to.
     private let schemaKey = "juancode.shortcuts.schema"
-    static let currentSchema = 3
+    static let currentSchema = 4
     private(set) var bindings: [String: KeyBinding] = [:]
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -442,8 +446,9 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .quickWorkspaceInput:
         model.workspaceEntry.open(.quick, project: model.showingAgentMap ? (model.agentMapSidebarProject ?? model.activeProjectFolder) : model.activeProjectFolder)
     case .jumpPalette: model.showingJumpPalette = true
-    // On the map, ⌘P is its PRs (juancode-l4im.26).
-    case .quickOpen: if model.showingAgentMap { model.agentMap(.prs) } else { model.openQuickOpen() }
+    case .quickOpen: model.openQuickOpen()
+    // ⌘P is the map's PRs (juancode-l4im.26).
+    case .pullRequests: model.agentMap(.prs)
     case .promptTemplates: model.showingPromptPalette = true
     case .sessionTemplates: model.showingSessionTemplates = true
     case .togglePerfHud: PerfMonitor.shared.visible.toggle()
@@ -498,7 +503,8 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         // (juancode-wlzn). A sheet, popover or other window keeps the stock Close below.
         if model.showingAgentMap, NSApp.keyWindow == nil || NSApp.keyWindow === model.hostWindow,
            model.hostWindow?.attachedSheet == nil, NSApp.modalWindow == nil {
-            if model.chainCoversMap { model.exitChain() }
+            if model.showingDiffReview { model.closeDiffReview() }
+            else if model.chainCoversMap { model.exitChain() }
             else if model.agentMapActivePanel != .assistant { model.agentMapPanelKeys?.handle(.close) }
             return
         }

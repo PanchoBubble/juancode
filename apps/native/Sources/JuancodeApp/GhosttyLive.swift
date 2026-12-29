@@ -66,6 +66,11 @@ final class TerminalBackend {
 protocol JuancodeTerminalResponder {}
 extension AppTerminalView: JuancodeTerminalResponder {}
 
+/// Copy `responder`'s terminal selection; false when it is no terminal or has none.
+@MainActor func copyTerminalSelection(_ responder: NSResponder?) -> Bool {
+    (responder as? AppTerminalView)?.copySelectedTextToPasteboard() ?? false
+}
+
 /// The terminal views that host the user's editor (nvim) rather than an agent or a
 /// shell. While one has the keyboard, the window key monitor hands every ⌃-key to
 /// the pty: ⌃F/⌃E/⌃H/⌃T/⌃Z are editor motions there, not app shortcuts. Weak, so a

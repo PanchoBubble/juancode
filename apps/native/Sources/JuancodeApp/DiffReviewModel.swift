@@ -190,9 +190,11 @@ extension AppModel {
         beginNavigationChange()
         defer { endNavigationChange() }
         guard let id = sessionId ?? currentSessionId else { return }
-        // The panel reviews `selection`, so it must be the session asked for.
-        if selection != id { selection = id }
+        // In the terminal view the review sits over `selection`, so that must be the session
+        // asked for. On Agents at work selecting would leave the map.
+        if !showingAgentMap, selection != id { selection = id }
         diffReviewPrId = nil
+        diffReviewSessionId = id
         showingDiffReview = true
         loadDiffReview(id)
         diffReviewFocusToken &+= 1
@@ -207,6 +209,7 @@ extension AppModel {
         diffReview.setPrTarget(.init(cwd: cwd, pr: pr,
                                      intent: intent ?? diffReview.prTarget(id)?.intent), for: id)
         diffReviewPrId = id
+        diffReviewSessionId = nil
         showingDiffReview = true
         loadDiffReview(id)
         diffReviewFocusToken &+= 1
@@ -227,8 +230,12 @@ extension AppModel {
         for id in Array(diffReview.watchTokens.keys) where diffReview.liveInViewer[id] == nil {
             stopWatchingDiffReview(id)
         }
-        // Over the map, closing simply uncovers it (it was never unmounted).
-        if showingAgentMap { return }
+        // Over the map, closing simply uncovers it (it was never unmounted). A session's
+        // review hands the keyboard back to that terminal; the map takes it after a PR's.
+        if showingAgentMap {
+            if chainCoversMap { terminalFocusToken &+= 1 } else if diffReviewSessionId != nil { focusTerminal() }
+            return
+        }
         if fromPr { showingGitHub = true } else { focusTerminal() }
     }
 
@@ -250,7 +257,7 @@ extension AppModel {
     }
 
     /// The review the panel shows: the open PR's, else the session's.
-    var diffReviewTargetId: String? { diffReviewPrId ?? selection }
+    var diffReviewTargetId: String? { diffReviewPrId ?? diffReviewSessionId }
 
     var diffReviewAgentSessions: [SessionMeta] {
         sessions.filter { $0.kind == .agent && !$0.archived && !isExternal($0.id) }
@@ -260,7 +267,7 @@ extension AppModel {
         if let target = diffReview.prTarget(id) {
             openPrDiffReview(target.pr, cwd: target.cwd, intent: target.intent)
         } else if sessions.contains(where: { $0.id == id }) {
-            selectSidebarSession(id)
+            if showingAgentMap { openOnAgentMap(id) } else { selectSidebarSession(id) }
             openDiffReview(id)
         } else {
             errorMessage = "This review's session is no longer available. Its notes are still saved."
