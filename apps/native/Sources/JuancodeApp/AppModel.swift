@@ -3683,7 +3683,7 @@ final class AppModel {
         let root = repoRoot(forSession: meta)
         let branch = folderGitState(meta.cwd)?.branch
         githubPendingBranchSelect = nil
-        if let branch, let pr = prs(root)?.prs.first(where: { $0.branch == branch }) {
+        if let pr = openPr(forSession: meta) {
             github.select(cwd: root, pr: pr)
         } else {
             github.selectedKey = nil

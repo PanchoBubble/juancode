@@ -12,6 +12,29 @@ import Testing
                     cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
     }
 
+    @Test func sessionPrOpensItsWorktreeBranchAndClosesBackToTheMap() {
+        _ = NSApplication.shared
+        let session = meta("work", cwd: "/tmp/nav-worktree")
+        let app = AppModel(core: FakeOracleCore([session]))
+        app.sessions = [session]
+        app.showingAgentMap = true
+        app.agentMapLastSession = session.id
+        let root = "/tmp/nav-project"
+        app.worktreeRepoRoots[session.cwd] = root
+        let pr = PullRequest(number: 42, title: "Fix", url: "https://github.com/test/repo/pull/42",
+                             branch: "fix", draft: false, checks: .pending, author: "owner")
+        app.prsByCwd[root] = PrListResult(available: true, prs: [pr])
+        #expect(app.openPr(forSession: session) == nil)
+        app.gitStateByCwd[session.cwd] = .unknown
+        app.gitStateByCwd[session.cwd]?.branch = pr.branch
+        #expect(app.openPr(forSession: session) == pr)
+        app.openGitHubForSession(session)
+        #expect(app.showingGitHub && app.githubScope == root)
+        #expect(app.selectedGitHubPr?.1 == pr && !app.github.detailWantsDiff)
+        app.openAgentMap()
+        #expect(app.showingAgentMap && !app.showingGitHub && app.agentMapLastSession == session.id)
+    }
+
     @Test func openingASessionOnAgentsAtWorkMakesItTheFirstToReviveAtLaunch() {
         _ = NSApplication.shared
         let key = "juancode.lastFocusedSession"

@@ -4194,26 +4194,12 @@ struct DetailView: View {
     }
 }
 
-/// Colour for a usage badge by how full the session's context window is
-/// (juancode-lncw). Secondary until the warn line so the ordinary case stays quiet;
-/// the tint IS the warning, there is no extra chrome.
-func pressureTint(_ pressure: ContextPressure) -> Color {
-    switch pressure {
-    case .ok: return .secondary
-    case .handoff: return .purple
-    case .warn: return .orange
-    case .critical: return .red
-    }
-}
-
 struct SessionContainer: View {
     @Environment(AppModel.self) private var model
     let meta: SessionMeta
     /// False while another view (GitHub, Beads, a design, a pending create…) covers the
     /// session: its titlebar controls and subtitle step aside with it.
     var chromeShown = true
-    /// The handoff line the usage badge is tinted against (juancode-u5q).
-    @AppStorage(contextHandoffTokensKey) private var handoffTokens = ContextPressure.defaultHandoffTokens
     /// The half a session dragged over the pane would land in, while one is.
     @State private var dropZone: SessionDropZone?
     /// Persisted height of the bottom terminal panel in the split.
@@ -4224,7 +4210,7 @@ struct SessionContainer: View {
     /// worktree session): the window subtitle under the session's title.
     private var sessionSubtitle: String {
         let path = (meta.cwd as NSString).abbreviatingWithTildeInPath
-        let model = (meta.usage?.model ?? meta.pinnedModel).map(SessionUsageFormat.modelLabel)
+        let model = meta.headerModel.map(SessionUsageFormat.modelLabel)
         return [Self.providerName(meta.provider), model, path].compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -4233,41 +4219,6 @@ struct SessionContainer: View {
         case .opencode: return "OpenCode"
         default: return id.rawValue.capitalized
         }
-    }
-
-    /// Started time, tokens, cost and a context ring, one quiet group (session-header.fig).
-    @ViewBuilder
-    private var usageGroup: some View {
-        HStack(spacing: 6) {
-            Text(SessionDateFormat.compact(msSinceEpoch: meta.createdAt))
-                .help("Session started")
-            if let u = meta.usage, u.totalTokens > 0 {
-                Text("· \(SessionUsageFormat.tokens(u.totalTokens))")
-                if let cost = SessionUsageFormat.cost(u.costUsd) { Text("· \(cost)") }
-                if let pct = u.contextPercent {
-                    let pressure = u.contextPressure(handoffTokens: handoffTokens)
-                    // A short filled bar, as in session-header.fig: green while there is room.
-                    let tint = pressure == .ok ? Color.green : pressureTint(pressure)
-                    HStack(spacing: 6) {
-                        Capsule().fill(Color.primary.opacity(0.15))
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(tint).frame(width: 28 * CGFloat(min(max(pct, 0), 100)) / 100)
-                            }
-                            .frame(width: 28, height: 4)
-                        Text("\(pct)%")
-                            .foregroundStyle(pressureTint(pressure))
-                    }
-                    .padding(.leading, 4)
-                }
-            }
-        }
-        .font(.system(size: 11).monospacedDigit())
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        // A toolbar item truncates rather than grows: "5…" instead of "54%".
-        .fixedSize()
-        .help("Token usage" + (meta.usage?.costUsd != nil ? " · estimated cost" : "")
-            + (SessionHandoff.hint(meta.usage, handoffTokens: handoffTokens).map { "\n" + $0 } ?? ""))
     }
 
     /// The session's tabs (once it has an editor) and its controls, in the window
@@ -4290,23 +4241,10 @@ struct SessionContainer: View {
                                 onSplit: { model.splitSessionTab($0, for: meta.id, axis: $1) })
                     .frame(minWidth: 160, idealWidth: 360, maxWidth: 420)
             }
-            usageGroup
+            SessionUsageGroup(meta: meta)
             HandoffTitlebarButton(meta: meta)
             changeReviewBanner
-            // When this session's branch has an open PR, offer a one-click jump
-            // into the in-app PR view (scoped + deep-linked to that PR).
-            if let pr = model.openPr(forSession: meta) {
-                Button {
-                    model.openGitHubForSession(meta)
-                } label: {
-                    Label("#\(pr.number)", systemImage: "arrow.triangle.pull")
-                        .font(.system(size: 11))
-                }
-                .buttonStyle(.borderless)
-                .help("Open PR #\(pr.number) \"\(pr.title)\" for this branch in juancode")
-                .hintTarget { model.openGitHubForSession(meta) }
-                .clickCursor()
-            }
+            SessionPrButton(meta: meta)
             Divider().frame(height: 16)
             if meta.kind != .editor, pair == nil {
                 splitButton.buttonStyle(TitlebarIconStyle())

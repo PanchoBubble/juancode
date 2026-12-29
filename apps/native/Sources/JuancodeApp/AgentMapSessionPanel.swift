@@ -3,10 +3,7 @@ import JuancodeCore
 import JuancodeClient
 import JuancodeWire
 
-// The session panel on the Agents at work map (juancode-l4im.7): selecting a pebble opens
-// its session at the right, at one of three snap widths. Design: designs/pebbles-v2-fable.fig,
-// frames 'Inspect terminal', 'Inspect transcript', 'Session work width', 'Session focus' and
-// 'Solo session'.
+// Session panel on Agents at work. Header: designs/agents-at-work-clarity.fig.
 //
 // juancode-l4im.20 added the design's ⌘[ ⌘] ⌘↑ ⌘\ keys (routed by the window key monitor, so a
 // focused terminal cannot swallow them) and Hand off, which calls the sidecar's handoff
@@ -169,6 +166,9 @@ struct AgentMapSessionPanel: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 header
+                    .task(id: meta?.cwd) {
+                        if let meta { model.loadSessionPrContext(meta) }
+                    }
                 tabs
                 AgentMapShellStack {
                     content.padding(.horizontal, 16).padding(.bottom, 8)
@@ -222,115 +222,65 @@ struct AgentMapSessionPanel: View {
 
     // MARK: Header
 
+    private var status: ChainStatus { ChainStatus.of(session) }
+
     private var header: some View {
-        return VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             if let cwd = meta?.cwd, !cwd.isEmpty {
                 Text((cwd as NSString).abbreviatingWithTildeInPath)
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim)
+                    .font(.system(size: 12, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim)
                     .lineLimit(1).truncationMode(.middle).help(cwd)
             }
-            HStack(alignment: .center, spacing: 10) {
-                Canvas { ctx, size in
-                    PebbleArt.draw(&ctx, status: session.status, provider: session.provider, at: CGPoint(x: size.width / 2, y: size.height / 2),
-                                   diameter: 26)
+            HStack(spacing: 10) {
+                Text(session.title).font(.system(size: 19, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true).help(session.title)
+                Spacer(minLength: 0)
+                if let meta {
+                    SessionPrButton(meta: meta)
+                        .fixedSize().tint(AgentMapStyle.color(.idle))
                 }
-                .frame(width: 34, height: 34)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(session.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                        .lineLimit(1)
-                    Text(facts).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-                    if let meta, let chain = model.chain(forSession: session.id),
-                       let ticket = chain.members.first(where: { $0.kind == .session && $0.ref == session.id })?.ticket ?? chain.epic {
-                        Button("\(ticket) ↗") {
-                            model.openBeads(project: meta.cwd)
-                            model.beadsBoard.ticket = ticket
-                        }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.accent)
-                    }
-                    if !crumb.isEmpty {
-                        Text(crumb.joined(separator: " › ")).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                Button(action: tuck) {
-                    Text("Tuck ›").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 6).stroke(AgentMapStyle.groundEdge))
-                }
-                .buttonStyle(.plain).clickCursor()
-                .help("Tuck it to the map's edge; it keeps running (⌘W or ⌘.)")
-                MapCloseButton(action: close)
-                    .foregroundStyle(AgentMapStyle.labelDim).clickCursor()
-                    .help("Close the panel")
+                Button("Tuck ›", action: tuck)
+                    .buttonStyle(.plain).fixedSize().clickCursor()
+                    .help("Tuck it to the map's edge; it keeps running (⌘W or ⌘.)")
+                MapCloseButton(action: close).clickCursor().help("Close the panel")
             }
+            .foregroundStyle(WorkspaceTheme.secondary)
+            facts
+                .font(.system(size: 13).monospacedDigit())
+                .foregroundStyle(AgentMapStyle.color(.idle))
+                .fixedSize(horizontal: false, vertical: true)
+                .help(status.reason ?? status.label)
+            HStack {
+                if crumb.count > 1 {
+                    let path = crumb.joined(separator: "   ›   ")
+                    Text(path).lineLimit(2).fixedSize(horizontal: false, vertical: true).help(path)
+                }
+                if let meta, let chain = model.chain(forSession: session.id),
+                   let ticket = chain.members.first(where: { $0.kind == .session && $0.ref == session.id })?.ticket ?? chain.epic {
+                    Button("\(ticket) ↗") {
+                        model.openBeads(project: meta.cwd)
+                        model.beadsBoard.ticket = ticket
+                    }.buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.idle))
+                }
+            }
+            .font(.system(size: 13)).foregroundStyle(AgentMapStyle.labelDim)
         }
         .padding(16)
     }
 
-    private var soloNote: some View {
-        let started = meta.map { Date(timeIntervalSince1970: Double($0.createdAt) / 1000) }
-        return VStack(alignment: .leading, spacing: 2) {
-            Text("No chain. No dispatcher.").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-            if let started {
-                Text("Started by you \(Calendar.current.isDateInToday(started) ? "at" : "on") "
-                     + started.formatted(date: Calendar.current.isDateInToday(started) ? .omitted : .abbreviated, time: .shortened) + ".")
-                    .font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+    private var facts: Text {
+        let state = Text(status.label).foregroundColor(status.needsAttention ? WorkspaceTheme.accent : AgentMapStyle.color(.idle))
+        let provider = [session.provider.rawValue, meta?.headerModel].compactMap { $0 }.joined(separator: "   ·   ")
+        var line = Text("\(state)   ·   \(provider)")
+        if let usage = meta?.headerUsage {
+            if let cost = usage.headerCost { line = Text("\(line)    /    \(cost)") }
+            if let pct = usage.contextPercent {
+                let context = Text("\(pct)% context").foregroundColor(pct >= 70 ? WorkspaceTheme.accent : AgentMapStyle.color(.idle))
+                line = Text("\(line)    /    \(context)")
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+        return line
     }
-
-    @ViewBuilder private var startChainButton: some View {
-        if unchained, let meta {
-            VStack(spacing: 6) {
-                Button {
-                    startingChain = true
-                    Task { await model.startChain(fromSession: meta); startingChain = false }
-                } label: {
-                    Text(startingChain ? "Starting a chain…" : "Start a chain from this session")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                        .frame(maxWidth: .infinity).padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
-                }
-                .buttonStyle(.plain).clickCursor().disabled(startingChain)
-                .help("Make a chain named after this session, with it as the lead")
-                Text("It stays a bare pebble until it dispatches someone.")
-                    .font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
-            }
-        }
-    }
-
-    private var facts: String {
-        var parts = [session.role?.capitalized, AgentMapStyle.name(session.status.state)].compactMap { $0 }
-        if let meta {
-            parts.append(meta.provider.rawValue)
-            if let m = meta.usage?.model ?? meta.pinnedModel { parts.append(m) }
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    @ViewBuilder private var contextBar: some View {
-        if let usage = meta?.usage, let f = usage.contextFraction, let window = usage.contextWindow {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("CONTEXT").font(.system(size: 9, weight: .semibold)).foregroundStyle(AgentMapStyle.labelDim)
-                    Spacer()
-                    Text("\(Int((f * 100).rounded()))% · \(Self.k(usage.contextTokens ?? 0)) of \(Self.k(window))")
-                        .font(.system(size: 10).monospacedDigit()).foregroundStyle(AgentMapStyle.label)
-                }
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.1))
-                        Capsule().fill(Color.white.opacity(0.75)).frame(width: g.size.width * min(1, f))
-                    }
-                }
-                .frame(height: 3)
-            }
-        }
-    }
-
-    private static func k(_ n: Int) -> String { n >= 1000 ? "\(n / 1000)k" : "\(n)" }
 
     // MARK: Tabs
 
@@ -345,8 +295,8 @@ struct AgentMapSessionPanel: View {
                     if tab != t { LocalAnalytics.track("map.sessionTab.\(t)") }
                     tab = t
                 } label: {
-                    Text(Self.tabName(t)).font(.system(size: 12, weight: t == tab ? .semibold : .regular))
-                        .foregroundStyle(t == tab ? AgentMapStyle.label : AgentMapStyle.labelDim)
+                    Text(Self.tabName(t)).font(.system(size: 14, weight: t == tab ? .semibold : .regular))
+                        .foregroundStyle(t == tab ? AgentMapStyle.label : WorkspaceTheme.secondary)
                         .padding(.horizontal, 11).padding(.vertical, 5)
                         .background(RoundedRectangle(cornerRadius: 6).fill(t == tab ? Color.white.opacity(0.1) : .clear))
                 }
@@ -355,18 +305,13 @@ struct AgentMapSessionPanel: View {
             Spacer()
             if tab == .terminal, !poppedOut, model.liveSession(session.id) != nil {
                 HStack(spacing: 5) {
-                    let state = session.status.state
-                    if state.isRunning {
-                        WorkingSpinner(color: AgentMapStyle.color(state))
-                    } else {
-                        Circle().fill(AgentMapStyle.color(.done)).frame(width: 6, height: 6)
-                    }
-                    Text(state.isRunning ? AgentMapStyle.name(state) : "Live").font(.system(size: 11))
+                    Circle().fill(AgentMapStyle.color(.done)).frame(width: 8, height: 8)
+                    Text("Live").font(.system(size: 13))
                         .foregroundStyle(AgentMapStyle.labelDim)
                 }
             }
         }
-        .padding(.horizontal, 16).padding(.bottom, 8)
+        .padding(.horizontal, 16).padding(.bottom, 12)
     }
 
     private static func tabName(_ t: Tab) -> String {
@@ -408,9 +353,13 @@ struct AgentMapSessionPanel: View {
     }
 
     private var details: some View {
+        let started = meta.map { Date(timeIntervalSince1970: Double($0.createdAt) / 1000) }
         let rows: [(String, String?)] = [
-            ("Title", meta?.title), ("Role", session.role), ("State", AgentMapStyle.name(session.status.state)),
-            ("Provider", meta?.provider.rawValue), ("Model", meta?.usage?.model ?? meta?.pinnedModel),
+            ("Title", session.title), ("Role", session.role), ("State", status.label), ("Reason", status.reason),
+            ("Started", started?.formatted(date: .abbreviated, time: .shortened)),
+            ("Tokens", meta?.headerUsage?.headerTokens),
+            ("Provider", session.provider.rawValue), ("Model", meta?.headerModel),
+            ("Folder", meta?.cwd == meta?.effectiveCwd ? nil : meta?.cwd),
             ("Directory", meta?.effectiveCwd), ("Where", crumb.isEmpty ? "Unchained" : crumb.joined(separator: " › ")),
             ("Dispatched by", meta?.parentSessionId.flatMap { p in model.sessions.first { $0.id == p }?.title ?? p }),
             ("Earlier sessions", session.predecessors.isEmpty ? nil : "\(session.predecessors.count)"),
@@ -418,6 +367,12 @@ struct AgentMapSessionPanel: View {
         ]
         return ScrollView {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
+                if let percent = meta?.headerUsage?.contextPercent {
+                    GridRow {
+                        Text("Context").foregroundStyle(AgentMapStyle.labelDim)
+                        WorkContextRing(percent: percent, size: 16)
+                    }
+                }
                 ForEach(rows.filter { $0.1 != nil }, id: \.0) { row in
                     GridRow {
                         Text(row.0).foregroundStyle(AgentMapStyle.labelDim)
