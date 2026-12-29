@@ -457,9 +457,8 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .recalcGeometry: model.resyncTerminalGeometry()
     case .toggleTerminal: model.toggleBottomTerminal()
     case .openEditor:
-        if model.showingAgentMap {
-            if let id = model.agentMapTerminalHost { model.openEditorOverlay(id, file: ".") }
-        } else if model.panelNavigation.target != .sessions || !model.panelNavigation.performAction("editor") {
+        if model.showingAgentMap || model.panelNavigation.target != .sessions
+            || !model.panelNavigation.performAction("editor") {
             model.openEditorForSelection()
         }
     case .splitEditor:
@@ -488,7 +487,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         // Find and the floating editor are transient tools. Content destinations
         // use history so Forward can restore the view Back just left.
         if model.showingFindBar { model.closeFindBar() }
-        else if model.editing != nil { model.editing = nil }
+        else if model.editing != nil { model.requestEditorClose() }
         else { model.goBack() }
     case .navigateForward: model.goForward()
     case .diffReview: model.toggleDiffReview()

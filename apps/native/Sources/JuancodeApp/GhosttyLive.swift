@@ -141,6 +141,8 @@ struct GhosttyLive: View {
     var onGrid: ((Int, Int) -> Void)? = nil
     /// ⌘-click on a session id / chain slug / ticket id (see `AppModel.openTerminalRef`).
     var onOpenRef: ((String) -> Bool)? = nil
+    /// ⌘-click on a `path:line`, opened by the host in the floating editor.
+    var onOpenPath: ((String, Int?) -> Void)? = nil
     /// True while an enclosing panel animation is changing bounds: holds the terminal
     /// grid steady like `inLiveResize` so animated transitions never spam PTY SIGWINCH,
     /// then applies the settled bounds once when cleared.
@@ -160,7 +162,7 @@ struct GhosttyLive: View {
                     remembersSize: remembersSize, focusToken: focusToken, resyncToken: resyncToken,
                     autoFocusOnAppear: autoFocusOnAppear, hidden: hidden, passive: passive,
                     topHitInset: topHitInset, onFocused: onFocused, onGrid: onGrid,
-                    onOpenRef: onOpenRef, deferResize: deferResize, signpostOpen: signpostOpen
+                    onOpenRef: onOpenRef, onOpenPath: onOpenPath, deferResize: deferResize, signpostOpen: signpostOpen
                 )
             } else {
                 GhosttyRepresentable(session: session, targetSize: proxy.size,
@@ -333,7 +335,8 @@ final class GhosttySurfacePool {
         passive: Bool,
         onFocused: (() -> Void)?,
         onGrid: ((Int, Int) -> Void)?,
-        onOpenRef: ((String) -> Bool)?
+        onOpenRef: ((String) -> Bool)?,
+        onOpenPath: ((String, Int?) -> Void)? = nil
     ) -> (entry: Entry, created: Bool) {
         if let existing = entries[key] {
             reuseCount += 1
@@ -343,6 +346,7 @@ final class GhosttySurfacePool {
         let coordinator = GhosttyLive.Coordinator(session: session, remembersSize: remembersSize)
         coordinator.onGrid = onGrid
         coordinator.onOpenRef = onOpenRef
+        coordinator.onOpenPath = onOpenPath
         coordinator.lastFocusToken = focusToken
         coordinator.lastResyncToken = resyncToken
         let tv = TerminalView(frame: CGRect(origin: .zero, size: targetSize))
@@ -432,6 +436,8 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
     var onFocused: (() -> Void)? = nil
     var onGrid: ((Int, Int) -> Void)? = nil
     var onOpenRef: ((String) -> Bool)? = nil
+    /// ⌘-click on a `path:line`, opened by the host in the floating editor.
+    var onOpenPath: ((String, Int?) -> Void)? = nil
     var deferResize: Bool = false
     var signpostOpen: Bool = false
 
@@ -472,6 +478,7 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
                 entry.coordinator.remembersSize = remembersSize
                 entry.coordinator.onGrid = onGrid
                 entry.coordinator.onOpenRef = onOpenRef
+                entry.coordinator.onOpenPath = onOpenPath
                 entry.host.topHitInset = topHitInset
                 entry.host.onTerminalFocused = onFocused
                 entry.host.resizeDeferred = deferResize
@@ -493,7 +500,8 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
             passive: passive,
             onFocused: onFocused,
             onGrid: onGrid,
-            onOpenRef: onOpenRef
+            onOpenRef: onOpenRef,
+            onOpenPath: onOpenPath
         )
 
         let didTakeOver = entry.ownerSlot !== slot
@@ -515,6 +523,7 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
         entry.coordinator.remembersSize = remembersSize
         entry.coordinator.onGrid = onGrid
         entry.coordinator.onOpenRef = onOpenRef
+        entry.coordinator.onOpenPath = onOpenPath
         entry.host.topHitInset = topHitInset
         entry.host.onTerminalFocused = onFocused
         entry.host.resizeDeferred = deferResize
@@ -769,6 +778,20 @@ private func applyGhosttyZoom(view: TerminalView?, applied: Int) -> Int {
     return target
 }
 
+/// ⌘-click on a Ghostty surface: a session/chain/ticket id first, then a `path:line` under
+/// the pointer. False leaves the click to Ghostty.
+@MainActor
+func openGhosttyClick(in view: TerminalView, at windowPoint: NSPoint, ref: ((String) -> Bool)?,
+                      path: ((String, Int?) -> Void)?) -> Bool {
+    guard let word = view.word(atWindowPoint: windowPoint) else { return false }
+    if let ref, ref(word) { return true }
+    guard let path, let row = view.wordRow(atWindowPoint: windowPoint),
+          let hit = TerminalPathLink.parse(in: row.text, preferColumn: row.column, strict: true)
+    else { return false }
+    path(hit.path, hit.line)
+    return true
+}
+
 struct GhosttyRepresentable: NSViewRepresentable {
     let session: any LiveSession
     var targetSize: CGSize
@@ -782,6 +805,8 @@ struct GhosttyRepresentable: NSViewRepresentable {
     var onFocused: (() -> Void)? = nil
     var onGrid: ((Int, Int) -> Void)? = nil
     var onOpenRef: ((String) -> Bool)? = nil
+    /// ⌘-click on a `path:line`, opened by the host in the floating editor.
+    var onOpenPath: ((String, Int?) -> Void)? = nil
     var deferResize: Bool = false
 
     func makeCoordinator() -> Coordinator { Coordinator(session: session, remembersSize: remembersSize) }
@@ -789,6 +814,7 @@ struct GhosttyRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> GhosttyHostView {
         context.coordinator.onGrid = onGrid
         context.coordinator.onOpenRef = onOpenRef
+        context.coordinator.onOpenPath = onOpenPath
         // Seed the token caches with the current values. The model's tokens count
         // requests made against EARLIER terminals; a fresh coordinator starting at 0
         // would treat any past ⌃L / ⌃⇧R as pending and replay it on first update —
@@ -812,6 +838,7 @@ struct GhosttyRepresentable: NSViewRepresentable {
         context.coordinator.remembersSize = remembersSize
         context.coordinator.onGrid = onGrid
         context.coordinator.onOpenRef = onOpenRef
+        context.coordinator.onOpenPath = onOpenPath
         nsView.topHitInset = topHitInset
         nsView.onTerminalFocused = onFocused
         nsView.resizeDeferred = deferResize
@@ -886,6 +913,7 @@ struct GhosttyRepresentable: NSViewRepresentable {
         /// Window-level leftMouseDown monitor for ⌘-click on a session/chain/ticket id.
         private var refClickMonitor: Any?
         var onOpenRef: ((String) -> Bool)?
+        var onOpenPath: ((String, Int?) -> Void)?
         private var resizeWork: DispatchWorkItem?
         private var lastSent: (cols: Int, rows: Int)?
         /// The most recent grid the surface actually reported, recorded on EVERY
@@ -964,8 +992,8 @@ struct GhosttyRepresentable: NSViewRepresentable {
             tv.delegate = self
             shiftEnterMonitor = installShiftEnterNewline(view: tv, session: session)
             refClickMonitor = installRefClickOpen(on: tv) { [weak self, weak tv] point in
-                guard let open = self?.onOpenRef, let word = tv?.word(atWindowPoint: point) else { return false }
-                return open(word)
+                guard let self, let tv else { return false }
+                return openGhosttyClick(in: tv, at: point, ref: self.onOpenRef, path: self.onOpenPath)
             }
             // On each return to the front, verify the grid instead of nudging
             // blindly: `repairWakeDrift` reads the grid the pty actually applied
@@ -1535,6 +1563,8 @@ struct GhosttyEphemeral: View {
     /// See `SwiftTermEphemeral.isEditor`.
     var isEditor: Bool = true
     var onFocused: (() -> Void)? = nil
+    /// See `GhosttyLive.onOpenPath`; nil for the editor's own surface.
+    var onOpenPath: ((String, Int?) -> Void)? = nil
     let onExit: @Sendable () -> Void
 
     var body: some View {
@@ -1547,6 +1577,7 @@ struct GhosttyEphemeral: View {
                 focusOnAppear: focusOnAppear,
                 isEditor: isEditor,
                 onFocused: onFocused,
+                onOpenPath: onOpenPath,
                 onExit: onExit
             )
         }
@@ -1561,6 +1592,7 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
     var focusOnAppear: Bool = true
     var isEditor: Bool = true
     var onFocused: (() -> Void)? = nil
+    var onOpenPath: ((String, Int?) -> Void)? = nil
     let onExit: @Sendable () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(pty: pty, onExit: onExit) }
@@ -1568,6 +1600,7 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> GhosttyHostView {
         let tv = TerminalView(frame: CGRect(origin: .zero, size: targetSize))
         if isEditor { EditorKeyRouting.mark(tv) }
+        context.coordinator.onOpenPath = onOpenPath
         context.coordinator.attach(to: tv)
         context.coordinator.lastFocusToken = focusToken
         let host = GhosttyHostView(terminal: tv)
@@ -1582,6 +1615,7 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: GhosttyHostView, context: Context) {
         nsView.dropsAllowed = context.environment.terminalDropsAllowed
         nsView.onTerminalFocused = onFocused
+        context.coordinator.onOpenPath = onOpenPath
         let revealed = context.coordinator.setHidden(hidden, host: nsView)
         nsView.applySize(targetSize, force: revealed)
         if revealed {
@@ -1635,6 +1669,8 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
         /// Global font-zoom level applied to this shell surface (juancode-fry).
         private var appliedZoomLevel = 0
         private var zoomObserver: Any?
+        var onOpenPath: ((String, Int?) -> Void)?
+        private var clickMonitor: Any?
 
         init(pty: EphemeralPty, onExit: @escaping @Sendable () -> Void) {
             self.pty = pty
@@ -1671,6 +1707,10 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
             tv.controller = juancodeGhosttyController
             tv.configuration = TerminalSurfaceOptions(backend: .inMemory(gs))
             tv.delegate = self
+            clickMonitor = installRefClickOpen(on: tv) { [weak self, weak tv] point in
+                guard let open = self?.onOpenPath, let tv else { return false }
+                return openGhosttyClick(in: tv, at: point, ref: nil, path: open)
+            }
 
             // Subscribe immediately (no replay available) and buffer until the surface
             // is live, so the shell's first prompt isn't lost. Coalesce bursts into one
@@ -1699,6 +1739,7 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
 
         func detach() {
             resizeWork?.cancel(); resizeWork = nil
+            if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
             cancelOutput?(); cancelOutput = nil
             feedCoalescer = nil
             cancelExit?(); cancelExit = nil

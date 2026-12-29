@@ -10,8 +10,9 @@ import JuancodeServices
 /// at the window root rather than trapped inside the narrow Changes side panel.
 struct EditorTarget: Identifiable {
     let id = UUID()
-    let sessionId: String
-    let file: String
+    var sessionId: String?
+    var file: String
+    var root: String
     let pty: EphemeralPty
 }
 

@@ -641,7 +641,8 @@ struct MapLiveTerminal: View {
         GhosttyLive(session: session, remembersSize: remembersSize, focusToken: focusToken,
                     resyncToken: model.terminalResyncToken &+ resync,
                     autoFocusOnAppear: autoFocusOnAppear, passive: passive, onFocused: onFocused,
-                    onOpenRef: { model.openTerminalRef($0) }, deferResize: deferResize,
+                    onOpenRef: { model.openTerminalRef($0) },
+                    onOpenPath: { model.openEditorOverlay(sessionId, file: $0, line: $1) }, deferResize: deferResize,
                     pool: pool, poolKey: poolKey, signpostOpen: true)
             .id(poolKey)
             .onChange(of: refresh) { _, newRefresh in

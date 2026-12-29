@@ -380,6 +380,22 @@ public final class TerminalSurface {
             )
         }
 
+        /// juancode patch (juancode-givn.7): the text of one visible row.
+        func viewportRow(_ row: Int, columns: Int) -> String? {
+            guard let s = surface, row >= 0, columns > 0 else { return nil }
+            func point(_ x: Int) -> ghostty_point_s {
+                ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_EXACT,
+                                x: UInt32(x), y: UInt32(row))
+            }
+            let selection = ghostty_selection_s(top_left: point(0), bottom_right: point(columns - 1),
+                                                rectangle: false)
+            var out = ghostty_text_s()
+            guard ghostty_surface_read_text(s, selection, &out) else { return nil }
+            defer { ghostty_surface_free_text(s, &out) }
+            guard let text = out.text else { return "" }
+            return String(decoding: UnsafeRawBufferPointer(start: text, count: Int(out.text_len)), as: UTF8.self)
+        }
+
         func selectionContainsQuicklookWord() -> Bool {
             guard let selected = readSelectionResult(),
                   let word = quicklookWord(),

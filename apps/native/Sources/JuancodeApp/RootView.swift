@@ -2026,7 +2026,7 @@ struct SidebarView: View {
                     }),
                     PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)", perform: {
                         if let meta = group.allSessions.first(where: { !model.isExternal($0.id) }) {
-                            model.openEditorSession(meta.id, file: ".", root: group.cwd)
+                            model.openEditorOverlay(meta.id, file: ".", root: group.cwd)
                         }
                     })
                 ],
@@ -2060,7 +2060,7 @@ struct SidebarView: View {
     private func sessionNavigationRow(_ meta: SessionMeta) -> PanelNavigationRow {
         var actions = [
             PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)",
-                           perform: { model.openEditorSession(meta.id) }),
+                           perform: { model.openEditorOverlay(meta.id, file: ".") }),
             PanelRowAction(id: "pin", label: model.isPinned(meta.id) ? "Unpin" : "Pin",
                            perform: { model.togglePinned(meta.id) }),
             PanelRowAction(id: "rename", label: "Rename", perform: { beginRename(meta) })
@@ -3021,7 +3021,7 @@ struct SidebarView: View {
                 }
             }
             if meta.kind != .editor {
-                Button("Open in Editor") { model.openEditorSession(meta.id) }
+                Button("Open in Editor") { model.openEditorOverlay(meta.id, file: ".") }
             }
             Button(model.isPinned(meta.id) ? "Unpin" : "Pin") {
                 model.togglePinned(meta.id)
@@ -4611,6 +4611,7 @@ struct SessionContainer: View {
                                         else if visible { model.editorTabs.select(.agent, for: meta.id) }
                                     },
                                     onOpenRef: { model.openTerminalRef($0) },
+                                    onOpenPath: { model.openEditorOverlay(entry.sessionId, file: $0, line: $1) },
                                     pool: GhosttySurfacePool.forModel(model),
                                     poolKey: poolKey)
                             .id(poolKey)
@@ -4648,7 +4649,7 @@ struct SessionContainer: View {
                           resyncToken: model.terminalResyncToken,
                           autoFocusOnAppear: agentShown && !model.suppressTerminalAutoFocus,
                           topHitInset: terminalTopHitInset,
-                          onOpenPath: { path, line in model.openEditorSession(meta.id, file: path, line: line) },
+                          onOpenPath: { path, line in model.openEditorOverlay(meta.id, file: path, line: line) },
                           onOpenRef: { model.openTerminalRef($0) },
                           onFocused: { if agentShown { model.editorTabs.select(.agent, for: meta.id) } })
                 .id(TerminalIdentity(session: session, refresh: model.terminalRefreshToken))

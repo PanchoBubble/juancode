@@ -2704,22 +2704,10 @@ final class AppModel {
         }
     }
 
-    /// Open the user's editor (`JUANCODE_EDITOR`, default nvim) IN PLACE for
-    /// `sessionId`: a second tab beside its agent, rooted in the session's effective
-    /// working directory (its worktree when isolated, else its cwd), so the editor
-    /// lands in the same checkout the agent edits. The pty goes through
-    /// `core.openEditorPty`, so on the rust core the daemon owns it. `file` (inside
-    /// that directory) and `line` go to a fresh editor as its argv; reopening focuses
-    /// the existing tab instead of spawning a second editor, and sends it to `file`
-    /// when one is given (`retargetSessionEditor`). Selects the session so a row's
-    /// menu lands on its pane. No-op for an unknown session or one that is itself a
-    /// legacy editor session.
-    ///
-    /// `root` overrides the directory the editor is rooted in (and `file` is
-    /// confined to) — the rail's Diff tab opens the main checkout's files beside a
-    /// session that may be standing in a worktree.
-    func openEditorSession(_ sessionId: String, file: String? = nil, line: Int? = nil,
-                           root: String? = nil) {
+    /// The editor tab beside `sessionId`'s agent, for the side-by-side split only (every
+    /// "open in editor" uses `openEditorOverlay`). Rooted in the session's effective working
+    /// directory; reopening focuses the tab. No-op for an unknown or legacy editor session.
+    func openEditorSession(_ sessionId: String) {
         LocalAnalytics.track("panel.editor", sessionId: sessionId)
         if let reason = unavailable(.editor) {
             errorMessage = "Can't open an editor. \(reason)"
@@ -2728,22 +2716,17 @@ final class AppModel {
         guard let parent = core.liveSession(sessionId)?.meta
                 ?? sessions.first(where: { $0.id == sessionId }),
               parent.kind != .editor else { return }
-        let base = root ?? parent.effectiveCwd
         if selection != sessionId { selection = sessionId }
         leaveSessionPairForEditor(sessionId)
         if editorTabs.hasEditor(sessionId) {
-            if let file { retargetSessionEditor(sessionId, root: base, file: file, line: line) }
             showSessionTab(.editor, for: sessionId)
             return
         }
         let grid = TerminalGrid.spawn
         let pty: EphemeralPty
         do {
-            pty = try core.openEditorPty(cwd: base, file: file ?? ".", line: line,
+            pty = try core.openEditorPty(cwd: parent.effectiveCwd, file: ".", line: nil,
                                          cols: grid.cols, rows: grid.rows)
-        } catch EphemeralPtyError.outsideWorkingDir {
-            errorMessage = "Couldn't open the editor: the file is outside the session's working directory."
-            return
         } catch {
             errorMessage = "Couldn't open the editor: \(error)"
             return
@@ -2759,22 +2742,6 @@ final class AppModel {
             Task { @MainActor in self?.sessionEditorExited(editorId) }
         }
         editorFocusToken &+= 1
-    }
-
-    /// Send `sessionId`'s running editor to `file` (confined to `root`, like a fresh
-    /// open) at `line`, by typing a `:drop` into it. Only a vim-family editor can be
-    /// driven that way; any other is left on its file and the caller just focuses it.
-    /// The editor is judged by the configured command's name, which is the one the
-    /// core spawned unless the daemon was started with a different environment.
-    private func retargetSessionEditor(_ sessionId: String, root: String, file: String, line: Int?) {
-        guard let pty = sessionEditorPty(sessionId) else { return }
-        guard let path = EditorRouting.confined(file, to: root) else {
-            errorMessage = "Couldn't open the file: it is outside the session's working directory."
-            return
-        }
-        guard EditorRouting.canRetarget(command: editorCommandString()),
-              let keys = EditorRouting.retargetKeys(path: path, line: line) else { return }
-        pty.write(keys)
     }
 
     /// The in-place editor pty for `sessionId`, if one is open.
@@ -2957,11 +2924,10 @@ final class AppModel {
         if selection == sessionId { focusTerminal() }
     }
 
-    /// Open the in-place editor for the current selection (⌘E). No-op
-    /// when nothing suitable is selected.
+    /// The floating editor on the current session's folder (⌘E). No-op without one.
     func openEditorForSelection() {
-        guard let sel = selection else { return }
-        openEditorSession(sel)
+        guard let id = currentSessionId else { return }
+        openEditorOverlay(id, file: ".")
     }
 
     // MARK: - External (terminal) sessions
@@ -5852,16 +5818,10 @@ final class AppModel {
         return worktreeStatus(cwd).contains { $0.path == path }
     }
 
-    /// Open a Quick Open result in the session's editor pane (nvim/$EDITOR), rooted in
-    /// its worktree with the file open. Routes through the file-taking editor path.
+    /// Open a Quick Open result in the floating editor, rooted in the palette's worktree.
     func quickOpenInEditor(_ path: String) {
         guard let sel = quickOpenSessionId else { return }
-        // On Agents at work the editor tab would leave the map, so it floats instead.
-        if showingAgentMap {
-            openEditorOverlay(sel, file: path, root: quickOpenCwd)
-        } else {
-            openEditorSession(sel, file: path)
-        }
+        openEditorOverlay(sel, file: path, root: quickOpenCwd)
         showingQuickOpen = false
     }
 
@@ -5931,51 +5891,64 @@ final class AppModel {
         }
     }
 
-    /// Spawn the user's real editor (`$VISUAL`/`$EDITOR`, default nvim) on `file`,
-    /// confined to the session's cwd, via an ephemeral pty. Returns the live pty for
-    /// the overlay to render + drive, or nil if there's no cwd or the spawn/path
-    /// check fails (a status note is set on failure). Mirrors the web `openEditor`
-    /// handshake — the native overlay renders the returned pty directly (no WS hop).
-    func openEditor(_ id: String, file: String, cols: Int, rows: Int, root: String? = nil) -> EphemeralPty? {
-        let fallback = file == "." ? (liveSession(id)?.meta ?? core.session(id))?.effectiveCwd : gitCwd(of: id)
+    /// Open `file` (confined to `root`) at `line` in the user's real editor, floating over the
+    /// window. Without `root` it is the session's checkout; `sessionId` is nil only for a shell
+    /// with no session open. There is one editor: a second file goes to it as a `:drop`, which
+    /// keeps unsaved text, and an editor that cannot be driven that way is left alone.
+    func openEditorOverlay(_ sessionId: String?, file: String, line: Int? = nil, root: String? = nil) {
+        LocalAnalytics.track("panel.editor", sessionId: sessionId)
+        if let reason = unavailable(.editor) {
+            errorMessage = "Can't open an editor. \(reason)"
+            return
+        }
+        let fallback = sessionId.flatMap {
+            file == "." ? (liveSession($0)?.meta ?? core.session($0))?.effectiveCwd : gitCwd(of: $0)
+        }
         guard let cwd = root ?? fallback else {
-            gitNoteBySession[id] = GitNote(ok: false, text: "No working directory for this session.")
-            return nil
+            errorMessage = "Couldn't open the editor: no working directory for this session."
+            return
+        }
+        guard let path = EditorRouting.confined(file, to: cwd) else {
+            errorMessage = "Couldn't open the file: it is outside the session's working directory."
+            return
+        }
+        hostWindow?.makeKeyAndOrderFront(nil) // a click in a popped-out terminal
+        if let open = editing {
+            if file == ".", open.root == cwd { return }
+            guard EditorRouting.canRetarget(command: editorCommandString()),
+                  let keys = EditorRouting.retargetKeys(path: path, line: line) else {
+                errorMessage = "\(open.file) is still open in the editor. Close it first."
+                return
+            }
+            open.pty.write(keys)
+            editing?.sessionId = sessionId
+            editing?.file = file
+            editing?.root = cwd
+            return
         }
         do {
-            return try core.openEditorPty(cwd: cwd, file: file, line: nil, cols: cols, rows: rows)
+            // Nominal size: the overlay resizes the pty to its real grid on appear.
+            let pty = try core.openEditorPty(cwd: cwd, file: file, line: line, cols: 80, rows: 24)
+            editing = EditorTarget(sessionId: sessionId, file: file, root: cwd, pty: pty)
         } catch {
-            let text: String
-            switch error {
-            case EphemeralPtyError.outsideWorkingDir: text = "File is outside the working directory."
-            case EphemeralPtyError.spawnFailed: text = "Couldn't launch the editor."
-            default: text = String(describing: error)
-            }
-            gitNoteBySession[id] = GitNote(ok: false, text: text)
-            return nil
+            errorMessage = "Couldn't open the editor: \(error)"
         }
     }
 
-    /// Open `file` in the user's real editor as the floating overlay (`EditorHost`).
-    /// Spawns the ephemeral pty now so the overlay binds a live pty; no-op if one's
-    /// already open or the spawn fails (`openEditor` sets a git note). The overlay
-    /// resizes the pty to its real grid on appear, so the seed cols/rows are nominal.
-    func openEditorOverlay(_ sessionId: String, file: String, root: String? = nil) {
-        guard editing == nil else { return }
-        if let pty = openEditor(sessionId, file: file, cols: 80, rows: 24, root: root) {
-            editing = EditorTarget(sessionId: sessionId, file: file, pty: pty)
-        } else if showingAgentMap {
-            errorMessage = gitNoteBySession[sessionId]?.text
-        }
+    /// Back: ask a vim-family editor to quit, which prompts inside it about unsaved text. Any
+    /// other editor stays up; it is never dropped from the screen with its process running.
+    func requestEditorClose() {
+        guard let editing, EditorRouting.canRetarget(command: editorCommandString()) else { return }
+        editing.pty.write(Array("\u{1c}\u{0e}:confirm qa\r".utf8))
     }
 
-    /// Dismiss the editor overlay (idempotent) and refresh the session's diff, since
-    /// the editor may have changed the file. Mirrors the web `onClose` → refetch.
+    /// Dismiss the editor overlay (idempotent), refresh the session's diff, since the editor
+    /// may have changed the file, and give typing back to the open session's terminal.
     func closeEditorOverlay(_ id: UUID) {
         guard let target = editing, target.id == id else { return }
         editing = nil
-        loadChanges(target.sessionId)
-        refocusMapSession(target.sessionId)
+        if let sessionId = target.sessionId { loadChanges(sessionId) }
+        if currentSessionId != nil { focusTerminal() } // never onto a covered terminal
     }
 
     // MARK: - Bottom terminal panel (per-workdir)
