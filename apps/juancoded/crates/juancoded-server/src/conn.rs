@@ -5463,6 +5463,7 @@ mod tests {
             land_deadline_ms: 3_000,
             submit_settle_ms: 50,
             submit_ms: 2_000,
+            confirm_ms: 6_000,
             poll_ms: 50,
             ..SeedTiming::default()
         };

@@ -293,7 +293,10 @@ impl ActivityDetector {
             self.could_be_footer(&scan) || (self.watchdog_demoted && !bytes.is_empty());
         let could_be_prompt = self.state == SessionActivity::WaitingInput
             || PROMPT_GATE.iter().any(|t| contains(&scan, t.as_bytes()));
-        if !could_be_footer && !could_be_prompt {
+        // Codex repaints only the cells that changed, so its footer can arrive as
+        // `to in`, a cursor move, `errupt)`: no byte token gates it, only the grid does.
+        let codex = self.provider == Some(ProviderId::Codex) && contains(bytes, b"\x1b[");
+        if !could_be_footer && !could_be_prompt && !codex {
             return Step {
                 transition: None,
                 armed: None,
@@ -301,7 +304,14 @@ impl ActivityDetector {
         }
 
         let screen = screen();
-        if could_be_footer && self.working(&screen) {
+        let codex_turn = codex && codex_working(&screen.bottom);
+        if !could_be_footer && !could_be_prompt && !codex_turn {
+            return Step {
+                transition: None,
+                armed: None,
+            };
+        }
+        if codex_turn || (could_be_footer && self.working(&screen)) {
             self.watchdog_demoted = false;
             let transition = self.transition(SessionActivity::Busy, false);
             return Step {
@@ -711,6 +721,18 @@ fn kimi_working(bottom: &str) -> bool {
     })
 }
 
+/// codex's status row, `• Working (12s • esc to interrupt)`, whatever verb it carries.
+/// Anchored on the bullet and the timer, because this is read on every idle repaint and a
+/// transcript that merely quotes the footer must not open a turn.
+fn codex_working(bottom: &str) -> bool {
+    bottom.lines().any(|line| {
+        line.trim_start().starts_with(['•', '◦'])
+            && collapse(line)
+                .to_lowercase()
+                .contains("s • esc to interrupt)")
+    })
+}
+
 /// cursor-agent paints `→ Add a follow-up … ctrl+c to stop` as its composer line for
 /// the whole turn (the `⠰⠳ Running 78k tokens` / `Thinking` spinner above it varies);
 /// an idle composer has no `ctrl+c to stop`. Read off the bottom band, so a transcript
@@ -986,6 +1008,27 @@ mod tests {
                 .transition,
             None
         );
+    }
+
+    /// Captured from codex 0.180.0: the previous frame already had a matching cell, so
+    /// the repaint skips it and `interrupt` never crosses the pty in one piece. Missing
+    /// it left a working codex reading idle, and the queue typed into the turn.
+    #[test]
+    fn a_codex_footer_painted_around_an_unchanged_cell_still_opens_a_turn() {
+        let paint = "\x1b[34;1H•\x1b[34;3H\x1b[2mWorking\x1b[22m \x1b[2m(0s\x1b[34;16H \x1b[34;15H•\x1b[34;17H\x1b[22m\x1b[1mesc\x1b[34;21H\x1b[22m\x1b[2mto in\x1b[34;27Herrupt)";
+        let working = "› go\n\n• Working (0s • esc to interrupt)\n\n› Ask Codex to do anything";
+        let mut det = ActivityDetector::for_provider(ProviderId::Codex);
+        let step = det.on_output(paint.as_bytes(), || ScreenText::new(working, working));
+        assert_eq!(
+            step.transition.map(|t| t.state),
+            Some(SessionActivity::Busy)
+        );
+
+        // Prose quoting the footer is not the footer.
+        let quoted = "• The footer says esc to interrupt while it works.\n› Ask Codex";
+        let mut det = ActivityDetector::for_provider(ProviderId::Codex);
+        let step = det.on_output(b"\x1b[Hx", || ScreenText::new(quoted, quoted));
+        assert_eq!((step.transition, step.armed), (None, None));
     }
 
     #[test]
@@ -1440,7 +1483,10 @@ mod tests {
             read_count += 1;
             quiet()
         });
-        assert_eq!(read_count, 0, "watchdog_demoted must clear once footer is gone");
+        assert_eq!(
+            read_count, 0,
+            "watchdog_demoted must clear once footer is gone"
+        );
     }
 
     #[test]

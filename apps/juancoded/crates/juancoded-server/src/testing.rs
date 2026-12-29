@@ -72,6 +72,19 @@ pub struct FakeChild {
     pub submit_ms: AtomicI64,
     /// A person starts typing the moment the core's paste arrives.
     pub human_types_after_paste: AtomicBool,
+    /// Draw the input box claude and codex do: this glyph between two rules, with a
+    /// submitted prompt echoed above it.
+    pub box_glyph: Option<&'static str>,
+    /// What the box shows under a submitted prompt, e.g. claude's `⎿  Queued` line.
+    pub under_echo: &'static str,
+    /// The CLI's event loop is stuck: input waits unread until [`FakeChild::resume`].
+    pub stalled: AtomicBool,
+    unread: Mutex<Vec<Vec<u8>>>,
+    boxed: Mutex<String>,
+    /// Prompts the CLI took, i.e. how many turns or queued inputs it was really given.
+    pub submitted: Mutex<Vec<String>>,
+    /// Report `submitted` as the CLI's transcript.
+    pub writes_transcript: AtomicBool,
     /// Every advisory published about this child, in order.
     pub stuck: Mutex<Vec<juancoded_state::StuckAlert>>,
     events: broadcast::Sender<SessionEvent>,
@@ -111,6 +124,13 @@ impl FakeChild {
             draft_ms: AtomicI64::new(0),
             submit_ms: AtomicI64::new(0),
             human_types_after_paste: AtomicBool::new(false),
+            box_glyph: None,
+            under_echo: "",
+            stalled: AtomicBool::new(false),
+            unread: Mutex::new(Vec::new()),
+            boxed: Mutex::new(String::new()),
+            submitted: Mutex::new(Vec::new()),
+            writes_transcript: AtomicBool::new(false),
             stuck: Mutex::new(Vec::new()),
             events,
         })
@@ -118,6 +138,57 @@ impl FakeChild {
 
     pub fn paint(&self, bytes: &[u8]) {
         self.model.lock().unwrap().feed(bytes);
+    }
+
+    /// Read everything that arrived during a stall in one go. A run of Enters read
+    /// together is text to claude 2.1, not a submission, which is what left prompts
+    /// sitting in the box.
+    pub fn resume(&self) {
+        self.stalled.store(false, Ordering::Relaxed);
+        let unread = std::mem::take(&mut *self.unread.lock().unwrap());
+        let enters = unread.iter().filter(|w| w.as_slice() == b"\r").count();
+        for data in unread.iter().filter(|w| w.as_slice() != b"\r") {
+            self.take_boxed(data);
+        }
+        if enters == 1 {
+            self.take_boxed(b"\r");
+        }
+    }
+
+    /// One write, as a CLI that draws its own input box takes it.
+    fn take_boxed(&self, data: &[u8]) {
+        let glyph = self.box_glyph.expect("only a boxed child gets here");
+        let mut text = self.boxed.lock().unwrap();
+        let mut echo = String::new();
+        if data == b"\r" {
+            if self.swallows_enter.load(Ordering::Relaxed) || text.is_empty() {
+                return;
+            }
+            let taken = std::mem::take(&mut *text);
+            echo = format!(
+                "{glyph} {}\n{}",
+                taken.replace('\n', "\n  "),
+                self.under_echo
+            );
+            self.submitted.lock().unwrap().push(taken);
+            if self.busy_on_enter.load(Ordering::Relaxed) {
+                self.busy.store(true, Ordering::Relaxed);
+            }
+        } else {
+            let pasted = String::from_utf8_lossy(data);
+            text.push_str(
+                pasted
+                    .trim_start_matches("\x1b[200~")
+                    .trim_end_matches("\x1b[201~"),
+            );
+        }
+        let rule = "─".repeat(80);
+        let shown = text.replace('\n', "\n  ");
+        let frame = format!("{echo}\n{rule}\n{glyph} {shown}\n{rule}\n  ? for shortcuts");
+        let mut model = self.model.lock().unwrap();
+        // Anchored at the bottom, where both CLIs keep their box.
+        model.feed(b"\x1b[2J\x1b[24;1H");
+        model.feed(frame.replace('\n', "\r\n").as_bytes());
     }
 
     pub fn written(&self) -> Vec<Vec<u8>> {
@@ -179,11 +250,24 @@ impl SessionsApi for FakeChild {
         (ms != 0).then_some(ms)
     }
 
+    fn prompt_taken(&self, _id: &str, text: &str, _since_ms: i64) -> bool {
+        self.writes_transcript.load(Ordering::Relaxed)
+            && self.submitted.lock().unwrap().iter().any(|p| p == text)
+    }
+
     fn input(&self, _id: &str, data: &[u8]) -> Result<(), StateError> {
         self.writes.lock().unwrap().push(data.to_vec());
         if data != b"\r" && self.human_types_after_paste.load(Ordering::Relaxed) {
             let at = juancoded_core::model::now_ms();
             self.draft_ms.store(at, Ordering::Relaxed);
+        }
+        if self.stalled.load(Ordering::Relaxed) {
+            self.unread.lock().unwrap().push(data.to_vec());
+            return Ok(());
+        }
+        if self.box_glyph.is_some() {
+            self.take_boxed(data);
+            return Ok(());
         }
         let mut model = self.model.lock().unwrap();
         if data == b"\r" && self.swallows_enter.load(Ordering::Relaxed) {

@@ -18,8 +18,8 @@
 //! three outcomes it gets is decided by evidence and not by how the failure felt:
 //!
 //! - `Delivered` when the bytes reached the agent and the turn started.
-//! - `Abandoned` only for [`SeedOutcome::Refused`], which the engine returns exactly
-//!   when no write ever succeeded. The occurrence goes back to pending at its own
+//! - `Abandoned` only for [`SeedOutcome::Refused`], which the engine returns when no
+//!   write ever succeeded, or when the CLI died holding the text before any Enter. The occurrence goes back to pending at its own
 //!   position with its own id, editable again.
 //! - `Discarded` for [`SeedOutcome::Failed`], where bytes went out and the delivery
 //!   still did not finish. Re-queueing that is how this area has previously shipped a
@@ -252,6 +252,7 @@ mod tests {
     use super::*;
     use crate::testing::FakeChild;
     use juancoded_cordis::services::queue::{ItemState, SessionQueues};
+    use juancoded_core::model::ProviderId;
     use std::sync::atomic::Ordering;
 
     fn fast() -> SeedTiming {
@@ -261,7 +262,10 @@ mod tests {
             land_ms: 300,
             land_deadline_ms: 900,
             submit_settle_ms: 10,
-            submit_ms: 600,
+            submit_ms: 300,
+            quiet_enter_ms: 300,
+            confirm_ms: 1_200,
+            max_enter_attempts: 3,
             poll_ms: 10,
             live_settle_ms: 300,
             ..SeedTiming::default()
@@ -389,8 +393,10 @@ mod tests {
             "{outcome:?}"
         );
         assert!(queue.snapshot("s").items.is_empty());
-        let mut expected = vec![crate::seed::paste_bytes("fixed synthetic marker", true)];
-        expected.extend((0..fast().max_enter_attempts).map(|_| b"\r".to_vec()));
+        let expected = vec![
+            crate::seed::paste_bytes("fixed synthetic marker", true),
+            b"\r".to_vec(),
+        ];
         assert_eq!(child.written(), expected);
         assert!(deliver_next(&sessions, &queue, "s", fast()).await.is_none());
         assert_eq!(
@@ -399,6 +405,143 @@ mod tests {
             "a later queue pass must not resend it"
         );
         assert_eq!(child.stuck.lock().unwrap().len(), 1);
+    }
+
+    const NOTE: &str = "[Session notification 3a816e7b]\n{\"state\":\"idle\"}\nall done";
+
+    /// A child drawing the box claude (`❯`) or codex (`›`) draws.
+    fn boxed(
+        provider: ProviderId,
+        glyph: &'static str,
+        under_echo: &'static str,
+    ) -> Arc<FakeChild> {
+        let mut child = FakeChild::new(true);
+        let script = Arc::get_mut(&mut child).unwrap();
+        script.provider = provider;
+        script.box_glyph = Some(glyph);
+        script.under_echo = under_echo;
+        child
+    }
+
+    /// juancode-q7ji: both CLIs keep a submitted prompt on screen right above the box,
+    /// echoed or listed as queued input. That used to read as text still in the box, so
+    /// a message the agent had taken was reported as never submitted.
+    #[tokio::test]
+    async fn a_prompt_shown_above_an_empty_box_was_submitted() {
+        for (provider, glyph, under) in [
+            (ProviderId::Codex, "›", ""),
+            (
+                ProviderId::Claude,
+                "❯",
+                "  ⎿  Queued · ctrl+x ctrl+s to send now",
+            ),
+        ] {
+            let child = boxed(provider, glyph, under);
+            let sessions = child.api();
+            let queue = queue();
+            queue.enqueue("s", Content::text(NOTE), "wire");
+            assert_eq!(
+                deliver_next(&sessions, &queue, "s", fast()).await,
+                Some(Delivery::Delivered),
+                "{provider:?}"
+            );
+            assert_eq!(*child.submitted.lock().unwrap(), vec![NOTE.to_string()]);
+            assert_eq!(child.written().len(), 2, "one paste, one Enter");
+        }
+    }
+
+    /// juancode-q7ji: a CLI on a loaded machine reads nothing for a while. Its Enter is
+    /// unread, not lost, and claude takes a run of them read together as text, which left
+    /// the message sitting in the box until somebody opened the pane.
+    #[tokio::test]
+    async fn a_stalled_cli_gets_one_enter_and_submits_once_when_it_wakes() {
+        // The second stall outlasts the quiet gap, so Enters do pile up and are
+        // swallowed: the prompt is then visibly in the box, and one more submits it.
+        for (stall_ms, quiet_enter_ms) in [(700, 5_000), (700, 300)] {
+            let child = boxed(ProviderId::Claude, "❯", "");
+            child.stalled.store(true, Ordering::Relaxed);
+            child.busy_on_enter.store(true, Ordering::Relaxed);
+            let sessions = child.api();
+            let queue = queue();
+            queue.enqueue("s", Content::text(NOTE), "wire");
+            let waker = child.clone();
+            let wake = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(stall_ms)).await;
+                waker.resume();
+            });
+            let timing = SeedTiming {
+                land_ms: 50,
+                quiet_enter_ms,
+                submit_ms: 200,
+                confirm_ms: 4_000,
+                max_enter_attempts: 6,
+                ..fast()
+            };
+            let outcome = deliver_next(&sessions, &queue, "s", timing).await;
+            wake.await.unwrap();
+            assert_eq!(outcome, Some(Delivery::Delivered));
+            assert_eq!(*child.submitted.lock().unwrap(), vec![NOTE.to_string()]);
+            let enters = child.written().iter().filter(|w| *w == b"\r").count();
+            assert_eq!(child.written().len() - enters, 1, "pasted once");
+            if quiet_enter_ms > stall_ms {
+                assert_eq!(enters, 1, "an unanswered Enter is not repeated");
+            } else {
+                assert!(enters > 1);
+            }
+        }
+    }
+
+    /// The transcript settles it when the screen cannot: this box has a glyph the engine
+    /// does not know, and the submitted text is still in the bottom rows.
+    #[tokio::test]
+    async fn the_transcript_proves_a_submission_the_screen_does_not() {
+        for proven in [true, false] {
+            let child = boxed(ProviderId::Claude, "?", "");
+            child.writes_transcript.store(proven, Ordering::Relaxed);
+            let sessions = child.api();
+            let queue = queue();
+            queue.enqueue("s", Content::text(NOTE), "wire");
+            let outcome = deliver_next(&sessions, &queue, "s", fast()).await;
+            assert_eq!(outcome == Some(Delivery::Delivered), proven, "{outcome:?}");
+            assert_eq!(child.submitted.lock().unwrap().len(), 1);
+        }
+    }
+
+    /// What happens to the session between the paste and the Enter decides the message:
+    /// a CLI that died took the box with it, so the message is still ours to deliver, and
+    /// a dialog that opened must not be answered by our Enter.
+    #[tokio::test]
+    async fn no_enter_goes_to_a_dead_cli_or_an_open_dialog() {
+        for dies in [true, false] {
+            let child = FakeChild::new(true);
+            let sessions = child.api();
+            let queue = queue();
+            queue.enqueue("s", Content::text(NOTE), "wire");
+            let after = child.clone();
+            let change = tokio::spawn(async move {
+                while after.written().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                if dies {
+                    after.running.store(false, Ordering::Relaxed);
+                } else {
+                    after.waiting.store(true, Ordering::Relaxed);
+                }
+            });
+            let timing = SeedTiming {
+                submit_settle_ms: 200,
+                ..fast()
+            };
+            let outcome = deliver_next(&sessions, &queue, "s", timing).await;
+            change.await.unwrap();
+            assert_eq!(child.written().len(), 1, "no Enter");
+            if dies {
+                assert_eq!(outcome, Some(Delivery::Abandoned));
+                assert_eq!(queue.snapshot("s").items.len(), 1);
+            } else {
+                assert!(matches!(outcome, Some(Delivery::Discarded { .. })));
+            }
+        }
     }
 
     /// The anti-duplicate-paste guard. A payload that landed in the box but has not

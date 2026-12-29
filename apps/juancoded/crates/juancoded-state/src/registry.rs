@@ -23,7 +23,7 @@
 //! 16 KB here and parse was never the lag source, so batching would trade a real
 //! latency floor for an imaginary saving.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -49,7 +49,7 @@ use juancoded_core::pty::{AdoptSpec, PtyEvent, PtyHandle, SpawnSpec};
 use juancoded_core::usage::UsageFold;
 use juancoded_core::worktree;
 use juancoded_persistence::{discovery, QueuedMessage, Scrollback, SearchHit, SessionStore};
-use juancoded_transcripts::TranscriptRecord;
+use juancoded_transcripts::{TranscriptEvent, TranscriptRecord};
 use juancoded_vt::{ScreenPeek, Snapshot};
 
 use crate::grid::{ClientId, GridState, ResizeOutcome};
@@ -388,7 +388,13 @@ struct LiveSignals {
     /// non-idle. `activity` is a snapshot; a whole turn can begin and end between two
     /// sweeps and leave it reading idle.
     last_busy_ms: AtomicI64,
+    /// The newest prompts the CLI wrote to its own transcript, and when: proof that a
+    /// delivery was taken, whatever the screen shows.
+    prompts: Mutex<VecDeque<(i64, String)>>,
 }
+
+/// How many recent prompts a session remembers for [`SessionRegistry::prompt_taken`].
+const RECENT_PROMPTS: usize = 8;
 
 struct LiveSession {
     meta: Mutex<SessionMeta>,
@@ -1675,6 +1681,23 @@ impl SessionRegistry {
         (ms != 0).then_some(ms)
     }
 
+    /// Whether the CLI's own transcript shows it took `text` as a prompt at or after
+    /// `since_ms`. Contained rather than equal: claude wraps a paste in its own tag.
+    pub fn prompt_taken(&self, id: &str, text: &str, since_ms: i64) -> bool {
+        // Whitespace is reflowed by the CLIs, and a long prompt is clamped on the way in.
+        let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let wanted: String = squash(text).chars().take(2_000).collect();
+        !wanted.is_empty()
+            && self.get(id).is_some_and(|live| {
+                live.signals
+                    .prompts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|(at, prompt)| *at >= since_ms && squash(prompt).contains(&wanted))
+            })
+    }
+
     /// The one resize path. Arbitrates, writes the pty and the grid together, and
     /// reports which of the three outcomes happened.
     pub fn resize(&self, id: &str, owner: ClientId, cols: u16, rows: u16) -> ResizeOutcome {
@@ -2718,6 +2741,20 @@ impl SessionRegistry {
             if meta.status != SessionStatus::Running {
                 return;
             }
+        }
+        {
+            let mut prompts = live
+                .signals
+                .prompts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for record in records {
+                if let TranscriptEvent::TurnStart { prompt } = &record.event {
+                    prompts.push_back((record.at_ms.unwrap_or_else(now_ms), prompt.clone()));
+                }
+            }
+            let excess = prompts.len().saturating_sub(RECENT_PROMPTS);
+            prompts.drain(..excess);
         }
         let (step, prev) = {
             let mut det = live.activity.lock().unwrap_or_else(|e| e.into_inner());

@@ -137,3 +137,26 @@ async fn an_exited_session_is_not_revived_busy_by_the_last_records_of_its_final_
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(h.sessions.activity(&id), Some(SessionActivity::Idle));
 }
+
+/// A delivery asks this before it calls a message lost: claude wraps a paste in a tag of
+/// its own, and an identical prompt from before the paste proves nothing.
+#[tokio::test]
+async fn a_prompt_in_the_transcript_is_proof_it_was_taken_since_a_given_moment() {
+    let h = Harness::new("transcript-prompt-taken");
+    let cwd = h.dir.to_string_lossy().into_owned();
+    let id = h.create(&cwd, 80, 24, 1).await;
+    let mut taken = record(
+        &id,
+        0,
+        TranscriptEvent::TurnStart {
+            prompt: "<pasted_content id=\"aa\">\nship  it\nnow\n</pasted_content>".into(),
+        },
+    );
+    taken.at_ms = Some(1_000);
+    h.sessions.on_transcript(&id, &[taken]);
+
+    assert!(h.sessions.prompt_taken(&id, "ship it\nnow", 1_000));
+    assert!(!h.sessions.prompt_taken(&id, "ship it\nnow", 1_001));
+    assert!(!h.sessions.prompt_taken(&id, "ship it later", 0));
+    assert!(!h.sessions.prompt_taken(&id, "  ", 0));
+}

@@ -20,9 +20,9 @@
 //! not painting an input box. Swift gives up there and never sends the Enter. Here a
 //! screen that has not moved at all since the paste is read as "this child echoes
 //! nothing", and the Enter goes anyway with the submission confirmed against the
-//! child's own output instead. Codex and Cursor are stricter: their idle redraws can
-//! look like that output, so an unverified paste needs the activity classifier's turn
-//! signal.
+//! child's own output instead. Claude, Codex and Cursor are stricter: their idle redraws
+//! can look like that output, so an unverified paste needs a turn, the CLI's own
+//! `working` report, or its transcript.
 //! What is never done is the thing the Swift bugs
 //! (juancode-8sta, juancode-g4id) were about: a re-paste. A written paste may have
 //! reached the CLI whatever the screen does next, so it goes out exactly once.
@@ -80,8 +80,9 @@ pub enum SeedOutcome {
     Submitted {
         verified_land: bool,
     },
-    /// Stopped before any byte reached the pty. Nothing is on screen that was not
-    /// there before, so a caller may safely act as though the delivery never started.
+    /// Stopped before any byte reached the pty, or before the first Enter in a CLI that
+    /// then died with its input box. Nothing of it is left anywhere, so a caller may
+    /// safely act as though the delivery never started.
     Refused {
         reason: String,
     },
@@ -177,10 +178,15 @@ pub struct SeedTiming {
     /// Gap between the paste's end marker and the submitting Enter, so the CR is not
     /// swallowed as a literal newline by a still-open paste.
     pub submit_settle_ms: u64,
-    /// Per-attempt budget to confirm the Enter submitted.
+    /// The gap before another Enter when the prompt is visibly still in the box.
     pub submit_ms: u64,
+    /// The gap before another Enter when the CLI has painted nothing since the last one.
+    pub quiet_enter_ms: u64,
+    /// Total budget for the submission to be confirmed. Long, because a CLI on a loaded
+    /// machine has been seen to stall for over two minutes and then take the prompt.
+    pub confirm_ms: u64,
     pub poll_ms: u64,
-    /// Enter attempts before the delivery is called failed.
+    /// Most Enters one delivery may press.
     pub max_enter_attempts: usize,
     /// Rows of the bottom of the screen treated as the input box.
     pub input_rows: usize,
@@ -193,11 +199,13 @@ impl Default for SeedTiming {
             live_settle_ms: 2_000,
             ready_poll_ms: 200,
             land_ms: 2_000,
-            land_deadline_ms: 24_000,
+            land_deadline_ms: 60_000,
             submit_settle_ms: 200,
             submit_ms: 4_000,
+            quiet_enter_ms: 30_000,
+            confirm_ms: 180_000,
             poll_ms: 150,
-            max_enter_attempts: 3,
+            max_enter_attempts: 6,
             input_rows: 16,
         }
     }
@@ -291,6 +299,7 @@ pub async fn deliver_text(
         || Evidence::read(&sessions, id, &signatures, timing.input_rows).exceeds(&baseline);
     let footer_chips = || occurrences(&bottom(&sessions, id, timing.input_rows), &[]);
     let chips_before = footer_chips();
+    let working_before = says_working(&sessions, id);
 
     // 2) Paste exactly once, then confirm it landed. Nothing on screen proves a
     // written paste was lost, so it is never written again. A screen exactly as it
@@ -338,58 +347,142 @@ pub async fn deliver_text(
     // Chips are counted, not just looked for: an earlier turn's `[Image #1]` in the
     // transcript must neither block this submission nor stand in for it.
     let chips_at_land = footer_chips();
-    let repaint_is_not_a_turn = matches!(provider, Some(ProviderId::Codex | ProviderId::Cursor));
-    for attempt in 1..=timing.max_enter_attempts {
+    let repaint_is_not_a_turn = matches!(
+        provider,
+        Some(ProviderId::Claude | ProviderId::Codex | ProviderId::Cursor)
+    );
+    let box_holds = |shown: &str| occurrences(shown, &signatures) > 0;
+    // Whether the box has been read holding the prompt, and for how many polls in a row
+    // the prompt has been gone: one poll can catch a repaint half way.
+    let mut gone = 0;
+    let taken = |at_enter: &str, in_box: &mut bool, gone: &mut u32| {
+        if sessions.activity(id) == Some(SessionActivity::Busy)
+            || (!working_before && says_working(&sessions, id))
+            || sessions.prompt_taken(id, trimmed, paste_at)
+        {
+            return true;
+        }
+        let shown = screen(&sessions, id);
+        let left = match composer(&shown) {
+            Some(text) if box_holds(&text) => {
+                *in_box = true;
+                false
+            }
+            // Submitted text stays on screen above the box, echoed or listed as queued
+            // input, so once the box itself can be read only the box counts.
+            Some(_) if *in_box => true,
+            _ if verified_land => {
+                // A tall prompt in cursor-agent's composer shows only its tail.
+                let footer = bottom(&sessions, id, timing.input_rows);
+                !signatures.iter().any(|sig| region_contains(&footer, sig))
+                    && (chips_at_land <= chips_before || footer_chips() < chips_at_land)
+            }
+            // A real TUI redraws its status line, its composer or a startup paint
+            // without taking a turn; only a bare child's repaint is its answer.
+            _ => !repaint_is_not_a_turn && shown != at_enter,
+        };
+        *gone = if left { *gone + 1 } else { 0 };
+        *gone >= GONE_POLLS
+    };
+
+    let mut at_enter = screen(&sessions, id);
+    let mut in_box = composer(&at_enter).is_some_and(|text| box_holds(&text));
+    let mut enters = 0;
+    let mut since_enter = 0;
+    let mut waited = 0;
+    loop {
         if !sessions.is_running(id) {
+            // Before the first Enter the prompt only ever existed in the box that died
+            // with the CLI, so a queue may type it into the next one.
             return SeedOutcome::stopped(
-                wrote,
+                enters > 0 || !(guards_draft && bracketed),
                 "the session exited before the prompt was submitted",
             );
         }
+        let typing = guards_draft && sessions.human_draft(id).is_some_and(|at| at >= paste_at);
         // A person who started typing after our paste owns the box now: an Enter
         // would submit their half-typed text along with ours.
-        if guards_draft && sessions.human_draft(id).is_some_and(|at| at >= paste_at) {
+        if typing && enters == 0 {
             return SeedOutcome::stopped(
                 wrote,
                 "a person started typing during the delivery; Enter was not pressed on their draft",
             );
         }
-        let at_enter = screen(&sessions, id);
-        debug!(session = id, attempt, "seed: enter");
-        if let Err(e) = sessions.input(id, b"\r") {
-            return SeedOutcome::stopped(wrote, format!("the pty refused the Enter: {e}"));
+        let shown = screen(&sessions, id);
+        let boxed = composer(&shown).is_some_and(|text| box_holds(&text));
+        // An unanswered Enter is not a lost one. A CLI that has painted nothing since is
+        // stalled with it still unread, and claude reads a pile of them as one chunk of
+        // text that submits nothing, so it gets a much longer gap. One that repainted
+        // gets another only while the prompt is visibly still unsent.
+        let due = if enters == 0 {
+            true
+        } else if shown == at_enter {
+            since_enter >= timing.quiet_enter_ms
+        } else {
+            since_enter >= timing.submit_ms
+                && (boxed || (!in_box && verified_land && composer(&shown).is_none()))
+        };
+        // An open dialog would take the Enter as its answer.
+        let dialog = !boxed && sessions.activity(id) == Some(SessionActivity::WaitingInput);
+        if due && !typing && !dialog && enters < timing.max_enter_attempts {
+            enters += 1;
+            since_enter = 0;
+            debug!(session = id, attempt = enters, "seed: enter");
+            at_enter = shown;
+            if let Err(e) = sessions.input(id, b"\r") {
+                return SeedOutcome::stopped(
+                    enters > 1 || !(guards_draft && bracketed),
+                    format!("the pty refused the Enter: {e}"),
+                );
+            }
         }
-        wrote = true;
-        let submitted = wait_until(timing.submit_ms, timing.poll_ms, || {
-            if sessions.activity(id) == Some(SessionActivity::Busy) {
-                return true;
-            }
-            if verified_land {
-                // The prompt leaving the box is the submission, and only the box
-                // counts: a transcript above it keeps the text on screen forever.
-                // A tall prompt in cursor-agent's composer shows only its tail.
-                let footer = bottom(&sessions, id, timing.input_rows);
-                !signatures.iter().any(|sig| region_contains(&footer, sig))
-                    && (chips_at_land <= chips_before || footer_chips() < chips_at_land)
-            } else {
-                // Codex redraws its empty input during startup, and cursor-agent its
-                // composer and footer, without taking a turn.
-                !repaint_is_not_a_turn && screen(&sessions, id) != at_enter
-            }
-        })
-        .await;
-        if submitted {
+        if waited >= timing.confirm_ms {
+            break;
+        }
+        sleep_ms(timing.poll_ms).await;
+        waited += timing.poll_ms;
+        since_enter += timing.poll_ms;
+        if enters > 0 && taken(&at_enter, &mut in_box, &mut gone) {
             return SeedOutcome::Submitted { verified_land };
         }
     }
+    let boxed = composer(&screen(&sessions, id)).is_some_and(|text| box_holds(&text));
     SeedOutcome::stopped(
         wrote,
-        if repaint_is_not_a_turn && !verified_land {
-            "the prompt did not echo and its submission was not confirmed"
-        } else {
+        if boxed || verified_land {
             "the prompt stayed in the input box; it was never submitted"
+        } else {
+            "the prompt did not echo and its submission was not confirmed"
         },
     )
+}
+
+/// Polls in a row the prompt must be gone from the box before that counts as submitted.
+const GONE_POLLS: u32 = 3;
+
+/// Whether the CLI itself reports (OSC 7501) that its main turn is running. Only the
+/// record with no id: claude keeps child records working for background tasks.
+fn says_working(sessions: &Arc<dyn SessionsApi>, id: &str) -> bool {
+    sessions
+        .program_status(id)
+        .iter()
+        .any(|r| r.id.is_empty() && r.state == "working")
+}
+
+/// The text in the CLI's input box: what claude and codex draw between the last two
+/// horizontal rules, opened by their prompt glyph. `None` when the screen shows no such
+/// box, because a dialog replaced it or this CLI draws another kind.
+fn composer(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let rule = |line: &&str| {
+        let line = line.trim();
+        // A session label can sit inside claude's top rule.
+        line.starts_with('─') && line.matches('─').count() * 2 >= line.chars().count()
+    };
+    let bottom = lines.iter().rposition(rule)?;
+    let top = lines[..bottom].iter().rposition(rule)?;
+    let text = lines[top + 1..bottom].join("\n");
+    text.trim_start().starts_with(['❯', '›']).then_some(text)
 }
 
 /// The bytes one paste is made of: bracketed for a CLI that reads the markers, plain
@@ -496,12 +589,15 @@ pub fn normalize(s: &str) -> String {
 struct Evidence {
     grid: usize,
     footer: usize,
+    composer: usize,
 }
 
 impl Evidence {
     fn read(sessions: &Arc<dyn SessionsApi>, id: &str, signatures: &[String], rows: usize) -> Self {
+        let shown = screen(sessions, id);
         Self {
-            grid: occurrences(&screen(sessions, id), signatures),
+            grid: occurrences(&shown, signatures),
+            composer: composer(&shown).map_or(0, |text| occurrences(&text, signatures)),
             footer: occurrences(&bottom(sessions, id, rows), signatures),
         }
     }
@@ -511,7 +607,7 @@ impl Evidence {
     /// messages with the same prefix, and reading those as this one landing is how a
     /// delivery pressed Enter on an empty box and called it submitted.
     fn exceeds(&self, before: &Self) -> bool {
-        self.grid > before.grid || self.footer > before.footer
+        self.grid > before.grid || self.footer > before.footer || self.composer > before.composer
     }
 }
 
@@ -633,7 +729,10 @@ mod tests {
             land_ms: 300,
             land_deadline_ms: 900,
             submit_settle_ms: 10,
-            submit_ms: 600,
+            submit_ms: 300,
+            quiet_enter_ms: 300,
+            confirm_ms: 1_200,
+            max_enter_attempts: 3,
             poll_ms: 10,
             live_settle_ms: 300,
             ..SeedTiming::default()
@@ -758,7 +857,8 @@ mod tests {
     async fn a_child_that_echoes_nothing_is_still_submitted_exactly_once() {
         // The dispatch case that used to stall: nothing paints the paste back, so a
         // land check alone would wait out its deadline and never send the Enter.
-        let child = FakeChild::new(false);
+        let mut child = FakeChild::new(false);
+        Arc::get_mut(&mut child).unwrap().provider = ProviderId::Opencode;
         let outcome = deliver_seed(child.api(), "fake", "run the suite", fast()).await;
         assert_eq!(
             outcome,
@@ -793,12 +893,10 @@ mod tests {
         assert_eq!(child.activity("fake"), Some(SessionActivity::Idle));
         assert!(screen(&child.api(), "fake").contains("Ask Codex"));
         assert!(!screen(&child.api(), "fake").contains(prompt));
-        let mut expected = vec![paste_bytes(prompt, true)];
-        expected.extend((0..fast().max_enter_attempts).map(|_| b"\r".to_vec()));
         assert_eq!(
             child.written(),
-            expected,
-            "a repaint must never trigger a re-paste"
+            vec![paste_bytes(prompt, true), b"\r".to_vec()],
+            "a repaint triggers neither a re-paste nor an Enter on an empty box"
         );
     }
 
@@ -1037,7 +1135,7 @@ mod tests {
             panic!("{outcome:?}")
         };
         assert!(reason.contains("pasted once"), "{reason}");
-        // The real elapsed time, not the 24s default deadline nor a fixed figure.
+        // The real elapsed time, not the default deadline nor a fixed figure.
         let secs: f64 = reason
             .split(" after ")
             .nth(1)
@@ -1182,6 +1280,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_input_box_is_what_sits_between_the_last_two_rules() {
+        let rule = "─".repeat(40);
+        // Claude 2.1.358 with a message queued mid-turn, and codex 0.180.0 mid-turn.
+        let claude = format!("❯ do it\n  ⎿  Queued · ctrl+x ctrl+s to send now\n\n── notes ──{rule}\n❯\u{a0}Press up to edit queued messages\n{rule}\n  esc to interrupt");
+        assert_eq!(
+            composer(&claude).as_deref(),
+            Some("❯\u{a0}Press up to edit queued messages")
+        );
+        let codex = format!("{rule}\n› old\n{rule}\n› do it\n◦ Working (0s • esc to interrupt)\n{rule}\n› first\n  second\n{rule}\n  GPT");
+        assert_eq!(composer(&codex).as_deref(), Some("› first\n  second"));
+        // A dialog in the box's place, and a screen with no box at all.
+        assert_eq!(composer(&format!("{rule}\n Trust?\n{rule}")), None);
+        assert_eq!(composer("❯ do it\n  done"), None);
+    }
+
     #[tokio::test]
     async fn whitespace_is_not_a_prompt_and_writes_nothing() {
         let child = FakeChild::new(true);
@@ -1241,6 +1355,7 @@ mod tests {
             land_deadline_ms: 3_000,
             submit_settle_ms: 50,
             submit_ms: 2_000,
+            confirm_ms: 6_000,
             poll_ms: 50,
             ..SeedTiming::default()
         };
