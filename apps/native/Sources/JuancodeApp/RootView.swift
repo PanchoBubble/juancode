@@ -59,6 +59,7 @@ private struct GlobalToolbarHost: View {
                 if model.showingAgentMap {
                     ToolbarItem(placement: .primaryAction) {
                         HStack(spacing: 8) {
+                            ChainVisitChip()
                             AgentMapToolbar()
                             ToolsMenu()
                         }
@@ -1055,6 +1056,30 @@ private struct SidebarColumn: View {
     }
 }
 
+/// The way back to the chain, and out of it, while one of its sessions is showing in
+/// the panel. In the titlebar, so it never takes height from the terminal.
+private struct ChainVisitChip: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Shortcuts.self) private var shortcuts
+
+    var body: some View {
+        if !model.chainCoversMap, let open = model.chainView, let chain = model.chains[open.slug] {
+            HStack(spacing: 4) {
+                Button { model.selectChainOverview() } label: {
+                    ChainBadge(chain: chain, opens: false, size: 11)
+                }
+                .help("Show the \(chain.name) overview")
+                Button { model.exitChain() } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                }
+                .accessibilityLabel("Leave chain")
+                .help("Leave the chain and go back to where you were (\(shortcuts.binding(for: .toggleChain).display))")
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
 /// Shared shell navigation. Use the existing destinations so history, PTYs and
 /// split/sidebar state survive switching between the map and terminal.
 private struct WorkspaceViewSwitcher: View {
@@ -1064,7 +1089,7 @@ private struct WorkspaceViewSwitcher: View {
         HStack(spacing: 2) {
             WorkspaceIconButton(label: "Map", systemImage: "point.3.connected.trianglepath.dotted",
                                 isSelected: model.showingAgentMap) {
-                if !model.showingAgentMap { model.openAgentMap() }
+                model.openAgentMap()
             }
             WorkspaceIconButton(label: "Terminal", systemImage: "terminal",
                                 isSelected: !model.showingAgentMap) {
@@ -4045,38 +4070,29 @@ struct DetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The open chain and its showing member, while a chain view is open.
-    private var openChain: (chain: Chain, member: ChainMember?)? {
-        guard let open = model.chainView, let chain = model.chains[open.slug] else { return nil }
-        return (chain, open.selected.flatMap { chain.member($0) })
-    }
-
-    /// A chain tab that is not a live session pane, drawn as a card over the content.
-    private func chainCard(_ member: ChainMember?) -> ChainMember? {
-        guard let member else { return nil }
-        if member.kind != .session { return member }
-        if model.isOracleSession(member.ref) { return member }
-        return model.sessions.contains { $0.id == member.ref } ? nil : member
+    /// The chain view over Agents at work: its tab strip, then the overview or the
+    /// showing member's card. It overlays the map, so the panel's terminal keeps its size.
+    @ViewBuilder
+    private var chainOverlay: some View {
+        if model.chainCoversMap, let open = model.chainView, let chain = model.chains[open.slug] {
+            let member = open.selected.flatMap { chain.member($0) }
+            VStack(spacing: 0) {
+                ChainTabStrip(chain: chain, selected: member?.memberRef)
+                Divider()
+                if let member {
+                    ChainMemberCard(member: member).id(member.memberRef)
+                } else {
+                    ChainOverviewView(chain: chain).id(chain.slug)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     var body: some View {
-        let chain = openChain
         let overlayAnimation = WorkspaceOverlayMotion.animation(reduceMotion: reduceMotion)
         let showingSavedOutput = !model.showingAgentMap && model.savedOutput != nil
-        // The chain strip sits above the content rather than in the
-        // ZStack, and the ZStack keeps its place in this VStack whether or not a chain
-        // is open, so opening one never remounts the session container below.
-        VStack(spacing: 0) {
-            if let chain {
-                ChainTabStrip(chain: chain.chain, selected: chain.member?.memberRef)
-                Divider()
-            }
-            if let chain, chain.member == nil {
-                ChainOverviewView(chain: chain.chain)
-            } else {
-                content(chainCard: chainCard(chain?.member), overlayAnimation: overlayAnimation)
-            }
-        }
+        content(overlayAnimation: overlayAnimation)
         .overlay(alignment: .trailing) {
             ZStack(alignment: .trailing) {
                 if !model.showingAgentMap, let item = model.savedOutput {
@@ -4091,7 +4107,7 @@ struct DetailView: View {
         }
     }
 
-    private func content(chainCard: ChainMember?, overlayAnimation: Animation?) -> some View {
+    private func content(overlayAnimation: Animation?) -> some View {
         // The GitHub view overlays the session content in a ZStack rather than
         // replacing it: the container underneath must stay MOUNTED so the
         // keep-alive terminal panes survive (juancode-073, juancode-2t6).
@@ -4113,7 +4129,7 @@ struct DetailView: View {
                 // create keeps it mounted under the placeholder for the same reason:
                 // remounting rebuilt every pooled pane, and their focus-on-appear
                 // raced the new session's.
-                SessionContainer(meta: meta, chromeShown: pending == nil && chainCard == nil
+                SessionContainer(meta: meta, chromeShown: pending == nil
                                  && !model.showingGitHub && !model.showingBeads && !model.showingBrief && !model.showingAgentMap
                                  && model.designs.shown == nil && !model.showingDiffReview)
                     .opacity(pending == nil ? 1 : 0)
@@ -4127,10 +4143,6 @@ struct DetailView: View {
             }
             if let pending {
                 PendingSessionCard(pending: pending)
-            }
-            if let chainCard {
-                ChainMemberCard(member: chainCard)
-                    .id(chainCard.memberRef)
             }
             if model.showingGitHub {
                 GitHubView()
@@ -4159,7 +4171,10 @@ struct DetailView: View {
             if model.showingAgentMap {
                 AgentMapView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.terminalDropsAllowed, !model.chainCoversMap)
                     .zIndex(4)
+                chainOverlay
+                    .zIndex(4.5)
             }
             // Over the map, the map draws it under its own top bar (juancode-l4im.46).
             if let shown = model.designs.shown, !model.showingAgentMap {

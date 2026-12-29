@@ -45,7 +45,7 @@ import JuancodeDesktop
 
         await Nap.ms(100) // the chain book arrives on the next main-actor turn
         app.toggleChainForSelection()
-        #expect(app.chainView?.slug == "work" && app.chainView?.returnTo == "b")
+        #expect(app.chainView?.slug == "work" && app.chainView?.returnTo.mapSession == "b")
 
         let (review, _) = open("b")
         performShortcut(.openChangesForCurrentSession, model: review, oracle: OracleModel(app: review))

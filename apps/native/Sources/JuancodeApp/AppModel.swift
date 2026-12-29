@@ -177,9 +177,6 @@ final class AppModel {
             defer { if !clearingSelectionBehindMap { endNavigationChange() } }
             // A session past the load limit, opened by id (search, deep link, ⌘-click).
             if let sel = selection { ensureLoaded([sel]) }
-            // A chain view follows a sidebar click onto one of its sessions, and closes
-            // on a click anywhere else.
-            if selection != oldValue { followSelectionIntoChain() }
             // Viewing a session clears its pending turn-end notification (and the
             // Dock badge count it contributed).
             if let sel = selection { clearUnread(sel) }
@@ -228,11 +225,11 @@ final class AppModel {
 
     /// The one session shortcuts, menus and background work act on: the
     /// session panel's on Agents at work, `selection` in the terminal view. Nil with no panel
-    /// open, or while the Assistant, Tickets, a design or a saved output covers it; never the
-    /// covered `selection`.
+    /// open, or while the Assistant, Tickets, a design, a saved output or the chain view covers
+    /// it; never the covered `selection`.
     var currentSessionId: String? {
         guard showingAgentMap else { return selection }
-        guard savedOutputId == nil else { return nil }
+        guard savedOutputId == nil, !chainCoversMap else { return nil }
         switch agentMapActivePanel {
         case .assistant, .tickets, .designs: return nil
         case .prs, nil: return mapPanelSessionId
@@ -502,7 +499,11 @@ final class AppModel {
             if showingAgentMap {
                 showingGitHub = false; showingBeads = false; showingBrief = false; showingDiffReview = false
                 clearUnreadOnMap()
-            } else { agentMapHoveredSession = nil }
+            } else {
+                agentMapHoveredSession = nil
+                // The chain view lives on the map, so leaving the map leaves it.
+                if chainView != nil { chainView = nil }
+            }
         }
     }
     /// The full-width diff-review panel (DiffReviewPanel.swift, juancode-a5j): the
@@ -1433,12 +1434,12 @@ final class AppModel {
 
     func openBrief() { showingBrief = true }
 
-    /// Shows the Agents at work map over the detail area; an open chain view closes first,
-    /// since it replaces the content the map overlays.
+    /// Shows the Agents at work map over the detail area; asked for while a chain view
+    /// covers it, the chain view closes.
     func openAgentMap() {
         beginNavigationChange()
         defer { endNavigationChange() }
-        exitChain()
+        chainView = nil
         showingAgentMap = true
     }
 
@@ -1468,7 +1469,7 @@ final class AppModel {
         // Opening a session from the plain map overview (e.g. startup or after closing a panel)
         // skips pushing the empty overview between session visits so Back steps session-to-session.
         if previous.agentMap && current.agentMap
-            && previous.agentMapSession == nil && !previous.review && previous.design == nil
+            && previous.agentMapSession == nil && !previous.review && previous.design == nil && previous.chain == nil
             && current.agentMapSession != nil {
             navHistory.recordSkippingPrevious(entering: current)
             return
@@ -1580,7 +1581,7 @@ final class AppModel {
         suppressTerminalAutoFocus = false
         // The map can host a different PTY from the covered Sessions destination.
         if showingAgentMap {
-            agentMapPanelKeys?.handle(.focusTerminal)
+            if !chainCoversMap { agentMapPanelKeys?.handle(.focusTerminal) }
             return
         }
         if let selection {
@@ -7047,9 +7048,10 @@ final class AppModel {
             errorMessage = "This is a closed editor tab from an older version, not an agent session, so there is nothing to show."
             return
         }
+        followChain(to: pebble.id)
         workspaceEntry.surface = nil
         savedOutputId = nil
-        openAgentMap()
+        if !showingAgentMap { openAgentMap() } // a chain member keeps its chain
         if agentMapHiddenProject(pebble.id) != nil {
             revealOnAgentMap(pebble.id)
         } else {
@@ -7219,13 +7221,16 @@ final class AppModel {
         case let .session(id):
             // History rows also open in the map panel, without pinning them back onto the canvas.
             guard let pebble = sessionOnAgentMap(id) else { return false }
+            followChain(to: pebble.id)
             agentMapSidebarSession = id
             agentMapSidebarRequest = .session(pebble.id)
         case let .chain(slug):
             guard !MapNavigation.members(ofChain: slug, in: map).isEmpty else { return false }
+            chainView = nil
             agentMapSidebarRequest = pick
         case let .project(root):
             guard mapStore.groups.contains(where: { $0.project == root }) else { return false }
+            chainView = nil
             agentMapSidebarRequest = pick
         }
         return true
@@ -7243,6 +7248,7 @@ final class AppModel {
 
     func agentMap(_ command: AgentMapCommand) {
         if !showingAgentMap { openAgentMap() }
+        chainView = nil // what the command shows is under the chain view
         agentMapCommand = command
     }
 
@@ -7326,6 +7332,7 @@ final class AppModel {
         guard showingAgentMap,
               let pebble = agentMap.sessions.first(where: { $0.id == sessionId || $0.predecessors.contains(sessionId) })
         else { return false }
+        followChain(to: pebble.id)
         agentMapFocusRequest = pebble.id
         return true
     }
@@ -7337,6 +7344,7 @@ final class AppModel {
         NSApp.activate(ignoringOtherApps: true)
         if isOracleSession(id) { openAssistantChat?(id); return }
         if !showingAgentMap { openAgentMap() }
+        followChain(to: id)
         agentMapFocusRequest = id
     }
 
@@ -7523,11 +7531,9 @@ final class AppModel {
     // the context menu, the shortcuts): `openChain(slug:member:)`, `exitChain()`,
     // `selectChainMember(_:)`, `stepChainTab(by:)`, and `chainView` to read what is open.
     //
-    // A session tab IS the selection: picking one sets `selection`, so the session's
-    // pane is the same keep-alive pooled pane the sidebar shows and no terminal is
-    // ever mounted twice or torn down by a tab switch. A PR or ticket tab draws a
-    // card over the detail area and leaves the selection (and its pane) where it was.
-    // An Oracle tab opens that chat in the main pane.
+    // The chain view is drawn over Agents at work. Picking a session tab opens it in
+    // the map's session panel and uncovers it, so only the panel ever owns its terminal.
+    // Every other tab draws over the map. `selection` is never moved by a chain.
 
     /// The open chain view, if any.
     struct ChainViewState: Equatable {
@@ -7536,18 +7542,32 @@ final class AppModel {
         var openedTabs = OpenChainTabs()
         var selected: ChainMemberRef? { openedTabs.selected }
         var tabs: [ChainMemberRef] { openedTabs.members }
-        /// The selection when the chain was opened, restored by `exitChain()`.
-        let returnTo: String?
+        /// Where the owner was when the chain was opened, restored by `exitChain()`.
+        let returnTo: ReturnPoint
     }
 
-    /// Non-nil while a chain replaces the detail area's content with its tabs.
+    struct ReturnPoint: Equatable {
+        let onAgentMap: Bool
+        /// The session the map's panel had open.
+        let mapSession: String?
+    }
+
+    /// Non-nil while a chain view is open on Agents at work.
     private(set) var chainView: ChainViewState? {
         willSet { beginNavigationChange() }
         didSet { endNavigationChange() }
     }
-    /// Set while the chain view itself moves `selection`, so the `selection` hook
-    /// below can tell a tab switch from the user navigating somewhere else.
-    @ObservationIgnored private var chainDrivesSelection = false
+    /// Note drafts by chain slug, so switching tabs or chains keeps what was being typed.
+    var chainNoteDrafts: [String: String] = [:]
+
+    /// True while the chain view hides the map: everything but a session tab, which
+    /// steps aside for the session panel.
+    var chainCoversMap: Bool {
+        guard let open = chainView, chains[open.slug] != nil else { return false }
+        guard let tab = open.selected, tab.kind == .session else { return true }
+        return !sessions.contains { $0.id == tab.ref }
+    }
+
     /// Opens an assistant chat in the main pane; set by `OracleModel` (juancode-i2hv.9).
     @ObservationIgnored var openAssistantChat: ((String) -> Void)?
     /// Opens the in-place approval sheet for a trust-gate approval id (set by AssistantPolling).
@@ -7563,14 +7583,10 @@ final class AppModel {
         guard let chain = chains[slug] else { return }
         if chainView == nil { LocalAnalytics.track("panel.chain") }
         ensureLoaded(chain.members.filter { $0.kind == .session }.map(\.ref))
-        // The chain draws in the detail area, under these overlays: opened from a
-        // badge on a PR or beads row, it would otherwise open out of sight.
-        showingGitHub = false
-        showingBeads = false
-        showingBrief = false
-        let panelSession = currentSessionId
-        showingAgentMap = false
-        let returnTo = chainView?.returnTo ?? panelSession ?? selection
+        let returnTo = chainView?.returnTo
+            ?? ReturnPoint(onAgentMap: showingAgentMap, mapSession: agentMapLastSession)
+        // Also closes GitHub, Beads, the brief and a review, which would cover the chain.
+        showingAgentMap = true
         UserDefaults.standard.set(mode.rawValue, forKey: ChainOverviewMode.storageKey)
         chainView = ChainViewState(slug: slug, returnTo: returnTo)
         if let tab = ChainTabs.opening(in: chain, requested: member) {
@@ -7590,15 +7606,21 @@ final class AppModel {
         if wasReviewing { focusTerminal() }
     }
 
-    /// Close the chain view and go back to the selection it was opened from (nothing,
-    /// if that session is gone).
+    /// Close the chain view and go back to where it was opened from (no session panel,
+    /// if the one that was open is gone).
     func exitChain() {
         beginNavigationChange()
         defer { endNavigationChange() }
         guard let open = chainView else { return }
         chainView = nil
-        let back = open.returnTo.flatMap { id in sessions.contains { $0.id == id } ? id : nil }
-        if selection != back { selection = back }
+        guard open.returnTo.onAgentMap else {
+            showingAgentMap = false
+            focusTerminal()
+            return
+        }
+        let back = open.returnTo.mapSession.flatMap { panelSession($0) == nil ? nil : $0 }
+        if agentMapLastSession != back { agentMapLastSession = back }
+        if let back { noteLivePaneVisible(back) }
     }
 
     /// Open and select a member tab for this visit to the chain.
@@ -7611,10 +7633,7 @@ final class AppModel {
         if isOracleSession(member.ref) {
             openAssistantChat?(member.ref)
         } else if sessions.contains(where: { $0.id == member.ref }) {
-            guard selection != member.ref else { return }
-            chainDrivesSelection = true
-            selection = member.ref
-            chainDrivesSelection = false
+            openOnAgentMap(member.ref)
         }
     }
 
@@ -7641,12 +7660,12 @@ final class AppModel {
         }
     }
 
-    /// `selection` moved. A session of the open chain makes its tab the showing one
-    /// (a sidebar click on a member is a tab switch); anywhere else leaves the chain.
-    private func followSelectionIntoChain() {
-        guard !chainDrivesSelection, let open = chainView else { return }
-        if let id = selection, let chain = chains[open.slug], chain.contains(ChainMemberRef(kind: .session, ref: id)) {
-            let tab = ChainMemberRef(kind: .session, ref: id)
+    /// A session is being opened on the map: a member becomes the chain's tab, anything
+    /// else leaves the chain, so the session is never opened out of sight.
+    private func followChain(to sessionId: String) {
+        guard let open = chainView, let chain = chains[open.slug] else { return }
+        let tab = ChainMemberRef(kind: .session, ref: sessionId)
+        if chain.contains(tab) {
             chainView?.openedTabs.select(tab, in: chain)
         } else {
             chainView = nil

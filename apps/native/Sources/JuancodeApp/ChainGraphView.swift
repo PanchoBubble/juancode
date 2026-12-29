@@ -346,7 +346,7 @@ struct ChainGraphNodeCard: View {
         case .human: return
         case let .outsideSession(id):
             guard model.sessions.contains(where: { $0.id == id }) else { return }
-            model.selection = id
+            model.openOnAgentMap(id)
         case let .chain(slug): model.openChain(slug: slug, mode: .graph)
         }
     }

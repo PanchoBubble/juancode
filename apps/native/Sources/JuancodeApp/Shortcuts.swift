@@ -498,7 +498,8 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         // (juancode-wlzn). A sheet, popover or other window keeps the stock Close below.
         if model.showingAgentMap, NSApp.keyWindow == nil || NSApp.keyWindow === model.hostWindow,
            model.hostWindow?.attachedSheet == nil, NSApp.modalWindow == nil {
-            if model.agentMapActivePanel != .assistant { model.agentMapPanelKeys?.handle(.close) }
+            if model.chainCoversMap { model.exitChain() }
+            else if model.agentMapActivePanel != .assistant { model.agentMapPanelKeys?.handle(.close) }
             return
         }
         let chat = model.selection.flatMap { id in oracle.oracleSessions.contains { $0.id == id } ? id : nil }

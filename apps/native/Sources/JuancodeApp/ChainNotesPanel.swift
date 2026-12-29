@@ -11,7 +11,10 @@ struct ChainNotesPanel: View {
     /// Off where the host shows the summary itself (the right panel's opened chain).
     var showsSummary = true
     @State private var notes: [ChainNote] = []
-    @State private var draft = ""
+    private var draft: String {
+        get { model.chainNoteDrafts[chain.slug] ?? "" }
+        nonmutating set { model.chainNoteDrafts[chain.slug] = newValue }
+    }
     @State private var asSummary = false
     @State private var error: String?
 
@@ -75,7 +78,7 @@ struct ChainNotesPanel: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
-                TextField(asSummary ? "Set the summary" : "Add a note or request", text: $draft, axis: .vertical)
+                TextField(asSummary ? "Set the summary" : "Add a note or request", text: Binding(get: { draft }, set: { draft = $0 }), axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
                     .multilineSubmit(add)

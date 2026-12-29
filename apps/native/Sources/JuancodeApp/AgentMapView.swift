@@ -666,6 +666,18 @@ struct AgentMapView: View {
             }
             // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
             .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
+            // The chain view covers the map: its terminal gives up the keyboard, and
+            // takes it back when the chain view uncovers it.
+            .onChange(of: model.chainCoversMap, initial: true) { was, covered in
+                if covered {
+                    focused = false
+                    if let window = model.hostWindow, window.firstResponder is JuancodeTerminalResponder {
+                        window.makeFirstResponder(nil)
+                    }
+                } else if was {
+                    if selected != nil { model.focusTerminal() } else { focused = true }
+                }
+            }
             // Keep design listings and SSE events active while the map is open so new/updated
             // .fig docs light up the top-bar Designs badge without opening Designs first.
             .task(id: model.designProjects) { await model.designs.poll(projects: model.designProjects) }

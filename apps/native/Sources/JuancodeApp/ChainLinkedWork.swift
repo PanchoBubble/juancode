@@ -156,6 +156,6 @@ struct ChainLinkedWorkView: View {
     private func open(_ owner: ChainHandoffOwner) {
         guard let id = owner.sessionId else { return }
         let ref = ChainMemberRef(kind: .session, ref: id)
-        if chain.contains(ref) { model.selectChainMember(ref) } else { model.selectSidebarSession(id) }
+        if chain.contains(ref) { model.selectChainMember(ref) } else { model.openOnAgentMap(id) }
     }
 }
