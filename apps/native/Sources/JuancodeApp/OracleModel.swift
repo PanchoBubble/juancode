@@ -118,21 +118,6 @@ final class OracleModel {
         return currentOracleProvider(active: nil, oracles: oracleSessions)
     }
 
-    /// Toggle the last-used chat, starting one when there is none.
-    func toggleLastChat() {
-        if !app.showingAgentMap, let id = app.selection, app.isOracleSession(id),
-                  !app.showingGitHub, !app.showingBeads, !app.showingBrief, !app.showingDiffReview,
-                  app.chainView == nil, app.designs.shown == nil {
-            app.goBack(clearingSelectionIfExhausted: true)
-            return
-        }
-        if let id = oracleSessionId ?? oracleSessions.first?.id {
-            openAssistantChat(id)
-        } else {
-            newAssistantChat()
-        }
-    }
-
     init(app: AppModel) {
         self.app = app
         conversation = AssistantConversation(app: app)

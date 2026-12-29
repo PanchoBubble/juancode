@@ -88,6 +88,13 @@ final class AssistantWindow: NSPanel {
             cancelOperation(nil)
             return
         }
+        // The menu only sees Ctrl-Space while juancode is active; this panel can be key without that.
+        // Read fresh so a rebinding applies.
+        if event.type == .keyDown, !event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+           Shortcuts().action(matching: event) == .oracle {
+            cancelOperation(nil)
+            return
+        }
         super.sendEvent(event)
     }
 }

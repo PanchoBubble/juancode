@@ -160,7 +160,7 @@ import JuancodeWire
         #expect(oracle.oracleSessionId == created.first?.id)
     }
 
-    @MainActor @Test func assistantShortcutRestoresPreviousViewAndKeepsChatRunning() {
+    @MainActor @Test func assistantShortcutTogglesTheWindowAndSelectsNoSession() throws {
         _ = NSApplication.shared
         let chat = oracleMeta("o-toggle", cwd: OraclePaths.controlDir, createdAt: 100)
         let worker = meta("worker-toggle")
@@ -168,19 +168,26 @@ import JuancodeWire
         let app = AppModel(core: core)
         let oracle = OracleModel(app: app)
         app.selection = worker.id
-        app.showingBeads = true
+        func shown() -> [NSWindow] { NSApp.windows.filter { $0 is AssistantWindow && $0.isVisible } }
 
         performShortcut(.oracle, model: app, oracle: oracle)
-        #expect(app.selection == chat.id)
-        #expect(!app.showingBeads)
-
+        #expect(shown().count == 1)
         performShortcut(.oracle, model: app, oracle: oracle)
+        #expect(shown().isEmpty)
         #expect(app.selection == worker.id)
-        #expect(app.showingBeads)
-        #expect(core.liveKillIds.withLock { $0 }.isEmpty)
 
-        performShortcut(.oracle, model: app, oracle: oracle)
-        #expect(app.selection == chat.id)
+        // The same chord pressed inside the window hides it.
+        let window = AssistantWindow(model: app, oracle: oracle)
+        defer { window.close() }
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.orderBack(nil)
+        let binding = Shortcuts().binding(for: .oracle)
+        let press = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: binding.control ? .control : .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+            isARepeat: false, keyCode: 49))
+        window.sendEvent(press)
+        #expect(!window.isVisible)
     }
 
     @MainActor @Test func restartAgentWithNoIdTargetsActiveChat() async {
