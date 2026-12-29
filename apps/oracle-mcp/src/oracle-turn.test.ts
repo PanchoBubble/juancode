@@ -10,9 +10,13 @@ import { telegramChat } from "./telegram-chat.ts";
 describe("headless turns", () => {
   let dir: string;
 
+  // `codex app-server` only asks whether sends are gated: answered at once, not logged as a turn.
   const stub = (name: "claude" | "codex" | "kimi", body: string) => {
     const path = join(dir, name);
-    writeFileSync(path, `#!/bin/sh\necho ${name} >> "${dir}/spawns"\n${body}\n`);
+    writeFileSync(
+      path,
+      `#!/bin/sh\n[ "$1" = app-server ] && exit 1\necho ${name} >> "${dir}/spawns"\n${body}\n`,
+    );
     chmodSync(path, 0o755);
     vi.stubEnv(`JUANCODE_${name.toUpperCase()}_BIN`, path);
   };
