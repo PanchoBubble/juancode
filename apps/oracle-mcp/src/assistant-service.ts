@@ -1080,15 +1080,16 @@ export class AssistantService {
         const previous = this.store.serviceState(key, receiptSchema);
         if (previous) {
           if (previous.digest !== hash) throw new Error("Idempotency key conflict");
-          // Retry only an unanswered last message with no outstanding generation fence.
-          if (
-            action.type !== "message" ||
-            previous.state !== "interrupted" ||
-            this.store.generationState(action.conversationId).turnId ||
-            this.store.generationState(action.conversationId).actionKey ||
-            this.store.messages(action.conversationId).at(-1)?.id !== `chat-${digest(action.key)}`
-          )
+          if (action.type !== "message" || previous.state === "done")
             return { ...this.snapshot(), requestState: previous.state };
+          // Chat turns run one at a time, so "pending" here is a turn a restart cut off.
+          // Only the owner's newest message is retried in place; an older one needs a new key.
+          const newest = this.store
+            .messages(action.conversationId)
+            .filter((m) => m.role === "user")
+            .at(-1);
+          if (newest?.id !== `chat-${digest(action.key)}`)
+            return { ...this.snapshot(), requestState: "interrupted" };
         }
         const op = this.beginOperation(chatLane ? "chat" : "work", signal);
         try {
@@ -1261,10 +1262,8 @@ export class AssistantService {
       action.conversationId !== this.conversationId
     )
       throw new Error("Unknown conversation");
-    if (action.type === "message") {
-      const state = this.store.generationState(action.conversationId);
-      if (state.turnId || state.actionKey) throw new Error("Conversation requires reconciliation");
-    }
+    if (action.type === "message" && this.store.generationState(action.conversationId).actionKey)
+      throw new Error("Conversation requires reconciliation");
     if (
       (action.type === "correct" || action.type === "forget") &&
       this.store.getMemory(action.memoryId)?.assistantId !== this.assistantId

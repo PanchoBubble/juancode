@@ -7,12 +7,12 @@ import { AssistantStore } from "./assistant-store.ts";
 import {
   AssistantContext,
   CONTEXT_LIMITS,
-  contextResponseSchema,
   estimateContextTokens,
 } from "./assistant-context.ts";
 import {
   createFakeAssistantGenerator,
   type generateAssistant,
+  InvalidOutputError,
   type AssistantGenerationRequest,
 } from "./assistant-runner.ts";
 import type { SourceRecord } from "./assistant-types.ts";
@@ -245,7 +245,7 @@ it("serializes concurrent turns even across controller instances and retains onl
   ]);
 });
 
-it("restart fences interrupted generation until explicit reconciliation and rejects stale completion", async () => {
+it("a failed or cut-off turn never blocks the next message, and a superseded turn cannot commit late", async () => {
   const dir = mkdtempSync(join(tmpdir(), "assistant-context-"));
   dirs.push(dir);
   const file = join(dir, "assistant.sqlite");
@@ -256,15 +256,15 @@ it("restart fences interrupted generation until explicit reconciliation and reje
   await expect(context(s, failing).turn(conversation, "keep my question")).rejects.toThrow(
     "interruption",
   );
-  const token = s.generationState(conversation).turnId!;
+  expect(s.generationState(conversation).turnId).toBeNull();
+  // A process that died mid-turn leaves its fence behind.
+  s.putGenerationState({ ...s.generationState(conversation), turnId: "dead-process" });
   s.close();
   stores.delete(s);
   const recovered = open(file);
   const service = context(recovered);
-  await expect(service.turn(conversation, "retry")).rejects.toThrow("reconciliation");
   expect(() => service.reconcileTurn(conversation, "wrong")).toThrow("reconciliation");
-  service.reconcileTurn(conversation, token);
-  await service.turn(conversation, "reconciled: no actions were executed");
+  await service.turn(conversation, "next message");
   expect(recovered.messages(conversation)[0]?.text).toBe("keep my question");
   expect(recovered.generationState(conversation).turnId).toBeNull();
 
@@ -373,7 +373,7 @@ it("source invalidation during generation fences the response and prevents stale
   await expect(context(s, generate).turn(conversation, "private")).rejects.toThrow("source-change");
   expect(s.getCheckpoint(conversation)).toBeUndefined();
   expect(s.messages(conversation)).toHaveLength(1);
-  expect(s.generationState(conversation).turnId).not.toBeNull();
+  expect(s.generationState(conversation).turnId).toBeNull();
 });
 
 it("uses conservative unknown windows, reserves output, reports actual usage and idle/budget rotation without text", async () => {
@@ -399,16 +399,72 @@ it("uses conservative unknown windows, reserves output, reports actual usage and
   expect(JSON.stringify(first.diagnostics)).not.toContain("secret-user-text");
 });
 
-it("rejects fabricated checkpoint references and foreign conversation access", async () => {
+it("drops unknown output keys instead of failing the turn", async () => {
   const { s, conversation } = setup();
-  const bad = { ...output, checkpoint: { ...checkpoint, memoryIds: ["invented"] } };
+  const extra = { ...output, dispatch: {}, checkpoint: { ...checkpoint, mood: "extra" } };
+  const { response } = await context(s, createFakeAssistantGenerator(extra)).turn(
+    conversation,
+    "hi",
+  );
+  expect(response).toEqual(output);
+  expect(JSON.parse(s.getCheckpoint(conversation)!.summary)).toEqual(checkpoint);
+});
+
+it.each([
+  ["a malformed field", { ...checkpoint, intent: 7 }],
+  ["an invented memory", { ...checkpoint, memoryIds: ["invented"] }],
+  ["an extra key in a source ref", { ...checkpoint, evidenceIds: [{ ...ref, grant: true }] }],
+  ["nothing at all", undefined],
+])("shows the reply and keeps the previous checkpoint when it has %s", async (_name, bad) => {
+  const { s, conversation } = setup();
+  memory(s);
+  await context(s).turn(conversation, "hi");
+  const before = s.getCheckpoint(conversation);
+  const questions = s.pendingQuestions(conversation);
+  let calls = 0;
+  await context(s, async (r, schema) => {
+    calls++;
+    return createFakeAssistantGenerator({ ...output, reply: "Still here", checkpoint: bad })(
+      r,
+      schema,
+    );
+  }).turn(conversation, "again");
+  expect(calls).toBe(1);
+  expect(s.messages(conversation).at(-1)?.text).toBe("Still here");
+  expect(s.getCheckpoint(conversation)).toEqual(before);
+  expect(s.pendingQuestions(conversation)).toEqual(questions);
+});
+
+it("asks once more after invalid output, never a third time, and not after other failures", async () => {
+  const { s, conversation } = setup();
+  let calls = 0;
+  const failing =
+    (failures: number, error: Error): typeof generateAssistant =>
+    async (r, schema) => {
+      if (++calls <= failures) throw error;
+      return createFakeAssistantGenerator(output)(r, schema);
+    };
+  const invalid = new InvalidOutputError("invalid output: not JSON");
+  await context(s, failing(1, invalid)).turn(conversation, "one");
+  expect(calls).toBe(2);
+  expect(s.messages(conversation).map((m) => m.role)).toEqual(["user", "assistant"]);
+  calls = 0;
+  await expect(context(s, failing(9, invalid)).turn(conversation, "two")).rejects.toThrow(
+    "invalid output",
+  );
+  expect(calls).toBe(2);
+  calls = 0;
   await expect(
-    context(s, createFakeAssistantGenerator(bad)).turn(conversation, "hi"),
-  ).rejects.toThrow("invalid-checkpoint");
+    context(s, failing(9, new Error("CLI failed"))).turn(conversation, "three"),
+  ).rejects.toThrow("CLI failed");
+  expect(calls).toBe(1);
+});
+
+it("refuses foreign conversation access", async () => {
+  const { s } = setup();
   s.ensureAssistant("other");
   const other = s.createConversation("other");
   await expect(context(s).turn(other, "hi")).rejects.toThrow("Unknown assistant");
-  expect(contextResponseSchema.safeParse({ ...output, dispatch: {} }).success).toBe(false);
 });
 
 it("a deletion revision is effective before memory reconciliation and even on the first context turn", async () => {
@@ -455,11 +511,9 @@ it("unanswered checkpoint questions cannot be silently dropped to fit a successo
     questionEvidence: [],
     checkpoint: { ...checkpoint, openQuestions: [] },
   };
-  await expect(
-    context(s, createFakeAssistantGenerator(answered)).turn(conversation, "continue"),
-  ).rejects.toThrow("invalid-checkpoint");
-  const token = s.generationState(conversation).turnId!;
-  context(s).reconcileTurn(conversation, token);
+  await context(s, createFakeAssistantGenerator(answered)).turn(conversation, "continue");
+  expect(s.pendingQuestions(conversation).map((q) => q.text)).toEqual(["Which day?"]);
+  expect(JSON.parse(s.getCheckpoint(conversation)!.summary).openQuestions).toEqual(["Which day?"]);
   const resolved = { ...answered, resolvedQuestions: ["Which day?"] };
   await context(s, createFakeAssistantGenerator(resolved)).turn(conversation, "Monday");
   expect(JSON.parse(s.getCheckpoint(conversation)!.summary).openQuestions).toEqual([]);
@@ -631,10 +685,8 @@ it.each(["correction", "forget", "permission", "delete"])(
       })(r, schema);
     };
     const service = context(recovered, generate);
-    await expect(service.turn(conversation, "continue", true)).rejects.toThrow(
-      "invalid-checkpoint",
-    );
-    service.reconcileTurn(conversation, recovered.generationState(conversation).turnId!);
+    await service.turn(conversation, "continue", true);
+    expect(recovered.pendingQuestions(conversation).map((q) => q.id)).toEqual([safeId, privateId]);
     const retained = { ...output, retainedQuestionIds: [privateId] };
     await context(recovered, createFakeAssistantGenerator(retained)).turn(
       conversation,
@@ -643,16 +695,15 @@ it.each(["correction", "forget", "permission", "delete"])(
     );
     expect(recovered.pendingQuestions(conversation).map((q) => q.id)).toEqual([safeId, privateId]);
     // Redacted questions require their stable ID; they cannot be reconstructed or resolved by old text.
-    await expect(
-      context(
-        recovered,
-        createFakeAssistantGenerator({
-          ...retained,
-          checkpoint: { ...checkpoint, openQuestions: ["Which day?", privateQuestion] },
-        }),
-      ).turn(conversation, "continue", true),
-    ).rejects.toThrow("invalid-checkpoint");
-    context(recovered).reconcileTurn(conversation, recovered.generationState(conversation).turnId!);
+    await context(
+      recovered,
+      createFakeAssistantGenerator({
+        ...retained,
+        checkpoint: { ...checkpoint, openQuestions: ["Which day?", privateQuestion] },
+      }),
+    ).turn(conversation, "continue", true);
+    expect(recovered.getCheckpoint(conversation)!.summary).not.toContain(privateQuestion);
+    expect(recovered.pendingQuestions(conversation).map((q) => q.id)).toEqual([safeId, privateId]);
     await context(
       recovered,
       createFakeAssistantGenerator({
@@ -676,18 +727,16 @@ it("questions without provenance are conservatively redacted on forget, never si
   const id = s.pendingQuestions(conversation)[0]!.id;
   s.forgetMemory("memory");
   expect(s.pendingQuestions(conversation)[0]!.text).toBeNull();
-  await expect(
-    context(
-      s,
-      createFakeAssistantGenerator({
-        ...output,
-        questionEvidence: [],
-        checkpoint: { ...checkpoint, openQuestions: [] },
-        resolvedQuestions: ["Which day?"],
-      }),
-    ).turn(conversation, "continue", true),
-  ).rejects.toThrow("invalid-checkpoint");
-  context(s).reconcileTurn(conversation, s.generationState(conversation).turnId!);
+  await context(
+    s,
+    createFakeAssistantGenerator({
+      ...output,
+      questionEvidence: [],
+      checkpoint: { ...checkpoint, openQuestions: [] },
+      resolvedQuestions: ["Which day?"],
+    }),
+  ).turn(conversation, "continue", true);
+  expect(s.pendingQuestions(conversation)).toMatchObject([{ id, text: null }]);
   await context(
     s,
     createFakeAssistantGenerator({
@@ -747,9 +796,9 @@ it.each(["correction", "forget"])(
         checkpoint: { ...checkpoint, openQuestions: [] },
       })(r, schema);
     };
-    await expect(context(recovered, generate).turn(conversation, "continue", true)).rejects.toThrow(
-      "invalid-checkpoint",
-    );
+    await context(recovered, generate).turn(conversation, "continue", true);
+    expect(recovered.getCheckpoint(conversation)).toBeUndefined();
+    expect(recovered.pendingQuestions(conversation)).toMatchObject([{ id, text: null }]);
   },
 );
 
@@ -783,7 +832,6 @@ it("restoring permission cannot revive redacted questions, history or an in-flig
   expect(s.getCheckpoint(conversation)).toBeUndefined();
   expect(s.contextMessages(conversation)).toEqual([]);
   expect(s.pendingQuestions(conversation)).toMatchObject([{ id, text: null }]);
-  context(s).reconcileTurn(conversation, s.generationState(conversation).turnId!);
   await context(s, async (r, schema) => {
     expect(seed(r).checkpoint).toBeNull();
     expect(seed(r).recent).toEqual([]);

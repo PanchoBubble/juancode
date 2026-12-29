@@ -3,7 +3,7 @@ import Observation
 import JuancodeCore
 
 @MainActor @Observable final class AssistantModel {
-    private(set) var snapshot: AssistantSnapshot? { didSet { snapshotTag = nil } }
+    private(set) var snapshot: AssistantSnapshot? { didSet { snapshotTag = nil; settleUnsent() } }
     /// The sidecar's ETag for `snapshot`, kept only while `snapshot` is exactly what that load
     /// returned; any other write clears it, so the next poll fetches in full.
     @ObservationIgnored private var snapshotTag: String?
@@ -22,8 +22,8 @@ import JuancodeCore
     private(set) var sendingText: String?
     private(set) var inboxUpdating = false
     private(set) var sendError: String?
-    private(set) var reconciling = false
-    private(set) var recoveryError: String?
+    /// The text of a send that failed, and the messages that were already in the chat before it.
+    @ObservationIgnored private var unsent: (text: String, known: Set<String>)?
     var openedItemId: String?
     var reviewingItemId: String?
     @ObservationIgnored private var service: any AssistantService
@@ -320,10 +320,10 @@ import JuancodeCore
     }
     var fixtureMode = false
     func selectFixture(_ fixture: Bool) async {
-        guard !busy, sendingText == nil, !inboxUpdating, !reconciling else { return }
+        guard !busy, sendingText == nil, !inboxUpdating else { return }
         sendError = nil
-        recoveryError = nil
         failedMessage = nil
+        unsent = nil
         selectProject(nil)
         projects = []
         projectsError = nil
@@ -473,66 +473,43 @@ import JuancodeCore
             }
         } catch { self.error = error.localizedDescription }
     }
-    /// The last message in the active conversation when it is waiting for a reply behind a recovery fence.
+    /// The owner's last message when nothing answered it and no send is under way.
     var unansweredUserMessage: AssistantMessage? {
-        guard let snapshot, snapshot.recovery != nil,
+        guard sendingText == nil, let snapshot,
               let last = snapshot.messages.last(where: { $0.conversationId == snapshot.conversationId }),
               last.role == "user" else { return nil }
         return last
     }
 
-    /// Clears an interrupted-turn fence (`snapshot.recovery`) so chat can continue.
-    /// Not `perform`: its busy guard would drop the click during a concurrent 15 s background poll.
-    func reconcile(retryLastMessage: Bool = false) async {
-        guard !fixtureMode, !reconciling, sendingText == nil,
-              let id = snapshot?.conversationId, let turn = snapshot?.recovery else { return }
-        let retryText = retryLastMessage ? unansweredUserMessage?.text : nil
-        reconciling = true
-        sendError = nil
-        recoveryError = nil
-        error = nil
-        mutationEpoch += 1
-        var reconciled = false
-        do {
-            let updated = try await service.perform(.reconcile(conversationId: id, turnId: turn))
-            mutationEpoch += 1
-            snapshot = updated
-            guard updated.requestState == nil || updated.requestState == "done", updated.recovery == nil else {
-                throw AssistantFailure.invalidAction
-            }
-            failedMessage = nil
-            if retryText == nil { service.clearPendingReceipts() }
-            reconciled = true
-        } catch {
-            try? await reloadUnlessMutated()
-            if snapshot?.recovery == nil {
-                failedMessage = nil
-                sendError = nil
-                recoveryError = nil
-                self.error = nil
-            } else {
-                recoveryError = "Couldn't resume chat. Try again."
-                self.error = error.localizedDescription
-            }
-        }
-        reconciling = false
-        if reconciled, let retryText {
-            await submit(retryText, fromDraft: false)
-        }
+    /// A failed message waits in the composer only until a snapshot shows the sidecar saved it;
+    /// from then on it lives in the chat, with Retry.
+    private func settleUnsent() {
+        guard let unsent, let snapshot, snapshot.messages.contains(where: {
+            $0.conversationId == snapshot.conversationId && $0.role == "user"
+                && $0.text == unsent.text && !unsent.known.contains($0.id)
+        }) else { return }
+        self.unsent = nil
+        if draft == unsent.text { draft = "" }
+        failedMessage = unsent.text
     }
 
     func send() async { await submit(draft, fromDraft: true) }
 
-    private func submit(_ text: String, fromDraft: Bool) async {
-        guard let id = snapshot?.conversationId, sendingText == nil, !reconciling,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    private func submit(_ raw: String, fromDraft: Bool) async {
+        // The sidecar saves it trimmed.
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let id = snapshot?.conversationId, sendingText == nil, !text.isEmpty else { return }
         guard text.utf16.count <= 1600 else {
             sendError = "Shorten this message to 1,600 characters."
+            failedMessage = nil
             return
         }
+        var known = Set(snapshot?.messages.map(\.id) ?? [])
+        // Sending the unanswered message again retries it in place.
+        if let last = unansweredUserMessage, last.text == text { known.remove(last.id) }
+        unsent = nil
         sendingText = text
         sendError = nil
-        recoveryError = nil
         failedMessage = nil
         error = nil
         if fromDraft { draft = "" }
@@ -546,21 +523,12 @@ import JuancodeCore
             }
         } catch {
             try? await reloadUnlessMutated()
-            let persisted = snapshot?.messages.last(where: { $0.conversationId == id }).map {
-                $0.role == "user" && $0.text == text
-            } ?? false
-            if snapshot?.recovery != nil {
-                if !persisted {
-                    if fromDraft && draft.isEmpty { draft = text }
-                    else { failedMessage = text }
-                }
-                sendError = "The last reply was interrupted. Resume chat to continue."
-            } else {
-                if fromDraft && draft.isEmpty { draft = text }
-                else { failedMessage = text }
-                if case let AssistantFailure.refused(reason) = error { sendError = reason }
-                else { sendError = "No reply confirmed. Try again." }
-            }
+            if fromDraft && draft.isEmpty { draft = text }
+            else { failedMessage = text }
+            if case let AssistantFailure.refused(reason) = error { sendError = reason }
+            else { sendError = "No reply confirmed. Try again." }
+            unsent = (text, known)
+            settleUnsent()
             self.error = error.localizedDescription
         }
     }

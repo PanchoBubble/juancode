@@ -163,7 +163,6 @@ struct AssistantSnapshot: Codable {
     var coverage: [AssistantCoverage]?
     var mode: String?
     var disclosure: String?
-    var recovery: String?
     var requestState: String?
     var schedules: [AssistantScheduleStatus]?
     var notifications: [AssistantNotificationReceipt]?
@@ -182,7 +181,6 @@ enum AssistantAction: Equatable {
     /// nil turns the global quiet hours off.
     case quietHours(AssistantQuietHours?)
     case importCall(path: String, documentId: String, format: String)
-    case reconcile(conversationId: String, turnId: String)
     case open(itemId: String)
     case snooze(itemId: String, until: String)
     case dismiss(itemId: String)
@@ -211,8 +209,6 @@ enum AssistantAction: Equatable {
     /// Calls `onEvent` once per trust-gate approval opened or resolved, and once per Today card a
     /// notification wrote, until the stream ends.
     func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws
-    /// Drops any stored idempotency keys after a recovery that does not retry the previous message.
-    func clearPendingReceipts()
 }
 
 /// The fixture has no trust gate.
@@ -224,7 +220,6 @@ extension AssistantService {
     func approvalArgs(id: String) async throws -> String { throw AssistantFailure.invalidAction }
     func activity() async throws -> [AssistantActivityEntry] { [] }
     func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws {}
-    func clearPendingReceipts() {}
 }
 
 /// A separate local fixture namespace; never reaches Oracle execution or live accounts.
@@ -242,7 +237,7 @@ extension AssistantService {
         var snapshot = try await load()
         switch action {
         case .refresh: return snapshot
-        case .markRead, .notification, .source, .schedule, .quietHours, .importCall, .reconcile: throw AssistantFailure.invalidAction
+        case .markRead, .notification, .source, .schedule, .quietHours, .importCall: throw AssistantFailure.invalidAction
         case let .message(conversationId, text):
             guard conversationId == snapshot.conversationId, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AssistantFailure.invalidAction
@@ -394,7 +389,6 @@ enum AssistantFailure: LocalizedError {
         case let .quietHours(hours):
             payload.merge(["type": "quietHours", "quietHours": hours.map { ["start": $0.start, "end": $0.end, "timezone": $0.timezone] as Any } ?? NSNull()]) { _, new in new }
         case let .importCall(path, id, format): payload.merge(["type": "importCall", "selectedPath": path, "documentId": id, "format": format, "disclosure": "analysis-v1"]) { _, new in new }
-        case let .reconcile(id, turn): payload.merge(["type": "reconcile", "conversationId": id, "turnId": turn]) { _, new in new }
         default:
             let id: String
             let verb: String
@@ -413,40 +407,19 @@ enum AssistantFailure: LocalizedError {
         let canonical = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         let fingerprint = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
         let receipt = "assistant.request.v1.\(fingerprint)"
-        let key = defaults.string(forKey: receipt) ?? UUID().uuidString
+        let stored = defaults.string(forKey: receipt)
+        let key = stored ?? UUID().uuidString
         defaults.set(key, forKey: receipt)
         payload["key"] = key
         let result = try await Self.decodeSnapshot(try await requestData(path: "mutate", body: JSONSerialization.data(withJSONObject: payload)))
         if result.requestState == "done" {
             defaults.removeObject(forKey: receipt)
-            if case let .reconcile(conversationId, _) = action {
-                // Keep only the receipt matching an unanswered last user message so an immediate retry
-                // reuses its server idempotency key without duplicating the bubble.
-                let lastUserId = result.messages.last(where: { $0.conversationId == conversationId })
-                    .flatMap { $0.role == "user" ? $0.id : nil }
-                for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("assistant.request.v1.") {
-                    if let lastUserId, let stored = defaults.string(forKey: key),
-                       Self.messageReceiptId(for: stored) == lastUserId {
-                        continue
-                    }
-                    defaults.removeObject(forKey: key)
-                }
-            }
-        } else if result.requestState == "interrupted", result.recovery == nil {
-            // Unfenced interrupted receipt can never succeed again; drop it to prevent a dead-end loop.
+        } else if result.requestState == "interrupted" {
             defaults.removeObject(forKey: receipt)
+            // The key belongs to an older failed message with the same text: send this one as new.
+            if stored != nil, case .message = action { return try await perform(action) }
         }
         return result
-    }
-    func clearPendingReceipts() {
-        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("assistant.request.v1.") {
-            defaults.removeObject(forKey: key)
-        }
-    }
-    /// Matches the sidecar's `chat-${sha256(JSON.stringify(key))}` message id for a UUID receipt key.
-    static func messageReceiptId(for key: String) -> String {
-        let digest = SHA256.hash(data: Data("\"\(key)\"".utf8)).map { String(format: "%02x", $0) }.joined()
-        return "chat-\(digest)"
     }
     func resolveApproval(id: String, decision: String) async throws {
         struct Resolved: Decodable { let state: String }

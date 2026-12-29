@@ -45,6 +45,9 @@ class GenerationError extends Error {
   }
 }
 
+/** The model answered, but not with what the schema asks for; asking again may help. */
+export class InvalidOutputError extends GenerationError {}
+
 function fail(reason: string): never {
   // Never include CLI output, schema diagnostics, or evidence in errors/logs.
   throw new GenerationError(reason);
@@ -65,18 +68,24 @@ function requestText(request: unknown): string {
 }
 
 function outputValue<T>(text: string, schema: z.ZodType<T>): T {
-  if (Buffer.byteLength(text) > ASSISTANT_RUN_LIMITS.outputBytes) fail("output limit exceeded");
+  if (Buffer.byteLength(text) > ASSISTANT_RUN_LIMITS.outputBytes)
+    throw new InvalidOutputError("output limit exceeded");
   let parsed: unknown;
   try {
     // Newer CLI models wrap the JSON in one ```json fence despite the instruction.
     parsed = JSON.parse(text.replace(/^\s*```(?:json)?\s*\n([\s\S]*?)\n\s*```\s*$/, "$1"));
   } catch {
-    return fail("invalid output: not JSON");
+    throw new InvalidOutputError("invalid output: not JSON");
   }
   const value = schema.safeParse(parsed);
   if (value.success) return value.data;
   // Paths only, never values: which field the model got wrong.
-  return fail(`invalid output: schema (${value.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}:${i.code}`).join(", ")})`);
+  throw new InvalidOutputError(
+    `invalid output: schema (${value.error.issues
+      .slice(0, 3)
+      .map((i) => `${i.path.join(".")}:${i.code}`)
+      .join(", ")})`,
+  );
 }
 
 /** Bounded capture with a fresh process group, so cancellation also kills CLI descendants. */
@@ -150,7 +159,11 @@ export async function generateAssistant<T>(
   const input = requestText(request);
   if ((options.provider ?? "claude") !== "claude") fail("unsupported provider");
   const timeoutMs = options.timeoutMs ?? ASSISTANT_RUN_LIMITS.timeoutMs;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > ASSISTANT_RUN_LIMITS.maxTimeoutMs) {
+  if (
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > ASSISTANT_RUN_LIMITS.maxTimeoutMs
+  ) {
     fail("invalid timeout");
   }
   const signal = AbortSignal.any([
