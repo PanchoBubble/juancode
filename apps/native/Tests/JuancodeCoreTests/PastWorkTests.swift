@@ -27,6 +27,37 @@ import JuancodeWire
         #expect([idle.standing, exited.standing, mixed.standing] == ["Idle", "Exited", "Waiting on agents"])
     }
 
+    /// Moved by hand: stays in Past work through old questions and a kill's late writes, until something new.
+    @Test func movedByHand() {
+        let day = WorkLane.restsAfterMs, at = 10 * day, late = at + WorkLane.killSettlesMs
+        let idle = DenseMapList.Card(id: "session:a", title: "a", sessions: [session("a", .done)])
+        let killed = DenseMapList.Card(id: "session:a", title: "a", sessions: [session("a", .failed, gone: true)])
+        let working = DenseMapList.Card(id: "session:a", title: "a", sessions: [session("a", .working)])
+        let move = LaneMove(card: "session:a", at: at, past: true)
+        func lane(_ card: DenseMapList.Card, recorded: Int = 0, asked: Int? = nil, move: LaneMove = move,
+                  now: Int = at + 1) -> WorkLane {
+            WorkLane.of(card, needsYou: asked != nil, lastActivity: recorded, now: now, move: move,
+                        askedAt: asked, recorded: { _ in recorded })
+        }
+        #expect(lane(idle, recorded: at - 1) == .past)
+        #expect(lane(idle, asked: at - 1) == .past)
+        #expect(lane(killed, recorded: late) == .past)
+        #expect(lane(killed, recorded: late + 1) == .active)
+        #expect(lane(idle, recorded: at + 1) == .active)
+        #expect(lane(idle, asked: at + 1) == .needsYou)
+        #expect(lane(working) == .active)
+        let back = LaneMove(card: "session:a", at: at, past: false)
+        #expect(lane(idle, move: back, now: at + day) == .active)
+        #expect(lane(idle, move: back, now: at + day + 1) == .past)
+
+        // Kept across a lead handoff, replaced by the next move of the same card.
+        let handedOff = DenseMapList.Card(id: "session:b", title: "b", sessions: [session("b", .done, predecessors: ["a"])])
+        let stored = LaneMove.decode(LaneMove.recording(idle, past: true, at: at, in: [], chains: ChainBook([])))
+        #expect(LaneMove.of(handedOff, in: stored, chains: ChainBook([])) == move)
+        let again = LaneMove.decode(LaneMove.recording(handedOff, past: false, at: late, in: stored, chains: ChainBook([])))
+        #expect(again == [LaneMove(card: "session:b", at: late, past: false)])
+    }
+
     @Test func factsSumTheLineageAndReadTheLeadsContext() {
         func meta(_ id: String, cost: Double, tokens: Int) -> SessionMeta {
             SessionMeta(id: id, provider: .claude, cwd: "/w", title: id, status: .exited, exitCode: 0, createdAt: 1, updatedAt: 1,

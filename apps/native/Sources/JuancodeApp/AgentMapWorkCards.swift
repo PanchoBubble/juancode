@@ -163,9 +163,10 @@ struct SecondaryClick: NSViewRepresentable {
 }
 
 extension View {
-    func pastWorkSplit(_ id: String?, split: @escaping (String) -> Void) -> some View {
+    func pastWorkSplit(_ id: String?, split: @escaping (String) -> Void, moveBack: (() -> Void)? = nil) -> some View {
         contextMenu {
             if let id { Button("Open in Split") { split(id) } }
+            if let moveBack { Button("Move back to Active", action: moveBack) }
         }
         .overlay { SecondaryClick(id: id, split: split) }
     }

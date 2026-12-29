@@ -8,11 +8,57 @@ public enum WorkLane: Equatable, Sendable {
     /// How long a card nobody is working in or asking from stays Active.
     public static let restsAfterMs = 24 * 60 * 60 * 1000
 
-    /// Both times in ms since epoch.
-    public static func of(_ card: DenseMapList.Card, needsYou: Bool, lastActivity: Int, now: Int) -> WorkLane {
+    /// What a session records this long after a by-hand move is its kill settling, once its process is gone.
+    public static let killSettlesMs = 60 * 1000
+
+    /// All times in ms since epoch. A card moved to Past work stays there until something newer than
+    /// the move happens: a session working, a question (`askedAt`), or a session's `recorded` activity.
+    public static func of(_ card: DenseMapList.Card, needsYou: Bool, lastActivity: Int, now: Int,
+                          move: LaneMove? = nil, askedAt: Int? = nil,
+                          recorded: (MapSession) -> Int = { _ in 0 }) -> WorkLane {
+        var lastActivity = lastActivity
+        if let move, move.past {
+            let returned = (askedAt ?? 0) > move.at || card.sessions.contains {
+                (DenseMapList.isWorking($0) && !$0.status.processGone)
+                    || recorded($0) > move.at + ($0.status.processGone ? killSettlesMs : 0)
+            }
+            if !returned { return .past }
+        } else if let move {
+            lastActivity = max(lastActivity, move.at)
+        }
         if needsYou { return .needsYou }
         if card.sessions.contains(where: DenseMapList.isWorking) { return .active }
         return now - lastActivity > restsAfterMs ? .past : .active
+    }
+}
+
+/// The owner moving one card between Active and Past work by hand.
+public struct LaneMove: Codable, Equatable, Sendable {
+    public var card: String
+    public var at: Int
+    /// To Past work; false is 'Move back to Active', which restarts the card's 24h.
+    public var past: Bool
+
+    public init(card: String, at: Int, past: Bool) {
+        self.card = card
+        self.at = at
+        self.past = past
+    }
+
+    public static func decode(_ raw: String) -> [LaneMove] {
+        (try? JSONDecoder().decode([LaneMove].self, from: Data(raw.utf8))) ?? []
+    }
+
+    public static func of(_ card: DenseMapList.Card, in moves: [LaneMove], chains: ChainBook) -> LaneMove? {
+        moves.last { DenseMapList.names($0.card, card, chains: chains) }
+    }
+
+    /// `moves` with `card`'s earlier move replaced, encoded for storage.
+    public static func recording(_ card: DenseMapList.Card, past: Bool, at: Int, in moves: [LaneMove],
+                                 chains: ChainBook) -> String {
+        let kept = moves.filter { !DenseMapList.names($0.card, card, chains: chains) }
+        let data = try? JSONEncoder().encode(kept + [LaneMove(card: card.id, at: at, past: past)])
+        return data.map { String(decoding: $0, as: UTF8.self) } ?? "[]"
     }
 }
 

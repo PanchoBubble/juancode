@@ -69,23 +69,26 @@ public enum DenseMapList {
     }
 
     public static func toggleWatched(_ card: Card, in watched: [String], chains: ChainBook = ChainBook([])) -> [String] {
-        func matches(_ id: String) -> Bool {
-            if id == card.id { return true }
-            if id.hasPrefix("session:") {
-                return card.contains(sessionId: String(id.dropFirst("session:".count)))
-            }
-            if id.hasPrefix("swarm:"), let cardChain = card.chain {
-                let slug = String(id.dropFirst("swarm:".count))
-                var cur = chains[slug], seen: Set<String> = [slug]
-                while let parent = cur?.parent, let next = chains[parent], seen.insert(next.slug).inserted { cur = next }
-                return cur?.slug == cardChain
-            }
-            return false
-        }
+        func matches(_ id: String) -> Bool { names(id, card, chains: chains) }
         if watched.contains(where: matches) {
             return watched.filter { !matches($0) }
         }
         return watched + [card.id]
+    }
+
+    /// Whether a saved card id still means `card`, after a lead handoff or a move into a chain.
+    public static func names(_ id: String, _ card: Card, chains: ChainBook) -> Bool {
+        if id == card.id { return true }
+        if id.hasPrefix("session:") {
+            return card.contains(sessionId: String(id.dropFirst("session:".count)))
+        }
+        if id.hasPrefix("swarm:"), let cardChain = card.chain {
+            let slug = String(id.dropFirst("swarm:".count))
+            var cur = chains[slug], seen: Set<String> = [slug]
+            while let parent = cur?.parent, let next = chains[parent], seen.insert(next.slug).inserted { cur = next }
+            return cur?.slug == cardChain
+        }
+        return false
     }
 
     /// The Active list's order: watched cards, then oldest first. Status plays no part, so a card

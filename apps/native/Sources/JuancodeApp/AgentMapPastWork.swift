@@ -17,6 +17,9 @@ struct AgentMapPastWork: View {
     let openSession: (String) -> Void
     let splitSession: (String) -> Void
     let continueWork: (PastWorkEntry) -> Void
+    /// Cards the owner moved here by hand, which offer the way back.
+    let moved: Set<String>
+    let moveBack: (DenseMapList.Card) -> Void
 
     enum Kind: String, CaseIterable { case all = "All", chains = "Chains", solo = "Solo" }
 
@@ -216,7 +219,8 @@ struct AgentMapPastWork: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { target = PastWorkTarget(card: entry.id) }
         .mapHintTarget("past:\(entry.id)") { target = PastWorkTarget(card: entry.id) }
-        .pastWorkSplit(entry.lead?.id, split: splitSession)
+        .pastWorkSplit(entry.lead?.id, split: splitSession,
+                       moveBack: moved.contains(entry.id) ? { moveBack(entry.card) } : nil)
     }
 
     private func snippet(_ text: String) -> some View {

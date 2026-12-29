@@ -30,6 +30,7 @@ struct AgentMapDenseList: View {
 
     @Environment(AppModel.self) private var model
     @AppStorage(Self.watchedStorageKey) private var watchedRaw = "[]"
+    @AppStorage("agentMap.laneMoves") private var movesRaw = "[]"
     @State private var browser: DenseMapList.Card?
     @State private var replying: PendingReply?
     @State private var past: PastWorkTarget?
@@ -39,6 +40,12 @@ struct AgentMapDenseList: View {
     @State private var handingOff: SessionMeta?
     @State private var killing: SessionMeta?
     @State private var deleting: SessionMeta?
+    @State private var killingCard: KillCard?
+
+    struct KillCard {
+        var card: DenseMapList.Card
+        var sessions: [String]
+    }
 
     struct PendingReply: Identifiable {
         var item: QuestionItem
@@ -53,6 +60,8 @@ struct AgentMapDenseList: View {
         /// An active card's own project, and how many others its sessions work in.
         var projectOf: [String: (main: String?, others: Int)] = [:]
         var past: [PastWorkEntry] = []
+        /// Past work cards the owner put there, still there.
+        var moved: Set<String> = []
         var watched: Set<String> = []
         var origins: [String: String] = [:]
         var updated: [String: Int] = [:]
@@ -80,7 +89,8 @@ struct AgentMapDenseList: View {
                     entries: lanes.past, target: $past, drafts: $drafts, stacked: geometry.size.width < Self.stackedWidth,
                     projects: lanes.projects.map(\.id), panes: panes,
                     openSession: openSession, splitSession: splitSession,
-                    continueWork: { past = nil; continueWork($0) })
+                    continueWork: { past = nil; continueWork($0) },
+                    moved: lanes.moved, moveBack: { move($0, past: false) })
             } else {
                 page(lanes, size: geometry.size)
             }
@@ -126,6 +136,18 @@ struct AgentMapDenseList: View {
         } message: { _ in
             Text("Stops the running agent. Session history and the worktree are kept.")
         }
+        .alert("Kill and move “\(killingCard?.card.title ?? "")” to Past work?", isPresented: Binding(
+            get: { killingCard != nil }, set: { if !$0 { killingCard = nil } }
+        ), presenting: killingCard) { target in
+            Button("Cancel", role: .cancel) {}
+            Button("Kill and Move", role: .destructive) {
+                move(target.card, past: true)
+                target.sessions.forEach(model.killSession)
+            }
+        } message: { target in
+            Text("Stops \(target.sessions.count) running agent\(target.sessions.count == 1 ? "" : "s"). "
+                 + "Session history and worktrees are kept.")
+        }
     }
 
     // MARK: Data
@@ -160,10 +182,25 @@ struct AgentMapDenseList: View {
         // Saved results come newest first.
         let replies = Dictionary(model.savedResults.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
         let prs = Dictionary(model.trackedList.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
+        let moves = LaneMove.decode(movesRaw)
+        var movedSessions: Set<String> = []
         for card in out.all {
             let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
-            switch WorkLane.of(card, needsYou: question != nil || Self.status(card)?.needsAttention == true,
-                               lastActivity: out.updated[card.id] ?? 0, now: nowMs()) {
+            let move = LaneMove.of(card, in: moves, chains: model.chains)
+            let lane = WorkLane.of(
+                card, needsYou: question != nil || Self.status(card)?.needsAttention == true,
+                lastActivity: out.updated[card.id] ?? 0, now: nowMs(), move: move,
+                // A question re-read at launch is stamped then, not when it was asked.
+                askedAt: Self.latestQuestion(card, handoffs: model.assistantQuestions,
+                                             prose: model.proseQuestions.filter { !$0.value.restored })?.askedAt,
+                recorded: { s in
+                    ([s.id] + s.predecessors).compactMap { metas[$0] }.map { $0.lastActivityAt ?? $0.createdAt }.max() ?? 0
+                })
+            if lane == .past, move?.past == true {
+                out.moved.insert(card.id)
+                movedSessions.formUnion(card.sessions.map(\.id))
+            }
+            switch lane {
             case .needsYou:
                 out.active.append(card)
                 out.needsYou.insert(card.id)
@@ -195,7 +232,7 @@ struct AgentMapDenseList: View {
             tile.updatedAt = max(tile.updatedAt, meta.updatedAt)
             tiles[root] = tile
         }
-        for session in model.agentMap.sessions {
+        for session in model.agentMap.sessions where !movedSessions.contains(session.id) {
             guard let root = roots[session.id], tiles[root] != nil else { continue }
             if session.status.state == .needsYou { tiles[root]!.needsYou += 1 }
             if DenseMapList.isWorking(session) { tiles[root]!.working += 1 }
@@ -268,7 +305,7 @@ struct AgentMapDenseList: View {
                     let watched = lanes.past.filter { lanes.watched.contains($0.id) }
                     let rest = lanes.past.filter { !lanes.watched.contains($0.id) }
                     LazyVGrid(columns: Self.grid(columns), spacing: 8) {
-                        ForEach((watched + rest).prefix(pastRows * columns)) { pastRow($0, watched: lanes.watched.contains($0.id)) }
+                        ForEach((watched + rest).prefix(pastRows * columns)) { pastRow($0, watched: lanes.watched.contains($0.id), moved: lanes.moved.contains($0.id)) }
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -348,7 +385,7 @@ struct AgentMapDenseList: View {
     }
 
     /// One finished piece of work; a click opens its session again.
-    private func pastRow(_ entry: PastWorkEntry, watched: Bool) -> some View {
+    private func pastRow(_ entry: PastWorkEntry, watched: Bool, moved: Bool) -> some View {
         HStack(spacing: 8) {
             Button { openCard(entry.card) } label: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -368,7 +405,7 @@ struct AgentMapDenseList: View {
             addButton(entry, title: "+ Add")
         }
         .padding(.horizontal, 10).frame(height: 42).modifier(WorkCard(selected: isOpen(entry.card)))
-        .contextMenu { cardMenu(entry.card, watched: watched) }
+        .contextMenu { cardMenu(entry.card, watched: watched, moved: moved) }
         .overlay { SecondaryClick(id: entry.card.terminalSessionId ?? entry.card.sessions.first?.id, split: splitSession) }
     }
 
@@ -536,7 +573,7 @@ struct AgentMapDenseList: View {
         }
         .padding(.horizontal, 10).frame(height: Self.cardHeight)
         .modifier(WorkCard(selected: needsYou || isOpen(card)))
-        .contextMenu { cardMenu(card, watched: lanes.watched.contains(card.id)) }
+        .contextMenu { cardMenu(card, watched: lanes.watched.contains(card.id), active: true) }
         .overlay { SecondaryClick(id: card.terminalSessionId ?? card.sessions.first?.id, split: splitSession) }
     }
 
@@ -660,7 +697,7 @@ struct AgentMapDenseList: View {
             }
         }
         .padding(11).modifier(WorkCard(selected: isOpen(entry.card)))
-        .contextMenu { cardMenu(entry.card, watched: lanes.watched.contains(entry.id)) }
+        .contextMenu { cardMenu(entry.card, watched: lanes.watched.contains(entry.id), moved: lanes.moved.contains(entry.id)) }
         .overlay { SecondaryClick(id: entry.card.terminalSessionId ?? entry.card.sessions.first?.id, split: splitSession) }
     }
 
@@ -677,7 +714,8 @@ struct AgentMapDenseList: View {
 
     // MARK: Actions
 
-    @ViewBuilder private func cardMenu(_ card: DenseMapList.Card, watched: Bool) -> some View {
+    @ViewBuilder private func cardMenu(_ card: DenseMapList.Card, watched: Bool,
+                                       active: Bool = false, moved: Bool = false) -> some View {
         if let id = card.terminalSessionId ?? card.sessions.first?.id {
             sessionMenu(id)
             Divider()
@@ -685,6 +723,23 @@ struct AgentMapDenseList: View {
         Button { toggleWatch(card) } label: {
             Label(watched ? "Stop watching" : "Watch", systemImage: watched ? "eye.slash" : "eye")
         }
+        if active {
+            if !card.sessions.contains(where: DenseMapList.isWorking) {
+                Button("Move to Past work") { move(card, past: true) }
+            }
+            let live = card.sessions.flatMap { [$0.id] + $0.predecessors }.filter(model.isLive)
+            if !live.isEmpty {
+                Button("Kill and Move to Past Work…", role: .destructive) {
+                    killingCard = KillCard(card: card, sessions: live)
+                }
+            }
+        } else if moved {
+            Button("Move back to Active") { move(card, past: false) }
+        }
+    }
+
+    private func move(_ card: DenseMapList.Card, past: Bool) {
+        movesRaw = LaneMove.recording(card, past: past, at: nowMs(), in: LaneMove.decode(movesRaw), chains: model.chains)
     }
 
     /// A session's right-click actions, as the deleted map pebble had them (sidebar row menu, tucked handle).
