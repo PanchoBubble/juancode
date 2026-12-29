@@ -4,8 +4,10 @@ import os
 import Testing
 import JuancodeClient
 import JuancodeCore
+import JuancodeDesktop
 import JuancodePersistence
 import JuancodeServer
+import JuancodeServices
 import JuancodeWire
 @testable import JuancodeApp
 
@@ -125,6 +127,38 @@ import JuancodeWire
         #expect(core.restartedFreshIds.withLock { $0 } == ["s5"])
         #expect(app.isLive("s5"))
     }
+
+    /// juancode-krvn.5: every way of opening a sleeping Assistant chat used to put an
+    /// empty new one in its place when the resume failed.
+    @Test func failedAssistantResumeKeepsTheChatAndStartsNothing() async {
+        _ = NSApplication.shared
+        let chat = SessionMeta(id: "o1", provider: .claude, cwd: OraclePaths.controlDir, title: "o1",
+                               status: .exited, exitCode: 0, createdAt: 1, updatedAt: 2,
+                               cliSessionId: "kept-cli", skipPermissions: true, worktreePath: nil,
+                               usage: nil, dormant: true)
+        let core = ReactivateFakeCore([chat], capabilities: ["restartFresh", "queue"])
+        core.exitAfterResumeMs = 100
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        oracle.oracleSessionId = "o1"
+
+        oracle.openAssistantChat("o1")        // revive
+        await app.openPersistedPane("o1")     // and the pane that mounts for it
+        #expect(app.openMapSession("o1"))     // and the map's terminal panel
+        for _ in 0..<300 where oracle.startingAgents > 0 || app.isActivating("o1") { await Nap.ms(20) }
+
+        #expect(oracle.oracleSessionId == "o1")
+        #expect(core.restartedFreshIds.withLock { $0 }.isEmpty)
+        #expect(core.createCount.withLock { $0 } == 0)
+        #expect(app.resumeFailures["o1"] != nil)
+        #expect(core.session("o1")?.cliSessionId == "kept-cli")
+        #expect(app.errorMessage == nil)
+
+        oracle.receiveAsk("do not lose me")
+        for _ in 0..<300 where core.queuedTexts.withLock({ $0.isEmpty }) { await Nap.ms(20) }
+        #expect(core.queuedTexts.withLock { $0 } == ["do not lose me"])
+        #expect(core.createCount.withLock { $0 } == 0)
+    }
 }
 
 private final class ReactivateFakeSession: LiveSession, @unchecked Sendable {
@@ -176,6 +210,8 @@ private final class ReactivateFakeCore: CoreClient, @unchecked Sendable {
     let storedScrollbackOnMain = OSAllocatedUnfairLock<Int>(initialState: 0)
     let recentSessionsOnMain = OSAllocatedUnfairLock<Int>(initialState: 0)
     var exitAfterResumeMs: Int?
+    let createCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+    let queuedTexts = OSAllocatedUnfairLock<[String]>(initialState: [])
 
     init(_ initial: [SessionMeta], scrollback: [String: [UInt8]] = [:], capabilities: [String] = []) {
         self.info = CoreServerInfo(protocolVersion: WireProtocol.version, capabilities: capabilities)
@@ -199,7 +235,10 @@ private final class ReactivateFakeCore: CoreClient, @unchecked Sendable {
     func create(provider: ProviderId, cwd: String, cols: Int, rows: Int, opts: SpawnOptions,
                 worktree: SessionWorktree?, dispatchId: String?, initialInput: String?,
                 fromSessionId: String?, role: String?,
-                onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession { throw Refused() }
+                onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession {
+        createCount.withLock { $0 += 1 }
+        throw Refused()
+    }
     func createEditorSession(parent: SessionMeta, file: String?, line: Int?, cols: Int,
                              rows: Int) throws -> any LiveSession { throw Refused() }
 
@@ -271,7 +310,10 @@ private final class ReactivateFakeCore: CoreClient, @unchecked Sendable {
     func worktrees(cwd: String) async throws -> [Worktree] { [] }
     func enforceSessionCap(projectKey: (String) -> String, keepIds: Set<String>) {}
     func performMaintenance() throws -> GRDBStore.MaintenanceReport { throw Refused() }
-    func queueMessage(_ sessionId: String, text: String) -> QueuedMessage { QueuedMessage(text: text) }
+    func queueMessage(_ sessionId: String, text: String) -> QueuedMessage {
+        queuedTexts.withLock { $0.append(text) }
+        return QueuedMessage(text: text)
+    }
     func queuedMessages(_ sessionId: String) -> [QueuedMessage] { [] }
     func dequeueMessage(_ sessionId: String, messageId: String) -> Bool { false }
     func subscribeQueue(_ sessionId: String,

@@ -4871,10 +4871,14 @@ struct SessionContainer: View {
     /// stopped card (juancode-x46x).
     @ViewBuilder
     private func nonLivePane(_ meta: SessionMeta) -> some View {
-        switch model.panePhase(meta.id) {
-        case .resuming: SessionLoadingCard(meta: meta)
-        case .stopped: SessionStoppedCard(meta: meta)
-        case .live, .booting, .replay: SwiftTermReplay(scrollback: model.scrollback(meta.id))
+        if let reason = model.resumeFailures[meta.id], model.isOracleSession(meta.id), !model.isActivating(meta.id) {
+            ResumeFailedCard(meta: meta, reason: reason)
+        } else {
+            switch model.panePhase(meta.id) {
+            case .resuming: SessionLoadingCard(meta: meta)
+            case .stopped: SessionStoppedCard(meta: meta)
+            case .live, .booting, .replay: SwiftTermReplay(scrollback: model.scrollback(meta.id))
+            }
         }
     }
 
@@ -5230,6 +5234,42 @@ private struct SessionStoppedCard: View {
             }
             .padding(24)
         }
+    }
+}
+
+/// An Assistant chat whose resume failed: why, and the two ways on. Nothing starts by itself.
+struct ResumeFailedCard: View {
+    @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
+    let meta: SessionMeta
+    let reason: String
+
+    var body: some View {
+        ZStack {
+            Color.black
+            VStack(spacing: 14) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(.secondary)
+                Text("Couldn't resume this chat")
+                    .font(.title3)
+                Text(reason)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: 420)
+                HStack {
+                    Button("Try again") { Task { await model.openPersistedPane(meta.id) } }
+                        .clickCursor()
+                    Button("Start a new chat") { oracle.newAssistantChat(provider: meta.provider) }
+                        .clickCursor()
+                }
+            }
+            .padding(24)
+        }
+        // The terminal area is dark in either appearance.
+        .environment(\.colorScheme, .dark)
     }
 }
 

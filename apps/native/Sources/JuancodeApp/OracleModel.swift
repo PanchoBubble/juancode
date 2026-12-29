@@ -205,23 +205,15 @@ final class OracleModel {
         }
     }
 
-    /// Resume an exited Oracle's CLI conversation in place, falling back to a fresh
-    /// spawn when it can't be resumed (stale/absent CLI session) so the chat never
-    /// dead-ends on a pane with no pty. Coalesced: a resume takes up to ~5s to confirm,
+    /// Resume an exited Oracle's CLI conversation in place. A failure leaves the chat
+    /// selected and starts nothing: the pane states why (`ResumeFailedCard`). Coalesced: a resume takes up to ~5s to confirm,
     /// and re-tapping the row meanwhile must not start a second one.
     private func reviveOracle(_ id: String) {
         guard app.liveSession(id) == nil, reviving.insert(id).inserted else { return }
         startingAgents += 1
         Task {
             defer { reviving.remove(id); startingAgents -= 1 }
-            if await app.reactivate(id, grid: dockGrid) { return }
-            // The user may have switched Oracles while the resume was in flight —
-            // only the chat still pointed here gets the fresh-spawn fallback.
-            guard oracleSessionId == id else { return }
-            // Clear the resume error so the chat doesn't show a stale "no conversation
-            // to resume" banner over a working fresh Oracle.
-            app.errorMessage = nil
-            spawnAgent(provider: oracleProvider)
+            await app.reactivate(id, grid: dockGrid)
         }
     }
 
@@ -294,15 +286,20 @@ final class OracleModel {
     }
 
     /// Deliver a remote ask (drained from `ask.jsonl`, appended by the MCP sidecar)
-    /// to the Oracle agent. Writes into the live session if one is up; otherwise
-    /// spawns the agent seeded with the ask text so the question isn't lost; the
-    /// exchange shows on the chat's sidebar row.
+    /// to the Oracle agent. Writes into the live session if one is up. A sleeping chat
+    /// gets it through the daemon's durable queue, which wakes it and keeps the text
+    /// if that fails. Only with no chat at all does it spawn one seeded with the ask.
     func receiveAsk(_ text: String) {
         if let s = session {
             // Route through `submit` (bracketed paste + separate Enter), not a raw
             // `"\(text)\r"` burst — the latter makes the CLI read a multi-line ask
             // as a paste and keep the CR as a literal newline, leaving it unsent.
             s.submit(text)
+        } else if let id = oracleSessionId, workspaceChats.contains(where: { $0.id == id }) {
+            Task {
+                // Unconfirmed write: keep it to be typed, unsent, into the chat once it runs.
+                if !(await app.queuePrompt(sessionId: id, text: text)) { handToOracle(text: text) }
+            }
         } else {
             spawnAgent(provider: oracleProvider, seed: text)
         }

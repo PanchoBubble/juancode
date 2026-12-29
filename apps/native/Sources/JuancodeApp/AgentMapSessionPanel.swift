@@ -525,6 +525,9 @@ struct AgentMapTerminal: View {
                 }
         } else if model.isActivating(sessionId) {
             ProgressView("Resuming session…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let reason = model.resumeFailures[sessionId], model.liveSession(sessionId) == nil,
+                  model.isOracleSession(sessionId), let meta = model.sessions.first(where: { $0.id == sessionId }) {
+            ResumeFailedCard(meta: meta, reason: reason)
         } else {
             VStack(spacing: 10) {
                 Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")

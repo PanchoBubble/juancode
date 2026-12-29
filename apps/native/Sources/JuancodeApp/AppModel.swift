@@ -4460,11 +4460,15 @@ final class AppModel {
     /// `settleMs` shortens how long this call waits before reporting success — the
     /// launch sweep uses it to move on to the next session early while the full
     /// grace keeps watching in the background (see `confirmResumeSucceeded`).
+    /// Why the last wake of a session failed (absent: none did). `reactivate`'s result in
+    /// words, for any surface that shows or reports it.
+    private(set) var resumeFailures: [String: String] = [:]
+
     @discardableResult
     func reactivate(_ id: String, grid: (cols: Int, rows: Int)? = nil,
                     seedPrior: Bool = true, quiet: Bool = false,
                     settleMs: Int = ResumeGrace.fullMs) async -> Bool {
-        if isLive(id) { return true }
+        if isLive(id) { resumeFailures[id] = nil; return true }
         // Someone else is already spawning this pty — the launch sweep and a click on
         // the same row, most often. Wait that revive out instead of racing it: both
         // callers reach `core.resume` before either sees `isLive`, and two
@@ -4475,10 +4479,16 @@ final class AppModel {
         }
         revivingIds.insert(id)
         defer { revivingIds.remove(id) }
+        resumeFailures[id] = nil
+        // The pane states an Assistant chat's failure itself, so no global alert.
+        let quiet = quiet || isOracleSession(id)
         // The db row can be gone if the retention cap pruned it after this pane was
         // opened; fall back to the run-lifetime meta cache and re-insert so opening
         // an old session revives it instead of failing with "not found" (juancode).
-        guard var meta = core.session(id) ?? metaCache[id] else { return false }
+        guard var meta = core.session(id) ?? metaCache[id] else {
+            resumeFailures[id] = "This session is no longer in the session store."
+            return false
+        }
         if core.session(id) == nil { core.insertSession(meta) }
         if meta.cliSessionId == nil {
             if let recovered = await recoverCliSessionId(
@@ -4489,6 +4499,7 @@ final class AppModel {
             }
         }
         guard meta.cliSessionId != nil else {
+            resumeFailures[id] = "No prior CLI conversation could be found to resume this session."
             if !quiet {
                 errorMessage = "No prior CLI conversation could be found to resume this session."
             }
@@ -4500,7 +4511,10 @@ final class AppModel {
         // resume — `--resume` would just fast-exit and churn scrollback. Detect that
         // up front (shared with the WS revive path) and report unresumable so
         // callers boot a fresh session in place instead.
-        if resumeNeedsFreshStart(meta) { return false }
+        if resumeNeedsFreshStart(meta) {
+            resumeFailures[id] = "The CLI saved no transcript for it, so there is nothing to resume."
+            return false
+        }
         do {
             let started = ContinuousClock.now
             // `RustCoreClient.resume` ignores `priorScrollback`; keep building the seed
@@ -4529,6 +4543,7 @@ final class AppModel {
             )
             return ok
         } catch {
+            resumeFailures[id] = "\(error)"
             if !quiet { errorMessage = "Failed to resume: \(error)" }
             core.logSessionEvent("reviveFailed", sessionId: id, project: meta.cwd,
                                  fields: ["reason": "\(error)"])
@@ -4604,7 +4619,9 @@ final class AppModel {
         guard core.liveSession(sessionId)?.isRunning != true else { return }
         guard var meta = core.session(sessionId) else { return }
         core.logSessionEvent("resumeInvalidated", sessionId: sessionId, project: meta.cwd)
-        meta.cliSessionId = nil
+        resumeFailures[sessionId] = "The CLI quit right after resuming it."
+        // An Assistant chat keeps its id so it can be tried again: nothing replaces it.
+        if !isOracleSession(sessionId) { meta.cliSessionId = nil }
         meta.status = .exited
         core.updateSession(meta, scrollback: priorScrollback)
         refresh()
@@ -4674,7 +4691,8 @@ final class AppModel {
     }
 
     private func startFreshInPlace(_ id: String) async {
-        guard !isLive(id) else { return }
+        // Never for an Assistant chat: an empty CLI conversation in place of the owner's.
+        guard !isLive(id), !isOracleSession(id) else { return }
         guard let meta = core.session(id) ?? metaCache[id] else { return }
         if core.session(id) == nil { core.insertSession(meta) }
         do {
@@ -7023,7 +7041,7 @@ final class AppModel {
             defer { activatingSessions.remove(id) }
             if stored != nil {
                 if await reactivate(id, settleMs: ResumeGrace.settleMs) { return }
-                if savedOutput, openClosedResult(sessionId: id) {
+                if savedOutput, !isOracleSession(id), openClosedResult(sessionId: id) {
                     errorMessage = nil
                     return
                 }
