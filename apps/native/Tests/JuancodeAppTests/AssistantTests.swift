@@ -394,122 +394,57 @@ import JuancodeWire
         #expect(model.error == nil)
     }
 
-    @Test func submitFailureReloadsSnapshotAndExposesRecovery() async {
+    @Test func failedMessageIsInOnePlaceAndNeverBlocksTheNextOne() async {
         let service = RecoveryAssistantService()
         let model = AssistantModel(service: service)
         await model.load()
-
-        // HTTP 409: server persisted user message and left a recovery fence.
-        service.performHandler = { action in
-            guard case let .message(id, text) = action else { throw AssistantFailure.invalidAction }
-            service.snapshot.messages.append(.init(id: "u-1", conversationId: id, role: "user", text: text,
+        let id = service.snapshot.conversationId
+        func say(_ role: String, _ text: String) {
+            service.snapshot.messages.append(.init(id: UUID().uuidString, conversationId: id, role: role, text: text,
                                                    createdAt: FixtureAssistantClient.instant()))
-            service.snapshot.recovery = "turn-409"
-            throw AssistantFailure.invalidAction
         }
-        model.draft = "Check my calendar"
+
+        // Saved by the sidecar, then the turn failed: it stays in the chat with Retry, not in the composer.
+        service.performHandler = { _ in say("user", "Check my calendar"); throw AssistantFailure.invalidAction }
+        model.draft = "Check my calendar\n"
         await model.send()
-        #expect(service.loadCount == 2)
-        #expect(model.snapshot?.recovery == "turn-409")
         #expect(model.unansweredUserMessage?.text == "Check my calendar")
         #expect(model.draft.isEmpty)
-        #expect(model.sendError?.contains("interrupted") == true)
-        #expect(model.error != nil)
+        #expect(model.failedMessage == "Check my calendar")
+        #expect(model.sendError != nil)
 
-        // requestState != "done" on a second message while already fenced keeps the unpersisted draft and reloads.
-        service.performHandler = { _ in
-            var stale = service.snapshot
-            stale.recovery = nil
-            stale.requestState = "interrupted"
-            service.snapshot.recovery = "turn-interrupted"
-            return stale
-        }
-        model.draft = "Different question"
-        await model.send()
-        #expect(service.loadCount == 3)
-        #expect(model.snapshot?.recovery == "turn-interrupted")
-        #expect(model.draft == "Different question")
-        #expect(model.sendError?.contains("interrupted") == true)
-    }
-
-    @Test func reconcileSucceedsWhileBusyAndSupportsRetryLastMessage() async {
-        let service = RecoveryAssistantService()
-        service.snapshot.messages.append(.init(id: "u-stuck", conversationId: service.snapshot.conversationId,
-                                               role: "user", text: "Check my calendar",
-                                               createdAt: FixtureAssistantClient.instant()))
-        service.snapshot.recovery = "turn-stuck"
-        let model = AssistantModel(service: service)
-        await model.load()
-        #expect(model.snapshot?.recovery == "turn-stuck")
-
-        // Hold a background poll open so `model.busy` stays true while the user clicks recovery.
-        service.holdNextLoad = true
-        let poll = Task { await model.load() }
-        await service.waitForLoad()
-        #expect(model.busy)
-
-        service.performHandler = { action in
-            if case .reconcile = action {
-                service.snapshot.recovery = nil
-                service.snapshot.requestState = "done"
-                return service.snapshot
-            }
-            throw AssistantFailure.invalidAction
-        }
-        await model.reconcile()
-        #expect(service.actions == [.reconcile(conversationId: service.snapshot.conversationId, turnId: "turn-stuck")])
-        #expect(service.clearedReceipts == 1)
-        #expect(model.snapshot?.recovery == nil)
-        #expect(model.error == nil)
-
-        // Releasing the stale poll with the old recovery value must not put the fence back.
-        var staleWithRecovery = service.snapshot
-        staleWithRecovery.recovery = "turn-stuck"
-        service.releaseLoad(.success(staleWithRecovery))
-        await poll.value
-        #expect(model.snapshot?.recovery == nil)
-
-        // Failing reconcile surfaces recoveryError and does not send a retry message.
-        service.snapshot.recovery = "turn-2"
-        await model.load()
-        service.actions.removeAll()
+        // A failed retry of the saved message still leaves it only in the chat.
         service.performHandler = { _ in throw AssistantFailure.invalidAction }
-        await model.reconcile(retryLastMessage: true)
-        #expect(service.actions == [.reconcile(conversationId: service.snapshot.conversationId, turnId: "turn-2")])
-        #expect(model.snapshot?.recovery == "turn-2")
-        #expect(model.recoveryError != nil)
+        model.draft = "Check my calendar"
+        await model.send()
+        #expect(model.draft.isEmpty)
 
-        // Succeeding reconcile(retryLastMessage: true) clears the fence and retries without clearing receipts first.
+        // The next message goes straight out, with no resume step.
         service.actions.removeAll()
-        service.clearedReceipts = 0
-        service.performHandler = { action in
-            switch action {
-            case .reconcile:
-                service.snapshot.recovery = nil
-                service.snapshot.requestState = "done"
-                return service.snapshot
-            case let .message(id, _):
-                service.snapshot.messages.append(.init(id: "a-reply", conversationId: id, role: "assistant",
-                                                       text: "Calendar checked.", createdAt: FixtureAssistantClient.instant()))
-                service.snapshot.requestState = "done"
-                return service.snapshot
-            default:
-                throw AssistantFailure.invalidAction
-            }
+        service.performHandler = { _ in
+            say("user", "Next"); say("assistant", "Answered.")
+            service.snapshot.requestState = "done"
+            return service.snapshot
         }
-        await model.reconcile(retryLastMessage: true)
-        #expect(service.actions == [
-            .reconcile(conversationId: service.snapshot.conversationId, turnId: "turn-2"),
-            .message(conversationId: service.snapshot.conversationId, text: "Check my calendar"),
-        ])
-        #expect(service.clearedReceipts == 0)
-        #expect(model.snapshot?.recovery == nil)
-        #expect(model.recoveryError == nil)
-        #expect(model.sendError == nil)
-        #expect(model.snapshot?.messages.last?.text == "Calendar checked.")
+        model.draft = "Next"
+        await model.send()
+        #expect(service.actions == [.message(conversationId: id, text: "Next")])
+        #expect(model.unansweredUserMessage == nil)
+        #expect(model.sendError == nil && model.failedMessage == nil && model.error == nil)
+
+        // Never reached the sidecar as far as we know: back in the composer, until a poll shows it was saved.
+        service.performHandler = { _ in service.failNextLoad = true; throw AssistantFailure.invalidAction }
+        model.draft = "Lost connection"
+        await model.send()
+        #expect(model.draft == "Lost connection")
+        #expect(model.failedMessage == nil)
+        say("user", "Lost connection")
+        await model.load()
+        #expect(model.draft.isEmpty)
+        #expect(model.unansweredUserMessage?.text == "Lost connection")
     }
 
-    @Test func backgroundNotificationPollDoesNotClearActiveSendOrRecoveryState() async throws {
+    @Test func backgroundNotificationPollDoesNotClearActiveSendError() async throws {
         let suite = "AssistantTests.poll.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -519,12 +454,11 @@ import JuancodeWire
         let model = AssistantModel(service: service)
         await model.load()
 
-        // A failed send leaves active sendError, error, and recovery state.
+        // A failed send leaves active sendError and error.
         service.performHandler = { action in
             if case let .message(id, text) = action {
                 service.snapshot.messages.append(.init(id: "u-err", conversationId: id, role: "user", text: text,
                                                        createdAt: FixtureAssistantClient.instant()))
-                service.snapshot.recovery = "turn-keep"
             }
             throw AssistantFailure.invalidAction
         }
@@ -532,13 +466,11 @@ import JuancodeWire
         await model.send()
         #expect(model.sendError != nil)
         #expect(model.error != nil)
-        #expect(model.snapshot?.recovery == "turn-keep")
 
-        // A succeeding 15 s background poll must not clear active send/recovery state.
+        // A succeeding 15 s background poll must not clear them.
         await model.reconcileNotifications(using: notifier) {}
         #expect(model.sendError != nil)
         #expect(model.error != nil)
-        #expect(model.snapshot?.recovery == "turn-keep")
 
         // Poll-owned errors still clear once the next background poll succeeds.
         model.error = nil
@@ -659,7 +591,6 @@ import JuancodeWire
     var snapshot = FixtureAssistantClient.seed
     var actions: [AssistantAction] = []
     var loadCount = 0
-    var clearedReceipts = 0
     var failNextLoad = false
     var holdNextLoad = false
     private var loadGate: CheckedContinuation<AssistantSnapshot, Error>?
@@ -681,7 +612,6 @@ import JuancodeWire
         if let performHandler { return try await performHandler(action) }
         return snapshot
     }
-    func clearPendingReceipts() { clearedReceipts += 1 }
 }
 
 @Suite struct TodayColumnTests {

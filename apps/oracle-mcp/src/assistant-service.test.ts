@@ -509,18 +509,9 @@ describe("owner-local assistant composition", () => {
     await queuedRefused;
     await disconnect;
     expect(s.snapshot().messages).toHaveLength(1);
-    const recovery = s.snapshot().recovery!;
-    expect(recovery).toBeTruthy();
-    await s.mutate(chat());
-    expect(s.snapshot().messages).toHaveLength(1);
-    await s.mutate({
-      version: 1,
-      key: "reconcile",
-      type: "reconcile",
-      conversationId: s.conversationId,
-      turnId: recovery,
-    });
     expect(s.snapshot().recovery).toBeNull();
+    await expect(s.mutate(chat())).rejects.toThrow();
+    expect(s.snapshot().messages).toHaveLength(1);
     expect(s.snapshot().memories).toEqual([]);
   });
 
@@ -1788,6 +1779,43 @@ it("can retry a saved preflight failure without duplicating its message", async 
   expect(s.snapshot().messages.map((m) => m.role)).toEqual(["user", "assistant"]);
 });
 
+it("answers the next message after a failed turn, and retries only the newest message in place", async () => {
+  const store = storeAt();
+  const base = generator(store);
+  let broken = true;
+  const s = setup(store, {
+    generate: async (request, schema, options) => {
+      if ((request as { task: string }).task.startsWith("Return JSON") && broken)
+        throw new Error("synthetic failure");
+      return base(request, schema, options);
+    },
+  });
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await enable(s);
+    await expect(s.mutate(chat("first"))).rejects.toThrow();
+    expect(s.snapshot().recovery).toBeNull();
+    await expect(s.mutate({ ...chat("second"), text: "Second" })).rejects.toThrow();
+    broken = false;
+    // A restart mid-turn leaves the receipt pending; retrying it still answers, once.
+    const receipt = z.object({ digest: z.string(), state: z.string() });
+    store.putServiceState("receipt:second", {
+      ...store.serviceState("receipt:second", receipt)!,
+      state: "pending",
+    });
+    expect((await s.mutate({ ...chat("second"), text: "Second" })).requestState).toBe("done");
+    expect((await s.mutate({ ...chat("second"), text: "Second" })).requestState).toBe("done");
+    expect((await s.mutate(chat("first"))).requestState).toBe("interrupted");
+    expect(s.snapshot().messages.map((m) => [m.role, m.role === "user" ? m.text : ""])).toEqual([
+      ["user", text],
+      ["user", "Second"],
+      ["assistant", ""],
+    ]);
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
 it("rejects already-aborted and queued-aborted chat messages without mutating DB or wedging turnId", async () => {
   const store = storeAt();
   let enteredFirstChat!: () => void;
@@ -1843,7 +1871,7 @@ it("rejects already-aborted and queued-aborted chat messages without mutating DB
   expect(reply.messages.filter((m) => m.role === "user")).toHaveLength(2);
 });
 
-it("refuses new chat messages while conversation is fenced by turnId or actionKey without appending orphaned user messages", async () => {
+it("takes over a turn a restart cut off, but refuses chat while an action is fenced", async () => {
   const store = storeAt();
   const s = setup(store);
   await enable(s);
@@ -1853,10 +1881,9 @@ it("refuses new chat messages while conversation is fenced by turnId or actionKe
       ...store.generationState(s.conversationId),
       turnId: "stuck-turn",
     });
-    await expect(s.mutate(chat("fenced-turn"))).rejects.toThrow();
-    expect(store.messages(s.conversationId)).toEqual([]);
-    expect(store.serviceState("receipt:fenced-turn", z.unknown())).toBeUndefined();
-    expect(store.generationState(s.conversationId).turnId).toBe("stuck-turn");
+    expect((await s.mutate(chat("fenced-turn"))).requestState).toBe("done");
+    expect(store.messages(s.conversationId)).toHaveLength(2);
+    expect(store.generationState(s.conversationId).turnId).toBeNull();
 
     store.putGenerationState({
       ...store.generationState(s.conversationId),
@@ -1864,7 +1891,7 @@ it("refuses new chat messages while conversation is fenced by turnId or actionKe
       actionKey: "pending-action",
     });
     await expect(s.mutate(chat("fenced-action"))).rejects.toThrow();
-    expect(store.messages(s.conversationId)).toEqual([]);
+    expect(store.messages(s.conversationId)).toHaveLength(2);
     expect(store.serviceState("receipt:fenced-action", z.unknown())).toBeUndefined();
     expect(store.generationState(s.conversationId).actionKey).toBe("pending-action");
   } finally {
@@ -1934,7 +1961,7 @@ it("returns done immediately for chat replies even when memory extraction fails 
   await vi.waitFor(() => expect(slowService.snapshot().memories[0]?.value).toBe(text));
 });
 
-it("completes chat message and reconcile while a slow background tick poll and memory extraction are in flight without clobbering signals", async () => {
+it("completes chat messages while a slow background tick poll and memory extraction are in flight without clobbering signals", async () => {
   const store = storeAt();
   const base = generator(store);
   const fixture = createFixtureSourceAdapter({ version: 1, coverage, records: [source] });
@@ -2026,7 +2053,7 @@ it("completes chat message and reconcile while a slow background tick poll and m
   expect(pollSignal?.aborted).toBe(false);
 
   // Caller aborting an interactive chat turn must not abort the in-flight background poll,
-  // and reconcile must complete immediately on the chat queue while poll is still blocked.
+  // and the next message must complete on the chat queue while poll is still blocked.
   const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
   try {
     holdCancelledChat = true;
@@ -2037,17 +2064,8 @@ it("completes chat message and reconcile while a slow background tick poll and m
     caller.abort();
     await abortedExpectation;
     expect(pollSignal?.aborted).toBe(false);
-    const recovery = s.snapshot().recovery;
-    expect(recovery).toBeTruthy();
-    const reconciled = await s.mutate({
-      version: 1,
-      key: "reconcile-during-poll",
-      type: "reconcile",
-      conversationId: s.conversationId,
-      turnId: recovery!,
-    });
-    expect(reconciled.requestState).toBe("done");
-    expect(reconciled.recovery).toBeNull();
+    expect(s.snapshot().recovery).toBeNull();
+    expect((await s.mutate(chat("after-cancel"))).requestState).toBe("done");
     expect(pollSignal?.aborted).toBe(false);
   } finally {
     errorSpy.mockRestore();
@@ -2160,15 +2178,7 @@ it("aborts both in-flight background tick and in-flight chat message immediately
     expect(chatSignal?.aborted).toBe(true);
     await chatRejected;
 
-    const recovery = s.snapshot().recovery;
-    expect(recovery).toBeTruthy();
-    await s.mutate({
-      version: 1,
-      key: "reconcile-after-correct",
-      type: "reconcile",
-      conversationId: s.conversationId,
-      turnId: recovery!,
-    });
+    expect(s.snapshot().recovery).toBeNull();
     const after = await s.mutate(chat("after-correct"));
     expect(after.requestState).toBe("done");
     await s.stop();

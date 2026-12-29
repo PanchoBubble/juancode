@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
-import { generateAssistant, ASSISTANT_RUN_LIMITS } from "./assistant-runner.ts";
+import { generateAssistant, ASSISTANT_RUN_LIMITS, InvalidOutputError } from "./assistant-runner.ts";
 import {
   sourceKey,
   sourceRefSchema,
@@ -33,37 +33,34 @@ export interface SyncOutcome {
   lastSuccessAt: string | null;
   reason: string | null;
 }
-export const continuitySchema = z
-  .object({
-    intent: smallText,
-    decisions: z.array(smallText).max(4),
-    openQuestions: z.array(smallText).max(4),
-    memoryIds: z.array(z.string().min(1).max(128)).max(12),
-    evidenceIds: z.array(sourceRefSchema).max(8),
-  })
-  .strict();
+// Model output: unknown keys are dropped, not fatal. Source refs stay strict.
+export const continuitySchema = z.object({
+  intent: smallText,
+  decisions: z.array(smallText).max(4),
+  openQuestions: z.array(smallText).max(4),
+  memoryIds: z.array(z.string().min(1).max(128)).max(12),
+  evidenceIds: z.array(sourceRefSchema).max(8),
+});
 export const contextResponseSchema = z
   .object({
     version: z.literal(1),
     reply: z.string().min(1).max(4_096),
-    checkpoint: continuitySchema,
+    // null: unusable checkpoint; the reply still counts and the previous checkpoint is kept.
+    checkpoint: continuitySchema.nullable().catch(null),
     sync: z.array(z.enum(SYNC_KINDS)).max(SYNC_KINDS.length).optional(),
     resolvedQuestions: z.array(smallText).max(4).optional(),
     retainedQuestionIds: z.array(smallText).max(4).optional(),
     questionEvidence: z
       .array(
-        z
-          .object({
-            question: smallText,
-            memoryIds: z.array(z.string()).max(12),
-            evidenceIds: z.array(sourceRefSchema).max(8),
-          })
-          .strict(),
+        z.object({
+          question: smallText,
+          memoryIds: z.array(z.string()).max(12),
+          evidenceIds: z.array(sourceRefSchema).max(8),
+        }),
       )
       .max(4)
       .optional(),
   })
-  .strict()
   .refine(
     (value) => Buffer.byteLength(JSON.stringify(value)) <= CONTEXT_LIMITS.outputTokens,
     "Response budget exceeded",
@@ -90,6 +87,7 @@ export class ContextRefused extends Error {
     super(`Assistant context: ${reason}`);
   }
 }
+type PreparedTurn = ReturnType<AssistantContext["prepareTurn"]>;
 const queues = new Map<string, Promise<unknown>>();
 const INSTRUCTIONS =
   'Return JSON {"version":1,"reply":string,"checkpoint":{"intent":string,' +
@@ -212,7 +210,7 @@ export class AssistantContext {
     return { memories, sources, fingerprint, restricted };
   }
 
-  /** Calls in one process queue; a persisted turn fence refuses overlap/replay across processes/restarts. */
+  /** Calls in one process queue; a new turn takes over the persisted fence, so a superseded turn cannot commit late. */
   turn(
     conversationId: string,
     text: string,
@@ -237,17 +235,17 @@ export class AssistantContext {
     return next;
   }
 
-  private async runTurn(
+  private prepareTurn(
     conversationId: string,
     text: string,
     force: boolean,
     persistedMessageId?: string,
     syncResult?: SyncOutcome[],
   ) {
-    const prepared = this.store.transaction(() => {
+    return this.store.transaction(() => {
       this.requireConversation(conversationId);
       const state = this.store.generationState(conversationId);
-      if (state.turnId || state.actionKey) throw new ContextRefused("reconciliation");
+      if (state.actionKey) throw new ContextRefused("reconciliation");
       const window =
         this.options.modelWindow ?? this.options.unknownWindow ?? CONTEXT_LIMITS.unknownWindow;
       if (!Number.isSafeInteger(window) || window <= 0) throw new ContextRefused("budget");
@@ -454,13 +452,37 @@ export class AssistantContext {
         },
       };
     });
-    // Any interruption leaves the durable fence intact. Recovery is explicit, never a retry loop.
-    const response = contextResponseSchema.parse(
-      await (this.options.generate ?? generateAssistant)(
-        { version: 1, task: prepared.task, evidence: [] },
-        contextResponseSchema,
-      ),
-    );
+  }
+
+  private async runTurn(...args: Parameters<AssistantContext["turn"]>) {
+    const [conversationId, text, force = false, persistedMessageId, syncResult] = args;
+    const prepared = this.prepareTurn(conversationId, text, force, persistedMessageId, syncResult);
+    const generate = async () =>
+      contextResponseSchema.parse(
+        await (this.options.generate ?? generateAssistant)(
+          { version: 1, task: prepared.task, evidence: [] },
+          contextResponseSchema,
+        ),
+      );
+    try {
+      // Generation has no tools, so asking once more cannot repeat an action.
+      const response = await generate().catch((error: unknown) => {
+        if (error instanceof InvalidOutputError || error instanceof z.ZodError) return generate();
+        throw error;
+      });
+      return this.commitTurn(conversationId, prepared, response);
+    } catch (error) {
+      // A failed turn must not block the next message.
+      this.store.transaction(() => {
+        const state = this.store.generationState(conversationId);
+        if (state.turnId === prepared.turnId)
+          this.store.putGenerationState({ ...state, turnId: null });
+      });
+      throw error;
+    }
+  }
+
+  private commitTurn(conversationId: string, prepared: PreparedTurn, response: ContextResponse) {
     const usage = this.options.usage?.();
     const actualTokens =
       usage &&
@@ -475,64 +497,10 @@ export class AssistantContext {
         digest(this.store.pendingQuestions(conversationId)) !== digest(prepared.questions)
       )
         throw new ContextRefused("source-change");
-      const resolved = (q: PendingQuestion) =>
-        response.resolvedQuestions?.includes(q.id) ||
-        (q.text !== null && response.resolvedQuestions?.includes(q.text));
-      if (
-        prepared.questions.some(
-          (q) =>
-            !resolved(q) &&
-            (q.text === null
-              ? !response.retainedQuestionIds?.includes(q.id)
-              : !response.checkpoint.openQuestions.includes(q.text)),
-        )
-      )
-        throw new ContextRefused("invalid-checkpoint");
-      const ids = new Set(prepared.snapshot.memories.map((m) => m.id));
-      const refs = new Set(prepared.snapshot.sources.map(sourceKey));
-      if (
-        response.checkpoint.memoryIds.some((id) => !ids.has(id)) ||
-        response.checkpoint.evidenceIds.some((ref) => !refs.has(sourceKey(ref)))
-      )
-        throw new ContextRefused("invalid-checkpoint");
-      const dependencies = response.questionEvidence ?? [];
-      if (
-        dependencies.some(
-          (d) =>
-            !response.checkpoint.openQuestions.includes(d.question) ||
-            d.memoryIds.some((id) => !ids.has(id)) ||
-            d.evidenceIds.some((ref) => !refs.has(sourceKey(ref))),
-        ) ||
-        new Set(dependencies.map((d) => d.question)).size !== dependencies.length ||
-        response.retainedQuestionIds?.some((id) => !prepared.questions.some((q) => q.id === id)) ||
-        response.checkpoint.openQuestions.some((text) =>
-          prepared.questions.some((q) => q.text === null && q.textHash === digest(text)),
-        )
-      )
-        throw new ContextRefused("invalid-checkpoint");
-      const questions = prepared.questions.filter((q) => !resolved(q));
-      for (const text of response.checkpoint.openQuestions) {
-        if (questions.some((q) => q.text === text)) continue;
-        const declared = dependencies.find((d) => d.question === text);
-        questions.push({
-          id: randomUUID(),
-          text,
-          textHash: digest(text),
-          sourceRefs:
-            declared?.evidenceIds ??
-            prepared.snapshot.sources.map(({ sourceKind, accountId, externalId, revision }) => ({
-              sourceKind,
-              accountId,
-              externalId,
-              revision,
-            })),
-          memories: prepared.snapshot.memories
-            .filter((m) => !declared || declared.memoryIds.includes(m.id))
-            .map((m) => ({ id: m.id, valueHash: digest(m.value) })),
-        });
-      }
-      if (questions.length > 4) throw new ContextRefused("invalid-checkpoint");
-      this.store.putPendingQuestions(conversationId, questions);
+      const { checkpoint } = response;
+      const questions = checkpoint && this.nextQuestions(prepared, response, checkpoint);
+      if (questions) this.store.putPendingQuestions(conversationId, questions);
+      else console.warn("assistant checkpoint rejected; kept the previous one");
       const now = this.now();
       const message = this.store.appendMessage({
         version: 1,
@@ -542,13 +510,14 @@ export class AssistantContext {
         text: response.reply,
         createdAt: now,
       });
-      this.store.putCheckpoint({
-        version: 1,
-        conversationId,
-        throughMessageId: message.id,
-        summary: JSON.stringify(response.checkpoint),
-        updatedAt: now,
-      });
+      if (questions)
+        this.store.putCheckpoint({
+          version: 1,
+          conversationId,
+          throughMessageId: message.id,
+          summary: JSON.stringify(checkpoint),
+          updatedAt: now,
+        });
       this.store.putGenerationState({
         ...state,
         turnId: null,
@@ -564,6 +533,72 @@ export class AssistantContext {
         diagnostics: { ...prepared.diagnostics, actualTokens },
       };
     });
+  }
+
+  /** Pending questions after this turn, or null when the checkpoint drops one or cites unknown evidence. */
+  private nextQuestions(
+    prepared: PreparedTurn,
+    response: ContextResponse,
+    checkpoint: Continuity,
+  ): PendingQuestion[] | null {
+    const resolved = (q: PendingQuestion) =>
+      response.resolvedQuestions?.includes(q.id) ||
+      (q.text !== null && response.resolvedQuestions?.includes(q.text));
+    if (
+      prepared.questions.some(
+        (q) =>
+          !resolved(q) &&
+          (q.text === null
+            ? !response.retainedQuestionIds?.includes(q.id)
+            : !checkpoint.openQuestions.includes(q.text)),
+      )
+    )
+      return null;
+    const ids = new Set(prepared.snapshot.memories.map((m) => m.id));
+    const refs = new Set(prepared.snapshot.sources.map(sourceKey));
+    if (
+      checkpoint.memoryIds.some((id) => !ids.has(id)) ||
+      checkpoint.evidenceIds.some((ref) => !refs.has(sourceKey(ref)))
+    )
+      return null;
+    const dependencies = response.questionEvidence ?? [];
+    if (
+      dependencies.some(
+        (d) =>
+          !checkpoint.openQuestions.includes(d.question) ||
+          d.memoryIds.some((id) => !ids.has(id)) ||
+          d.evidenceIds.some((ref) => !refs.has(sourceKey(ref))),
+      ) ||
+      new Set(dependencies.map((d) => d.question)).size !== dependencies.length ||
+      response.retainedQuestionIds?.some((id) => !prepared.questions.some((q) => q.id === id)) ||
+      checkpoint.openQuestions.some((text) =>
+        prepared.questions.some((q) => q.text === null && q.textHash === digest(text)),
+      )
+    )
+      return null;
+    const questions = prepared.questions.filter((q) => !resolved(q));
+    for (const text of checkpoint.openQuestions) {
+      if (questions.some((q) => q.text === text)) continue;
+      const declared = dependencies.find((d) => d.question === text);
+      questions.push({
+        id: randomUUID(),
+        text,
+        textHash: digest(text),
+        sourceRefs:
+          declared?.evidenceIds ??
+          prepared.snapshot.sources.map(({ sourceKind, accountId, externalId, revision }) => ({
+            sourceKind,
+            accountId,
+            externalId,
+            revision,
+          })),
+        memories: prepared.snapshot.memories
+          .filter((m) => !declared || declared.memoryIds.includes(m.id))
+          .map((m) => ({ id: m.id, valueHash: digest(m.value) })),
+      });
+    }
+    if (questions.length > 4) return null;
+    return questions;
   }
 
   /** Clear only the exact interrupted turn the owner/transport reconciled; late results stay fenced. */
