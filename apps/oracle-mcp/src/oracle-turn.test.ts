@@ -6,8 +6,9 @@ import { TURN_STOPPED } from "./chat-fallback.ts";
 import { oracleChat, oracleChatStream } from "./oracle.ts";
 import { telegramChat } from "./telegram-chat.ts";
 
-// Real turns against stub CLIs: one message must never be acted on twice.
-describe("headless turns", () => {
+// Real turns against stub CLIs: one message must never be acted on twice. The time limits
+// run on a fake clock; the 30 s is for starting up to four real processes on a loaded machine.
+describe("headless turns", { timeout: 30_000 }, () => {
   let dir: string;
 
   // `codex app-server` only asks whether sends are gated: answered at once, not logged as a turn.

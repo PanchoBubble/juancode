@@ -483,20 +483,31 @@ it("sorts recent completions before capping and refuses detail outside partial e
 
 it("bounds output and kills a timed-out reader subprocess", async () => {
   const f = await fixture();
-  const reader = await bindBeadsBrief(
-    { project: f.project, store: f.store },
-    f.env,
-    { readTimeoutMs: 400 },
-  );
+  const binding = { project: f.project, store: f.store };
   await f.setData({ ...f.data, large: "ready" });
-  expect(await reader.board()).toMatchObject({ state: "unavailable" });
+  expect(await (await bindBeadsBrief(binding, f.env)).board()).toMatchObject({
+    state: "unavailable",
+  });
   await f.setData({ ...f.data, hang: "ready" });
+  const childPid = async () =>
+    Number(await readFile(join(f.project, "child.pid"), "utf8").catch(() => "0"));
   try {
-    expect(await reader.board()).toMatchObject({ state: "unavailable" });
-    const pid = Number(await readFile(join(f.project, "child.pid"), "utf8"));
+    // On a loaded machine a short limit can kill the child before it has started, which
+    // proves nothing: allow longer until one was really running when it was killed.
+    for (const readTimeoutMs of [400, 2_000, 10_000]) {
+      const board = await bindBeadsBrief(binding, f.env, { readTimeoutMs }).then(
+        (reader) => reader.board(),
+        () => null,
+      );
+      if ((await childPid()) === 0) continue;
+      expect(board).toMatchObject({ state: "unavailable" });
+      break;
+    }
+    const pid = await childPid();
+    expect(pid).toBeGreaterThan(0);
     expect(() => process.kill(pid, 0)).toThrow();
   } finally {
-    const pid = Number(await readFile(join(f.project, "child.pid"), "utf8").catch(() => "0"));
+    const pid = await childPid();
     if (pid > 0) {
       try {
         process.kill(pid, "SIGKILL");
@@ -505,7 +516,7 @@ it("bounds output and kills a timed-out reader subprocess", async () => {
       }
     }
   }
-}, 10000);
+}, 60_000);
 
 it("fails closed on environment, canonical path, store, redirect, backend and config escapes", async () => {
   const f = await fixture();

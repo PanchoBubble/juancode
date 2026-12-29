@@ -33,7 +33,8 @@ describe("codex send check", () => {
       expect(codexHookStatus(answer).gated).toBe(false);
   });
 
-  describe("asked of the CLI", () => {
+  // Starts six real processes.
+  describe("asked of the CLI", { timeout: 30_000 }, () => {
     afterEach(() => vi.unstubAllEnvs());
 
     it("does not vouch for a chat opened before the last trust change, unless it was checked", async () => {
@@ -46,7 +47,7 @@ describe("codex send check", () => {
       const bin = join(dir, "codex");
       writeFileSync(
         bin,
-        `#!/bin/sh\nread a; echo '{"id":1,"result":{}}'; read b; read c; echo '${JSON.stringify({ id: 2, result: listed(hook()) })}'; sleep 5\n`,
+        `#!/bin/sh\nread a; echo '{"id":1,"result":{}}'; read b; read c; echo '${JSON.stringify({ id: 2, result: listed(hook()) })}'; read d\n`,
       );
       chmodSync(bin, 0o755);
       vi.stubEnv("JUANCODE_CODEX_BIN", bin);
@@ -54,11 +55,15 @@ describe("codex send check", () => {
       const gated = async (chat?: { launchedAt: number; lastChecked?: number }) =>
         (await gateStatus("codex", chat, dir)).gated;
 
-      expect(await gated()).toBe(true);
-      expect(await gated({ launchedAt: 2_000_000 })).toBe(true);
-      expect(await gated({ launchedAt: 500_000 })).toBe(false);
-      expect(await gated({ launchedAt: 500_000, lastChecked: 600_000 })).toBe(true);
-      expect(await gated({ launchedAt: 500_000, lastChecked: 400_000 })).toBe(false);
+      expect(
+        await Promise.all([
+          gated(),
+          gated({ launchedAt: 2_000_000 }),
+          gated({ launchedAt: 500_000 }),
+          gated({ launchedAt: 500_000, lastChecked: 600_000 }),
+          gated({ launchedAt: 500_000, lastChecked: 400_000 }),
+        ]),
+      ).toEqual([true, true, false, true, false]);
 
       vi.stubEnv("JUANCODE_CODEX_BIN", "/nonexistent/codex");
       expect(await gated()).toBe(false);

@@ -304,4 +304,4 @@ console.log(JSON.stringify(result));
     expect(read.args.at(-1)).toBe("--json");
     expect(["where", "list", "ready", "dep", "show"]).toContain(read.args[4]);
   }
-});
+}, 30_000); // starts over a dozen real bd stubs
