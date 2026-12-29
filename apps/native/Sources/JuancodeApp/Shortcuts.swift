@@ -17,6 +17,8 @@ import JuancodeDesktop
 /// One rebindable app command. The raw value is the stable persistence key, so
 /// don't rename cases without a migration.
 enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
+    /// System-wide, registered by `GlobalHotkey`; the rest only work with juancode in front.
+    case globalAssistant
     case newSessionSameProject
     case newSessionSplit
     case newSessionSheet
@@ -60,6 +62,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     /// Matches the existing menu titles in App.swift.
     var title: String {
         switch self {
+        case .globalAssistant: return "Open Assistant from Any App"
         case .newSessionSplit: return "New Session in Split"
         case .newSessionSameProject: return "New Session with This Agent"
         case .newSessionSheet: return "New Session…"
@@ -103,6 +106,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     /// The factory binding — must mirror the original hardcoded shortcuts.
     var defaultBinding: KeyBinding {
         switch self {
+        case .globalAssistant: return KeyBinding(key: "space", command: true)
         case .newSessionSplit: return KeyBinding(key: "s", command: true)
         case .newSessionSameProject: return KeyBinding(key: "n", command: true)
         case .quickWorkspaceInput: return KeyBinding(key: "return", command: true, shift: true)
@@ -294,7 +298,14 @@ final class Shortcuts {
     static let currentSchema = 3
     private(set) var bindings: [String: KeyBinding] = [:]
 
-    init() { load() }
+    @ObservationIgnored private let defaults: UserDefaults
+    /// Told after every saved edit, so the global hotkey can re-register.
+    @ObservationIgnored var didChange: (() -> Void)?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        load()
+    }
 
     func binding(for action: ShortcutAction) -> KeyBinding {
         bindings[action.rawValue] ?? action.defaultBinding
@@ -369,7 +380,6 @@ final class Shortcuts {
     }
 
     private func load() {
-        let defaults = UserDefaults.standard
         let schema = defaults.integer(forKey: schemaKey)
         defer { if schema < Self.currentSchema { defaults.set(Self.currentSchema, forKey: schemaKey) } }
         guard let data = defaults.data(forKey: defaultsKey),
@@ -392,8 +402,9 @@ final class Shortcuts {
 
     private func save() {
         if let data = try? JSONEncoder().encode(bindings) {
-            UserDefaults.standard.set(data, forKey: defaultsKey)
+            defaults.set(data, forKey: defaultsKey)
         }
+        didChange?()
     }
 }
 
@@ -416,6 +427,7 @@ extension View {
 func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleModel) {
     LocalAnalytics.track("shortcut.\(action.rawValue)", kind: "shortcut", source: "shortcut")
     switch action {
+    case .globalAssistant: openFromGlobalShortcut(model: model, oracle: oracle)
     // On the map, see `mapNewSession`; ⌘⇧N always opens the composer (juancode-tsoj.6).
     case .newSessionSameProject:
         guard model.showingAgentMap else { model.cloneSelectedSession(); break }

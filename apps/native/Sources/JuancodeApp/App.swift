@@ -281,6 +281,7 @@ struct JuancodeApp: App {
     @State private var model: AppModel
     @State private var oracle: OracleModel
     @State private var shortcuts = Shortcuts()
+    @State private var hotkey = GlobalHotkey()
     @AppStorage("settings.tab") private var settingsTab = "shortcuts"
 
     init() {
@@ -388,6 +389,9 @@ struct JuancodeApp: App {
                 .environment(model)
                 .environment(oracle)
                 .environment(shortcuts)
+                .onAppear {
+                    hotkey.start(shortcuts) { performShortcut(.globalAssistant, model: model, oracle: oracle) }
+                }
                 .opensLinksExternally()
                 .overlay(alignment: .topTrailing) { PerfOverlay().environment(model) }
                 .overlay(alignment: .bottomTrailing) {
@@ -643,6 +647,7 @@ struct JuancodeApp: App {
             TabView(selection: $settingsTab) {
                 ShortcutSettingsView()
                     .environment(shortcuts)
+                    .environment(hotkey)
                     .tabItem { Label("Shortcuts", systemImage: "keyboard") }
                     .tag("shortcuts")
                 SessionSettingsView()

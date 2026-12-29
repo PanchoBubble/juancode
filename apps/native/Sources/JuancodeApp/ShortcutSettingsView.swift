@@ -74,6 +74,7 @@ struct ShortcutSettingsView: View {
 
 private struct ShortcutRow: View {
     @Environment(Shortcuts.self) private var shortcuts
+    @Environment(GlobalHotkey.self) private var hotkey
     let action: ShortcutAction
 
     /// Local mirror of the key field so the user can type "space" without each
@@ -101,11 +102,12 @@ private struct ShortcutRow: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(action.title)
+                if action == .globalAssistant { globalStatus }
                 if let conflictText {
                     Label(conflictText, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
-                } else if !binding.isBound {
+                } else if !binding.isBound, action != .globalAssistant {
                     Text("No modifier — not active")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -140,6 +142,41 @@ private struct ShortcutRow: View {
         .padding(.vertical, 10)
         .onAppear { keyText = displayKey(binding.key) }
         .onChange(of: binding.key) { _, key in keyText = displayKey(key) }
+    }
+
+    @ViewBuilder private var globalStatus: some View {
+        switch hotkey.status {
+        case .active:
+            caption("Works in any app while juancode is running")
+        case .off:
+            caption("Off")
+        case let .usedBySystem(owner):
+            warning("\(binding.display) is used by \(owner)")
+            caption(owner == "Spotlight"
+                ? "Turn off Keyboard Shortcuts… › Spotlight › Show Spotlight search, or set another key here."
+                : "Free it under Keyboard Shortcuts…, or set another key here.")
+            Button("Open Keyboard Settings") { GlobalHotkey.openKeyboardSettings() }
+                .controlSize(.small)
+        case .refused:
+            warning("macOS refused \(binding.display); another app may hold it. Set another key here.")
+        }
+        if binding.isBound {
+            Button("Turn Off") {
+                var b = binding
+                b.key = ""
+                shortcuts.setBinding(b, for: action)
+            }
+            .buttonStyle(.link).font(.caption)
+        }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
     }
 
     private func modChip(_ symbol: String, _ keyPath: WritableKeyPath<KeyBinding, Bool>) -> some View {
