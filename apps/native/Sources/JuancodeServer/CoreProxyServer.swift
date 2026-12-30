@@ -615,7 +615,7 @@ public enum CoreProxyServer {
     /// the desktop asks over loopback, and forwarding it would put "read git anywhere
     /// on this machine" on the address the phone reaches.
     static let sessionReadLeaves = [
-        "transcript", "messages", "scrollback", "screen",
+        "transcript", "messages", "scrollback", "screen", "activity",
         "diff", "git", "worktrees", "file",
         // And the review surface's read half (juancode-52e8.14.6), forwarded for the
         // same reason: the sidecar and the phone console are exactly the clients that

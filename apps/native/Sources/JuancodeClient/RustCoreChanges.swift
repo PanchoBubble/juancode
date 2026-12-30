@@ -197,6 +197,10 @@ public extension RustCoreClient {
         return String(decoding: data, as: UTF8.self)
     }
 
+    func activityExplanation(sessionId: String) async throws -> ActivityExplanation {
+        try await gitGet("/api/sessions/\(sessionId)/activity", [], as: ActivityExplanation.self)
+    }
+
     private func readData(_ path: String, _ query: [(String, String)]) async throws -> Data {
         try requireChanges()
         guard var comps = URLComponents(string: baseURL) else {

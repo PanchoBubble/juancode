@@ -23,7 +23,8 @@ use tokio::sync::broadcast;
 use crate::grid::{ClientId, ResizeOutcome};
 use crate::reaper::ReapProbe;
 use crate::registry::{
-    AdoptRequest, Attached, CreateRequest, Deleted, SessionEvent, SessionRegistry, StateError,
+    ActivityExplanation, AdoptRequest, Attached, CreateRequest, Deleted, SessionEvent,
+    SessionRegistry, StateError,
 };
 use crate::stuck::StuckAlert;
 
@@ -45,6 +46,9 @@ pub trait SessionsApi: Send + Sync {
         Vec::new()
     }
     fn activity(&self, id: &str) -> Option<SessionActivity>;
+    fn activity_explanation(&self, _id: &str) -> Option<ActivityExplanation> {
+        None
+    }
     fn snapshot(&self, id: &str) -> Option<Snapshot>;
     /// The rendered screen plus `scrollback_rows` of history above it and the window
     /// title, as one read — what `GET /api/sessions/:id/screen` answers with.
@@ -365,6 +369,10 @@ impl SessionsApi for SessionRegistry {
     }
     fn activity(&self, id: &str) -> Option<SessionActivity> {
         SessionRegistry::activity(self, id)
+    }
+
+    fn activity_explanation(&self, id: &str) -> Option<ActivityExplanation> {
+        SessionRegistry::activity_explanation(self, id)
     }
 
     fn snapshot(&self, id: &str) -> Option<Snapshot> {

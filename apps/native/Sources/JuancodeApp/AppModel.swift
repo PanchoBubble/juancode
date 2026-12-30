@@ -462,6 +462,16 @@ final class AppModel {
     /// runs a headless `claude -p` turn and previews a settings patch to confirm.
     var showingSettingsAI = false { didSet { if showingSettingsAI, !oldValue { LocalAnalytics.track("sheet.settingsAI") } } }
     var errorMessage: String?
+    /// The answer to "Explain Status", shown until dismissed.
+    var statusExplanation: String?
+
+    func explainStatus(_ id: String) {
+        Task {
+            do { statusExplanation = try await core.activityExplanation(sessionId: id).text }
+            // An older daemon has no such route and lands here too.
+            catch { errorMessage = "Could not explain this session's status: \(error)" }
+        }
+    }
     /// Sessions whose handoff to a fresh session is under way (juancode-u5q) — see
     /// `SessionHandoff.swift`. The row menu reads it to offer the action once.
     var handoffsInFlight: Set<String> = []

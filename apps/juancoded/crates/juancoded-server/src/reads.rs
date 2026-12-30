@@ -59,6 +59,7 @@ pub fn routes() -> Router<CoreHandles> {
         .route("/api/sessions/{id}/transcript", get(transcript))
         .route("/api/sessions/{id}/messages", get(messages))
         .route("/api/sessions/{id}/screen", get(screen))
+        .route("/api/sessions/{id}/activity", get(activity))
 }
 
 /// How much history a bare `?scrollback` asks for — the same number the Swift model
@@ -200,6 +201,13 @@ pub struct ChatMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ok: Option<bool>,
     pub text: String,
+}
+
+async fn activity(Path(id): Path<String>, State(handles): State<CoreHandles>) -> Response {
+    match handles.sessions.activity_explanation(&id) {
+        Some(explanation) => Json(explanation).into_response(),
+        None => not_found(&id),
+    }
 }
 
 async fn scrollback(Path(id): Path<String>, State(handles): State<CoreHandles>) -> Response {
@@ -623,6 +631,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn activity_is_bounded_detector_evidence_plus_separate_program_metadata() {
+        let scratch = Scratch::new("activity");
+        let (_loader, handles) = scratch.boot();
+        let session = create(&handles, &scratch.cwd(), 100, 30);
+
+        let (status, body) = get(&handles, &format!("/api/sessions/{session}/activity")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["sessionId"], session.as_str());
+        assert_eq!(body["activity"], "idle");
+        assert_eq!(body["evidence"]["source"], "lifecycle");
+        assert_eq!(body["evidence"]["rule"], "initialized");
+        assert!(body["evidence"]["observedAtMs"].is_i64());
+        assert!(body["snapshotAtMs"].is_i64());
+        assert!(body["ageMs"].is_i64());
+        assert_eq!(body["programStatus"]["records"], serde_json::json!([]));
+        assert!(body.get("screen").is_none());
+        assert!(body.get("transcript").is_none());
+        assert!(body.get("scrollback").is_none());
+    }
+
+    #[tokio::test]
     async fn scrollback_answers_with_the_grid_its_bytes_were_parsed_at() {
         // The whole point of the route: bytes with no width can only be replayed by
         // guessing, and a guess lands every hard wrap in the wrong cell.
@@ -647,7 +676,7 @@ mod tests {
         let (_loader, handles) = scratch.boot();
         let session = create(&handles, &scratch.cwd(), 100, 30);
 
-        for leaf in ["scrollback", "transcript", "messages", "screen"] {
+        for leaf in ["scrollback", "transcript", "messages", "screen", "activity"] {
             let (status, _) = get(&handles, &format!("/api/sessions/{session}/{leaf}")).await;
             assert_eq!(status, StatusCode::OK, "{leaf}");
         }
@@ -659,7 +688,7 @@ mod tests {
         let scratch = Scratch::new("missing");
         let (_loader, handles) = scratch.boot();
 
-        for leaf in ["scrollback", "transcript", "messages", "screen"] {
+        for leaf in ["scrollback", "transcript", "messages", "screen", "activity"] {
             let (status, body) = get(&handles, &format!("/api/sessions/nope/{leaf}")).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{leaf}");
             assert!(

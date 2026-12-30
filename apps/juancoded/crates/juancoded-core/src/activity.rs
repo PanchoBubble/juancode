@@ -69,7 +69,27 @@ use std::sync::Arc;
 
 use juancoded_transcripts::TranscriptEvent;
 
-use crate::model::{ProviderId, SessionActivity};
+use serde::Serialize;
+
+use crate::model::{now_ms, ProviderId, SessionActivity};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivityEvidenceSource {
+    Transcript,
+    Screen,
+    Lifecycle,
+}
+
+/// The last decision the detector actually made, without the text it inspected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEvidence {
+    pub source: ActivityEvidenceSource,
+    pub rule: &'static str,
+    pub reason: &'static str,
+    pub observed_at_ms: i64,
+}
 
 /// Where the one duration the detector measures itself comes from.
 ///
@@ -207,6 +227,7 @@ pub struct ActivityDetector {
     /// still painted on screen: differential TUI repaints won't re-emit the unchanged
     /// footer line, so the next output re-checks the screen to recover `Busy`.
     watchdog_demoted: bool,
+    evidence: ActivityEvidence,
 }
 
 impl Default for ActivityDetector {
@@ -241,11 +262,35 @@ impl ActivityDetector {
             last_transcript_ms: None,
             provider: None,
             watchdog_demoted: false,
+            evidence: ActivityEvidence {
+                source: ActivityEvidenceSource::Lifecycle,
+                rule: "initialized",
+                reason: "Session initialized; no activity has been classified yet.",
+                observed_at_ms: now_ms(),
+            },
         }
     }
 
     pub fn state(&self) -> SessionActivity {
         self.state
+    }
+
+    pub fn evidence(&self) -> &ActivityEvidence {
+        &self.evidence
+    }
+
+    fn explain(
+        &mut self,
+        source: ActivityEvidenceSource,
+        rule: &'static str,
+        reason: &'static str,
+    ) {
+        self.evidence = ActivityEvidence {
+            source,
+            rule,
+            reason,
+            observed_at_ms: now_ms(),
+        };
     }
 
     pub fn generation(&self) -> u64 {
@@ -313,6 +358,18 @@ impl ActivityDetector {
         }
         if codex_turn || (could_be_footer && self.working(&screen)) {
             self.watchdog_demoted = false;
+            let (rule, reason) = if codex_turn {
+                (
+                    "codex-working-row",
+                    "The rendered screen shows codex's working row.",
+                )
+            } else {
+                (
+                    "working-footer",
+                    "The rendered screen shows a working footer.",
+                )
+            };
+            self.explain(ActivityEvidenceSource::Screen, rule, reason);
             let transition = self.transition(SessionActivity::Busy, false);
             return Step {
                 transition,
@@ -344,7 +401,7 @@ impl ActivityDetector {
         &mut self,
         events: impl IntoIterator<Item = &'a TranscriptEvent>,
     ) -> Step {
-        let mut agent_worked = false;
+        let mut agent_rule = None;
         for event in events {
             match event {
                 // The human's own prompt, which is a turn boundary but not the agent
@@ -355,19 +412,19 @@ impl ActivityDetector {
                 TranscriptEvent::ToolCall { call, .. } => {
                     self.pending_tool_calls.insert(call.clone());
                     self.open_tool_calls.insert(call.clone());
-                    agent_worked = true;
+                    agent_rule = Some("tool-call");
                 }
                 TranscriptEvent::ToolResult { call, .. } => {
                     self.pending_tool_calls.remove(call);
                     self.open_tool_calls.remove(call);
-                    agent_worked = true;
+                    agent_rule = Some("tool-result");
                 }
                 // A step and its cost are the CLI announcing a model request, which is
                 // the agent working as much as the prose that comes out of it.
-                TranscriptEvent::Assistant { .. }
-                | TranscriptEvent::Thinking { .. }
-                | TranscriptEvent::Step { .. }
-                | TranscriptEvent::Usage { .. } => agent_worked = true,
+                TranscriptEvent::Assistant { .. } => agent_rule = Some("assistant"),
+                TranscriptEvent::Thinking { .. } => agent_rule = Some("thinking"),
+                TranscriptEvent::Step { .. } => agent_rule = Some("step"),
+                TranscriptEvent::Usage { .. } => agent_rule = Some("usage"),
                 // Inert on purpose: see the module docs. Ending a turn here is the one
                 // thing this signal could do that would make a session read idle
                 // earlier than the screen would have said, and the screen (its prompt,
@@ -375,10 +432,15 @@ impl ActivityDetector {
                 TranscriptEvent::TurnEnd { .. } | TranscriptEvent::UsageSnapshot { .. } => {}
             }
         }
-        if !agent_worked {
+        let Some(rule) = agent_rule else {
             return Step::nothing();
-        }
+        };
         self.last_transcript_ms = Some(self.clock.now_ms());
+        self.explain(
+            ActivityEvidenceSource::Transcript,
+            rule,
+            "A newly appended agent transcript record indicates work.",
+        );
         let transition = self.transition(SessionActivity::Busy, false);
         Step {
             transition,
@@ -408,26 +470,59 @@ impl ActivityDetector {
         let prompt = self.match_prompt(screen);
         if self.state == SessionActivity::Busy {
             if !demote_stale_footer && self.working(screen) {
-                return Step::nothing(); // still working
+                self.explain(
+                    ActivityEvidenceSource::Screen,
+                    "working-footer",
+                    "The settled screen still shows a working footer.",
+                );
+                return Step::nothing();
             }
-            if prompt.is_some() {
+            if let Some(label) = prompt {
                 // A visible prompt beats the open-call hold: a tool call is written to
                 // the transcript *before* its permission menu is answered, and that is
                 // the edge a human has to be pinged on. Leaving busy drops the hold.
+                self.explain(
+                    ActivityEvidenceSource::Screen,
+                    label,
+                    "The settled screen matches an input-prompt rule.",
+                );
                 return Step::changed(self.transition(SessionActivity::WaitingInput, true));
             }
+            let had_tool_hold = !self.pending_tool_calls.is_empty();
             if self.holds_open_tool_call() {
                 // A call is still in flight, so the turn is not over however quiet the
                 // screen has gone. Re-arm from the watchdog pass only: a held turn is
                 // then re-read every `WATCHDOG_MS` until the result, a late prompt or
                 // the cap ends the hold, rather than four times a second for as long
                 // as a subagent runs.
+                self.explain(
+                    ActivityEvidenceSource::Transcript,
+                    "unresolved-tool-call",
+                    "An unresolved tool call holds the turn busy.",
+                );
                 return Step {
                     transition: None,
                     armed: demote_stale_footer.then(|| self.arm(true)),
                 };
             }
             let still_showing_footer = demote_stale_footer && self.working(screen);
+            let (rule, reason) = if had_tool_hold {
+                (
+                    "tool-hold-expired",
+                    "The unresolved-tool hold expired and the settled screen shows no input prompt.",
+                )
+            } else if still_showing_footer {
+                (
+                    "stale-working-footer",
+                    "The watchdog ended a turn whose working footer went stale.",
+                )
+            } else {
+                (
+                    "quiet-screen",
+                    "The settled screen no longer shows work or an input prompt.",
+                )
+            };
+            self.explain(ActivityEvidenceSource::Screen, rule, reason);
             let transition = self.transition(SessionActivity::Idle, true);
             if still_showing_footer {
                 self.watchdog_demoted = true;
@@ -436,15 +531,29 @@ impl ActivityDetector {
         }
         // Idle or waiting: a visible prompt enters waiting (and pings), a prompt that
         // has since been answered demotes back to idle without one.
-        Step::changed(match prompt {
-            Some(_) if self.state != SessionActivity::WaitingInput => {
-                self.transition(SessionActivity::WaitingInput, true)
+        match prompt {
+            Some(label) => {
+                self.explain(
+                    ActivityEvidenceSource::Screen,
+                    label,
+                    "The settled screen matches an input-prompt rule.",
+                );
+                Step::changed(if self.state != SessionActivity::WaitingInput {
+                    self.transition(SessionActivity::WaitingInput, true)
+                } else {
+                    None
+                })
             }
             None if self.state == SessionActivity::WaitingInput => {
-                self.transition(SessionActivity::Idle, false)
+                self.explain(
+                    ActivityEvidenceSource::Screen,
+                    "prompt-cleared",
+                    "The input prompt is no longer visible on the settled screen.",
+                );
+                Step::changed(self.transition(SessionActivity::Idle, false))
             }
-            _ => None,
-        })
+            None => Step::nothing(),
+        }
     }
 
     /// The session ended: cancel any pending settle and fall back to idle quietly.
@@ -454,6 +563,11 @@ impl ActivityDetector {
         self.open_tool_calls.clear();
         self.last_transcript_ms = None;
         self.watchdog_demoted = false;
+        self.explain(
+            ActivityEvidenceSource::Lifecycle,
+            "reset",
+            "The session lifecycle reset the activity detector to idle.",
+        );
         self.transition(SessionActivity::Idle, false)
     }
 
@@ -1462,6 +1576,71 @@ mod tests {
             !det.has_open_tool_call(),
             "a teardown owes nothing to a call"
         );
+    }
+
+    #[test]
+    fn evidence_attributes_each_decision_to_its_actual_source_and_rule() {
+        let (mut det, _clock) = transcript_det();
+        let initial = det.evidence().clone();
+        assert_eq!(initial.source, ActivityEvidenceSource::Lifecycle);
+        assert_eq!(initial.rule, "initialized");
+
+        let armed = det.on_transcript(&[assistant()]).armed.unwrap();
+        assert_eq!(det.evidence().source, ActivityEvidenceSource::Transcript);
+        assert_eq!(det.evidence().rule, "assistant");
+
+        det.settle(armed.generation, false, &footer());
+        assert_eq!(det.evidence().source, ActivityEvidenceSource::Screen);
+        assert_eq!(det.evidence().rule, "working-footer");
+
+        det.settle(armed.generation, false, &prompt());
+        assert_eq!(det.state(), SessionActivity::WaitingInput);
+        assert_eq!(det.evidence().rule, "do-you-want");
+    }
+
+    #[test]
+    fn stale_settles_do_not_refresh_or_replace_evidence() {
+        let mut det = ActivityDetector::new();
+        let first = det.on_output(b"esc to interrupt", footer).armed.unwrap();
+        let second = det.on_output(b"more", footer).armed.unwrap();
+        let before = det.evidence().clone();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        det.settle(first.generation, false, &quiet());
+        assert_eq!(det.evidence(), &before);
+        det.settle(second.generation, false, &quiet());
+        assert_eq!(det.evidence().rule, "quiet-screen");
+        assert!(det.evidence().observed_at_ms > before.observed_at_ms);
+    }
+
+    #[test]
+    fn expired_tool_evidence_explains_the_idle_decision() {
+        let (mut det, clock) = transcript_det();
+        let armed = det.on_transcript(&[tool_call("toolu_1")]).armed.unwrap();
+        clock.advance(TOOL_HOLD_CAP_MS);
+        det.settle(armed.generation, true, &quiet());
+        assert_eq!(det.state(), SessionActivity::Idle);
+        assert_eq!(det.evidence().source, ActivityEvidenceSource::Screen);
+        assert_eq!(det.evidence().rule, "tool-hold-expired");
+        assert!(det.evidence().reason.contains("hold expired"));
+    }
+
+    #[test]
+    fn a_quiet_reread_keeps_the_reason_the_turn_ended() {
+        let mut det = ActivityDetector::new();
+        let armed = det.on_output(b"esc to interrupt", footer).armed.unwrap();
+        det.settle(armed.generation, true, &footer());
+        assert_eq!(det.evidence().rule, "stale-working-footer");
+        det.settle(armed.generation, false, &quiet());
+        assert_eq!(det.evidence().rule, "stale-working-footer");
+    }
+
+    #[test]
+    fn reset_replaces_activity_evidence_with_lifecycle_evidence() {
+        let mut det = ActivityDetector::new();
+        det.on_output(b"esc to interrupt", footer);
+        det.reset();
+        assert_eq!(det.evidence().source, ActivityEvidenceSource::Lifecycle);
+        assert_eq!(det.evidence().rule, "reset");
     }
 
     #[test]

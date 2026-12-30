@@ -291,6 +291,14 @@ private struct WindowContent: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .alert("Session status", isPresented: Binding(
+            get: { model.statusExplanation != nil },
+            set: { if !$0 { model.statusExplanation = nil } }
+        )) {
+            Button("OK", role: .cancel) { model.statusExplanation = nil }
+        } message: {
+            Text(verbatim: model.statusExplanation ?? "")
+        }
         .alert("All worktree slots are taken", isPresented: Binding(
             get: { model.pendingReclaim != nil },
             set: { if !$0 { model.pendingReclaim = nil } }
@@ -2939,6 +2947,7 @@ struct SidebarView: View {
             }
             Button("Rename…") { beginRename(meta) }
             if meta.kind == .agent {
+                Button("Explain Status…") { model.explainStatus(meta.id) }
                 Button("Session Alerts…") { managingSessionAlerts = meta }
                 Button(model.isKeptAlive(meta.id) ? "Allow Auto-Sleep" : "Keep Alive") {
                     model.toggleKeepAlive(meta.id)

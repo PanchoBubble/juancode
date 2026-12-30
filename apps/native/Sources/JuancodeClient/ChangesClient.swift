@@ -125,6 +125,11 @@ public extension CoreClient {
         throw changesUnsupported
     }
 
+    /// The daemon's evidence for the session's current activity.
+    func activityExplanation(sessionId: String) async throws -> ActivityExplanation {
+        throw changesUnsupported
+    }
+
     func chatMessages(sessionId: String, limit: Int) async throws -> [ChatTranscript.Message] {
         throw changesUnsupported
     }

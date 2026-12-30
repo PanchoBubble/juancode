@@ -19,8 +19,8 @@ pub mod stuck;
 pub use grid::{ClientId, ResizeOutcome};
 pub use reaper::{ReapProbe, ReaperConfig, ReaperProbes, SessionReaper, SleepReason};
 pub use registry::{
-    AdoptRequest, Attached, CreateRequest, Deleted, RegistryConfig, SessionEvent, SessionRegistry,
-    StateError, UNRESUMABLE_REASON,
+    ActivityExplanation, AdoptRequest, Attached, CreateRequest, Deleted, RegistryConfig,
+    SessionEvent, SessionRegistry, StateError, UNRESUMABLE_REASON,
 };
 pub use service::{
     AnalyticsStoreService, ChainStoreService, ReviewStoreService, SessionsApi, SessionsService,

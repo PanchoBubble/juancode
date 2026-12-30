@@ -36,7 +36,7 @@ use juancoded_cordis::services::pty::PtySpawnApi;
 use juancoded_cordis::services::terminal::TerminalApi;
 use juancoded_cordis::Bus;
 use juancoded_core::activity::{
-    ActivityDetector, ScreenText, PROMPT_REGION_ROWS, SETTLE_MS, WATCHDOG_MS,
+    ActivityDetector, ActivityEvidence, ScreenText, PROMPT_REGION_ROWS, SETTLE_MS, WATCHDOG_MS,
 };
 use juancoded_core::changes::{self, ChangeStat};
 use juancoded_core::model::{
@@ -396,6 +396,23 @@ struct LiveSignals {
 
 /// How many recent prompts a session remembers for [`SessionRegistry::prompt_taken`].
 const RECENT_PROMPTS: usize = 8;
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityExplanation {
+    pub session_id: String,
+    pub activity: SessionActivity,
+    pub evidence: ActivityEvidence,
+    pub snapshot_at_ms: i64,
+    pub age_ms: i64,
+    /// OSC program metadata is informational and never contributes to `activity`.
+    pub program_status: ProgramStatusMetadata,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramStatusMetadata {
+    pub records: Vec<juancoded_vt::program_status::ProgramStatusRecord>,
+}
 
 struct LiveSession {
     meta: Mutex<SessionMeta>,
@@ -954,6 +971,30 @@ impl SessionRegistry {
             .unwrap_or_else(|e| e.into_inner())
             .state();
         Some(state)
+    }
+
+    pub fn activity_explanation(&self, id: &str) -> Option<ActivityExplanation> {
+        let live = self.get(id)?;
+        let detector = live.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot_at_ms = now_ms();
+        let evidence = detector.evidence().clone();
+        let activity = detector.state();
+        drop(detector);
+        let records = live
+            .program_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Some(ActivityExplanation {
+            session_id: id.into(),
+            activity,
+            age_ms: snapshot_at_ms
+                .saturating_sub(evidence.observed_at_ms)
+                .max(0),
+            evidence,
+            snapshot_at_ms,
+            program_status: ProgramStatusMetadata { records },
+        })
     }
 
     /// The session's rendered screen. A dead session's grid is rebuilt on demand from
