@@ -25,7 +25,7 @@ public enum DenseMapList {
 
         public var finished: [MapSession] { sessions.filter { DenseMapList.isFinished($0) } }
         public var active: [MapSession] { sessions.filter { !DenseMapList.isFinished($0) } }
-        /// The footer's children after the lead, running first then most recently active.
+        /// The footer's children after the lead: working ones first, then by last activity (`orderedSessions`).
         public var children: [MapSession] { Array(sessions.dropFirst()) }
         public func contains(sessionId: String?) -> Bool {
             guard let sessionId else { return false }
@@ -130,16 +130,19 @@ public enum DenseMapList {
             && card.sessions.allSatisfy { isFinished($0) && $0.status.processGone }
     }
 
-    /// The lead, then children oldest first: nothing a session does moves it.
+    /// The lead, then working children, then the rest by last activity, newest first. Working
+    /// ones go oldest first, so two busy agents never swap places as they report.
     fileprivate static func orderedSessions(_ sessions: [MapSession], lead: MapSession?,
-                                            startedAt: (MapSession) -> Int) -> [MapSession] {
-        let children = sessions.filter { $0.id != lead?.id }.sorted {
-            (startedAt($0), $0.id) < (startedAt($1), $1.id)
-        }
-        return lead.map { [$0] + children } ?? children
+                                            startedAt: (MapSession) -> Int,
+                                            activityAt: (MapSession) -> Int) -> [MapSession] {
+        let children = sessions.filter { $0.id != lead?.id }
+        let working = children.filter(isWorking).sorted { (startedAt($0), $0.id) < (startedAt($1), $1.id) }
+        let rest = children.filter { !isWorking($0) }.sorted { (activityAt($0), $0.id) > (activityAt($1), $1.id) }
+        return (lead.map { [$0] } ?? []) + working + rest
     }
 
-    public static func cards(_ map: AgentMap, startedAt: (MapSession) -> Int = { _ in 0 }) -> [Card] {
+    public static func cards(_ map: AgentMap, startedAt: (MapSession) -> Int = { _ in 0 },
+                             activityAt: (MapSession) -> Int = { _ in 0 }) -> [Card] {
         func flatten(_ session: MapSession) -> [MapSession] {
             [session] + session.children.flatMap(flatten) + session.subchains.flatMap(flatten)
         }
@@ -153,8 +156,13 @@ public enum DenseMapList {
         return map.chains.map { chain in
             let lead = chain.roots.flatMap(ownSessions).first { $0.role == "orchestrator" } ?? chain.roots.first
             return Card(id: "swarm:\(chain.slug)", title: chain.name, chain: chain.slug,
-                        sessions: orderedSessions(flatten(chain), lead: lead, startedAt: startedAt), terminalSessionId: lead?.id)
-        } + map.unchained.map { Card(id: "session:\($0.id)", title: $0.title, sessions: flatten($0), terminalSessionId: $0.id) }
+                        sessions: orderedSessions(flatten(chain), lead: lead, startedAt: startedAt, activityAt: activityAt),
+                        terminalSessionId: lead?.id)
+        } + map.unchained.map {
+            Card(id: "session:\($0.id)", title: $0.title,
+                 sessions: orderedSessions(flatten($0), lead: $0, startedAt: startedAt, activityAt: activityAt),
+                 terminalSessionId: $0.id)
+        }
     }
 
     /// Build older cards beyond the live map from `map.hidden`, `chains`, and non-archived closed/dormant
@@ -202,14 +210,14 @@ public enum DenseMapList {
             map: map, sessions: sessions, chains: chains, activities: activities,
             controlDir: controlDir, projectOf: projectOf, recency: recency
         )
-        var live = cards(map, startedAt: ctx.startedAt)
+        var live = ctx.cards(map)
         var allOlder = liveOnly ? [] : ctx.olderCards(excluding: live, project: project, origin: origin)
         let limit = max(1, olderLimit)
 
         var watchedCards: [Card] = []
         if !watched.isEmpty {
             let unfiltered = unfilteredMap ?? map
-            let unfilteredLive = unfilteredMap != nil ? cards(unfiltered) : live
+            let unfilteredLive = unfilteredMap != nil ? ctx.cards(unfiltered) : live
             var seenWatched: Set<String> = []
             for rawId in watched {
                 guard let resolved = ctx.resolveWatched(
@@ -397,6 +405,16 @@ private struct OlderContext {
         return ids.compactMap { allMeta[$0]?.createdAt }.min() ?? .max
     }
 
+    /// Live, unlike `recency`, which holds card order still.
+    func activityAt(_ session: MapSession) -> Int {
+        let ids = Set([session.id] + session.predecessors + lineage(session.id))
+        return ids.compactMap { allMeta[$0]?.activityAt }.max() ?? 0
+    }
+
+    func cards(_ map: AgentMap) -> [DenseMapList.Card] {
+        DenseMapList.cards(map, startedAt: startedAt, activityAt: activityAt)
+    }
+
     func sessionRecency(_ session: MapSession) -> Int {
         let ids = Set([session.id] + session.predecessors + lineage(session.id))
         return ids.compactMap { recencyById[$0] }.max() ?? 0
@@ -447,9 +465,12 @@ private struct OlderContext {
             ?? allPebbles.first { $0.role == "orchestrator" }
             ?? ownPebbles.first
             ?? allPebbles.first
-        let ordered = DenseMapList.orderedSessions(allPebbles, lead: lead, startedAt: startedAt)
+        let ordered = DenseMapList.orderedSessions(allPebbles, lead: lead, startedAt: startedAt, activityAt: activityAt)
 
-        let workLead = ordered.first { !isOracle($0.id) } ?? lead
+        // Names the card, so it must not follow the activity order.
+        let workLead = lead.flatMap { isOracle($0.id) ? nil : $0 }
+            ?? allPebbles.filter { !isOracle($0.id) }.min { (startedAt($0), $0.id) < (startedAt($1), $1.id) }
+            ?? lead
         var projectCounts: [String: Int] = [:]
         for s in ordered where !isOracle(s.id) {
             if let p = projectsById[s.id] {
@@ -599,7 +620,7 @@ private struct OlderContext {
     /// Synthesize a card for the currently selected session when it was hidden by filters,
     /// archived, or not yet in the live map.
     func fallbackCard(for selected: String, unfilteredMap: AgentMap) -> DenseMapList.Card? {
-        if let card = DenseMapList.cards(unfilteredMap).first(where: { $0.contains(sessionId: selected) }) {
+        if let card = cards(unfilteredMap).first(where: { $0.contains(sessionId: selected) }) {
             return card
         }
         let h = head(selected)

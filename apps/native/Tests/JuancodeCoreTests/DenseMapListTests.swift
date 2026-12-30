@@ -295,6 +295,36 @@ import JuancodeWire
         #expect(sorted.map(\.id) == [a.id, b.id, c.id, d.id])
     }
 
+    @Test func childrenShowWorkingFirstThenLastActive() throws {
+        func row(_ id: String, created: Int, active: Int, parent: String? = "lead") -> SessionMeta {
+            var meta = session(id, parent: parent)
+            meta.createdAt = created
+            meta.lastActivityAt = active
+            return meta
+        }
+        let rows = [row("lead", created: 1, active: 1, parent: nil), row("stale", created: 2, active: 10),
+                    row("busy-old", created: 3, active: 20), row("recent", created: 4, active: 30),
+                    row("busy-new", created: 5, active: 40)]
+        let chains = ChainBook([Chain(slug: "c", name: "C", state: .active, createdAt: 1,
+                                      members: rows.map { ChainMember(kind: .session, ref: $0.id) })])
+        let activities: [String: SessionActivity] = ["lead": .idle, "stale": .idle, "busy-old": .busy,
+                                                     "recent": .idle, "busy-new": .busy]
+        func order(_ rows: [SessionMeta], chains: ChainBook) throws -> [String] {
+            let map = AgentMap.build(sessions: rows, activities: activities, chains: chains,
+                                     handoffs: [], trackedPrs: [], questionAskers: [])
+            let layout = DenseMapList.layout(map: map, sessions: rows, chains: chains, projectOf: \.cwd)
+            return try #require(layout.live.first).sessions.map(\.id)
+        }
+        let expected = ["lead", "busy-old", "busy-new", "recent", "stale"]
+        #expect(try order(rows, chains: chains) == expected)
+        // The same without a chain: a session and what it dispatched.
+        #expect(try order(rows, chains: ChainBook([])) == expected)
+        // A working child reporting does not pass an older working one.
+        var ticked = rows
+        ticked[4].lastActivityAt = 90
+        #expect(try order(ticked, chains: chains) == expected)
+    }
+
     @Test func childrenAndTheirSlots() {
         func pebble(_ id: String, _ state: MapState) -> MapSession {
             MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: state == .exited),
