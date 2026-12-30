@@ -41,4 +41,22 @@ import JuancodeCore
         #expect(throws: (any Error).self) { try ReviewDraftStore(defaults: defaults).load() }
         #expect(defaults.data(forKey: "diffReview.savedDrafts.v1") == invalid)
     }
+
+    @Test func artifactSnapshotAndIndependentDraftsSurviveRestart() throws {
+        let suite = "ReviewDraftStoreTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let data = Data(#"{"id":"one","sessionId":"origin","title":"Plan","files":[]}"#.utf8)
+        let artifact = try JSONDecoder().decode(ArtifactReview.self, from: data)
+        let comment = ReviewComment(id: "note", path: "plan.md", startLabel: "1", endLabel: "1",
+                                    endKey: "n1", excerpt: [" line"], text: "Revise")
+        let draft = SavedReviewDraft(comments: [comment], base: .head, cwd: nil, pr: nil,
+                                     agentSessionId: nil, artifact: artifact)
+        try ReviewDraftStore(defaults: defaults).save(["artifact:one": draft, "artifact:two": draft])
+        let restored = try ReviewDraftStore(defaults: defaults).load()
+        #expect(restored.count == 2)
+        #expect(restored["artifact:one"]?.artifact?.sessionId == "origin")
+        #expect(restored["artifact:one"]?.artifact?.title == "Plan")
+        #expect(restored["artifact:two"]?.comments == [comment])
+    }
 }

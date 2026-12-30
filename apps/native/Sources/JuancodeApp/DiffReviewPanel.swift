@@ -171,6 +171,11 @@ struct DiffReviewPanel: View {
     private var review: DiffReviewModel { model.diffReview }
     /// Set when this reviews a pull request rather than a session.
     private var prTarget: DiffReviewModel.PrTarget? { review.prTarget(sessionId) }
+    /// Set when an agent asked for this review of a saved snapshot.
+    private var artifact: ArtifactReview? { review.artifacts[sessionId] }
+    private var artifactSessionTitle: String {
+        model.sessions.first { $0.id == artifact?.sessionId }?.title ?? "a session no longer listed"
+    }
     private var snapshot: DiffReviewModel.Snapshot? { review.snapshot(sessionId) }
     private var files: [DiffFile] { snapshot?.files ?? [] }
     private var allComments: [ReviewComment] { review.comments(sessionId) }
@@ -370,6 +375,14 @@ struct DiffReviewPanel: View {
                     Text(snapshot.label)
                         .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
+            } else if let artifact {
+                Image(systemName: "text.bubble").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(artifact.title)
+                    .font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: 420, alignment: .leading)
+                    .help(artifact.title)
+                Text("asked by \(artifactSessionTitle)")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             } else {
                 Image(systemName: "text.bubble").font(.system(size: 11)).foregroundStyle(.secondary)
                 Text("Review").font(.system(size: 12, weight: .semibold))
@@ -503,7 +516,8 @@ struct DiffReviewPanel: View {
     ]
 
     private var canToggleFullContext: Bool {
-        guard let file else { return false }
+        // A snapshot holds its hunks, not the files around them.
+        guard let file, artifact == nil else { return false }
         return !(contextLoading || file.binary || file.truncated || (prTarget == nil && snapshot?.base == .staged)
                  || draft != nil || reply != nil)
     }
@@ -1100,7 +1114,7 @@ struct DiffReviewPanel: View {
                 VStack(alignment: .leading, spacing: 0) {
                     drawerGroupHeader(icon: "cpu", title: "Agent") {
                         if prTarget != nil { agentMenu } else {
-                            Text("this session").font(.system(size: 10)).foregroundStyle(.tertiary)
+                            Text(artifact == nil ? "this session" : artifactSessionTitle).font(.system(size: 10)).foregroundStyle(.tertiary)
                         }
                     }
                     ForEach(agentItems) { c in
@@ -1234,7 +1248,7 @@ struct DiffReviewPanel: View {
     private func submitSummary(toAgent: Int, toGitHub: Int) -> String {
         if toAgent + toGitHub == 0 { return "Nothing staged yet · gcc comments a line" }
         let who: String = {
-            guard prTarget != nil else { return "the session" }
+            guard prTarget != nil else { return artifact == nil ? "the session" : artifactSessionTitle }
             if case .session(let id) = model.prReviewDelivery(sessionId) {
                 return model.diffReviewAgentSessions.first { $0.id == id }?.title ?? "the agent"
             }

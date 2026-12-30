@@ -2137,6 +2137,7 @@ struct SidebarView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "square.and.pencil")
                                 Text(model.diffReview.prTarget(id).map { "PR #\($0.pr.number) · \($0.pr.title)" }
+                                     ?? model.diffReview.artifacts[id]?.title
                                      ?? model.sessions.first(where: { $0.id == id })?.title ?? "Session review")
                                     .lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 0)

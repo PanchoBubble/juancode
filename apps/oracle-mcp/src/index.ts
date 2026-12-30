@@ -132,6 +132,7 @@ import {
   onNativeConnection,
 } from "./native-events.ts";
 import { registerAttentionTools } from "./attention-tools.ts";
+import { registerReviewTools } from "./review-tools.ts";
 import { closeDesignRooms } from "./design.ts";
 import { serveDesignRooms } from "./design-room-socket.ts";
 import { registerDesignRoutes, registerDesignTools } from "./design-tools.ts";
@@ -787,6 +788,7 @@ function buildServer(): McpServer {
   registerChainTools(server);
   registerWorkspaceTools(server);
   registerAttentionTools(server);
+  registerReviewTools(server);
   registerDesignTools(server, (n) => notifierFor(assistantService).notify(n));
   registerMemoryTools(server, assistantService);
   registerSourceTools(server, assistantService);

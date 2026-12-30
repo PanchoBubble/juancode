@@ -712,6 +712,11 @@ final class AppModel {
             }
         }
         for s in core.liveSessions() { watch(s) }
+        if let rust = core as? RustCoreClient {
+            rust.openArtifactReview = { [weak self] id in
+                await self?.openArtifactReview(id) ?? false
+            }
+        }
         watchCoreConnection()
         github.willNavigate = { [weak self] in self?.beginNavigationChange() }
         github.didNavigate = { [weak self] in self?.endNavigationChange() }

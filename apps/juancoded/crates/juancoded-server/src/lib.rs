@@ -7,6 +7,7 @@
 //! remote clients already use it.
 
 pub mod analytics;
+pub mod artifact_reviews;
 pub mod attention;
 pub mod caffeinate;
 pub mod chains;

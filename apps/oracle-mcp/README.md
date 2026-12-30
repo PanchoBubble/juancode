@@ -521,6 +521,30 @@ on the wire only once that socket's `serverInfo` advertises `chainInherit`, and 
 `fromSessionId` the same way and infers nothing; the dispatch-ticket skill passes its own
 `$CLAUDE_CODE_SESSION_ID`.
 
+## Agent-requested reviews (`oracle_review_*` tools; juancode-geyo)
+
+An agent asks the owner to review something inline in the app's review panel.
+`oracle_review_create` saves a snapshot, opens it and returns its id at once;
+`oracle_review_open` shows it again and `oracle_review_read` returns the feedback given so
+far. A snapshot never changes, so edited content needs a new review.
+
+- **Sources**: `{"kind":"workingTree"}` (the asking session's checkout vs HEAD),
+  `{"kind":"patch","patch":"…"}` (unified diff; `diff --git` headers when it has several
+  files), or `{"kind":"files","files":[{"path":"plan.md","text":"…"}]}`, where a file may
+  carry `before` and `after` instead of `text`. Only `workingTree` needs git. Limits: 100
+  files, 400 KB per file, about 1 MB in all.
+- **Storage**: the daemon keeps each one in its data directory
+  (`~/.juancode/rust-core/reviews/<id>/review.json`), feedback
+  included. Unsent comments are the app's own review drafts. Both survive a restart.
+- **Feedback** goes through the asking session's message queue, so it waits for a busy agent
+  and, if the session has stopped, goes in when it is reopened.
+- **Routes** on 4280: `POST /api/reviews`, `GET /api/reviews/:id` (relayed to the daemon) and
+  `POST /api/reviews/:id/open` (answered by the app; `opened:false` when nothing was shown).
+  The app submits to the daemon's `POST /api/reviews/:id/submit` itself.
+
+The `artifact-review` skill (`.claude/user-skills/artifact-review`) tells agents when to use
+it; it is linked into `~/.claude/skills` and `~/.agents/skills`.
+
 ## Design docs (`design_*` tools, `/api/designs*`; juancode-st5u.2)
 
 The sidecar hosts [`@open-pencil/core`](https://www.npmjs.com/package/@open-pencil/core)

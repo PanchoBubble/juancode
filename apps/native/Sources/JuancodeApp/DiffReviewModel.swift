@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import AppKit
 import JuancodeCore
 import JuancodeClient
 import JuancodeDesktop
@@ -60,6 +61,9 @@ final class DiffReviewModel {
         }
     }
 
+    /// Agent-requested reviews by review id. One restored from a draft has no files until
+    /// it is fetched again.
+    fileprivate(set) var artifacts: [String: ArtifactReview] = [:]
     private(set) var snapshots: [String: Snapshot] = [:]
     private(set) var errors: [String: String] = [:]
     private(set) var loading: Set<String> = []
@@ -83,6 +87,7 @@ final class DiffReviewModel {
             comments = saved.mapValues(\.comments)
             bases = saved.mapValues(\.base)
             agentSessionIds = saved.compactMapValues(\.agentSessionId)
+            artifacts = saved.compactMapValues(\.artifact)
             prTargets = saved.compactMapValues { draft in
                 guard let cwd = draft.cwd, let pr = draft.pr else { return nil }
                 return PrTarget(cwd: cwd, pr: pr, intent: draft.intent)
@@ -98,9 +103,12 @@ final class DiffReviewModel {
     private func persistDrafts() {
         guard canPersistDrafts else { return }
         let saved = Dictionary(uniqueKeysWithValues: wipIds.map { id in
-            (id, SavedReviewDraft(comments: comments(id), base: base(id),
-                                  cwd: prTargets[id]?.cwd, pr: prTargets[id]?.pr,
-                                  agentSessionId: agentSessionIds[id], intent: prTargets[id]?.intent))
+            var artifact = artifacts[id]
+            artifact?.files = []
+            return (id, SavedReviewDraft(comments: comments(id), base: base(id),
+                                         cwd: prTargets[id]?.cwd, pr: prTargets[id]?.pr,
+                                         agentSessionId: agentSessionIds[id], intent: prTargets[id]?.intent,
+                                         artifact: artifact))
         })
         do {
             try draftStore.save(saved)
@@ -116,6 +124,12 @@ final class DiffReviewModel {
     @ObservationIgnored fileprivate var inFlight: Set<String> = []
     /// A reload asked for while one was in flight, run when it lands.
     @ObservationIgnored fileprivate var reloadQueued: Set<String> = []
+
+    fileprivate func setArtifact(_ artifact: ArtifactReview) {
+        artifacts[artifact.targetId] = artifact
+        store(.init(base: .head, label: artifact.label, files: artifact.files, git: true),
+              error: nil, for: artifact.targetId)
+    }
 
     func base(_ id: String) -> ReviewBase { bases[id] ?? .head }
     func snapshot(_ id: String) -> Snapshot? { snapshots[id] }
@@ -258,7 +272,9 @@ extension AppModel {
     }
 
     func reopenDiffReview(_ id: String) {
-        if let target = diffReview.prTarget(id) {
+        if diffReview.artifacts[id] != nil {
+            showArtifactReview(id)
+        } else if let target = diffReview.prTarget(id) {
             openPrDiffReview(target.pr, cwd: target.cwd, intent: target.intent)
         } else if sessions.contains(where: { $0.id == id }) {
             openOnAgentMap(id)
@@ -292,6 +308,11 @@ extension AppModel {
     /// files under another's label; a plain reload keeps it on screen meanwhile.
     func loadDiffReview(_ id: String, base: ReviewBase? = nil) {
         let review = diffReview
+        if let artifact = review.artifacts[id] {
+            // A snapshot never changes, so one load is enough.
+            if review.snapshot(id) == nil { loadArtifactReview(artifact.id) }
+            return
+        }
         if let base, base != review.base(id) {
             review.setBase(base, for: id)
             review.clearSnapshot(id)
@@ -437,7 +458,7 @@ extension AppModel {
     /// or tracking agent. Nil means the reviewer must choose one; an Ask never starts a
     /// session.
     func diffReviewAskRecipient(_ id: String) -> SessionMeta? {
-        var to = id
+        var to = diffReview.artifacts[id]?.sessionId ?? id
         if diffReview.prTarget(id) != nil {
             guard case .session(let s) = prReviewDelivery(id) else { return nil }
             to = s
@@ -472,6 +493,10 @@ extension AppModel {
             return
         }
         guard !review.sending.contains(id) else { return }
+        if let artifact = review.artifacts[id] {
+            sendArtifactReview(artifact, staged: staged)
+            return
+        }
         if let target = review.prTarget(id) {
             sendPrDiffReview(id, target: target, staged: staged)
             return
@@ -645,5 +670,100 @@ extension AppModel {
                     && address.isRepo(remote: String(decoding: data, as: UTF8.self))
             }
         }.value
+    }
+}
+
+// MARK: - Agent-requested reviews (juancode-geyo)
+
+extension AppModel {
+    /// An agent asked for this review: fetch its snapshot and bring it up. False when the
+    /// owner cannot see it.
+    func openArtifactReview(_ id: String) async -> Bool {
+        do {
+            let artifact = try await artifactRequest(id)
+            // The app can outlive its last window.
+            guard let window = hostWindow else { return false }
+            diffReview.setArtifact(artifact)
+            showArtifactReview(artifact.targetId)
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return true
+        } catch {
+            errorMessage = "The review could not be opened: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func showArtifactReview(_ targetId: String) {
+        beginNavigationChange()
+        defer { endNavigationChange() }
+        diffReviewPrId = targetId
+        diffReviewSessionId = nil
+        if !showingDiffReview { diffReviewOverGitHub = showingGitHub }
+        showingDiffReview = true
+        loadDiffReview(targetId)
+        diffReviewFocusToken &+= 1
+    }
+
+    private func loadArtifactReview(_ id: String) {
+        let review = diffReview
+        let targetId = ArtifactReview.targetPrefix + id
+        review.setLoading(true, targetId)
+        Task {
+            do {
+                review.setArtifact(try await artifactRequest(id))
+            } catch {
+                review.store(nil, error: error.localizedDescription, for: targetId)
+            }
+            review.setLoading(false, targetId)
+        }
+    }
+
+    /// Read a saved review, or submit `feedback` on it.
+    private func artifactRequest(_ id: String, feedback: String? = nil) async throws -> ArtifactReview {
+        guard let base = core.httpBaseURL,
+              let url = URL(string: "\(base)/api/reviews/\(id)\(feedback == nil ? "" : "/submit")") else {
+            throw URLError(.unsupportedURL)
+        }
+        var request = URLRequest(url: url)
+        if let feedback {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(["text": feedback])
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw NSError(domain: "ArtifactReview", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: String(decoding: data, as: UTF8.self)])
+        }
+        return try JSONDecoder().decode(ArtifactReview.self, from: data)
+    }
+
+    /// The daemon records the feedback and queues it on the asking session, which gets it
+    /// between turns, or when it is reopened if it has stopped.
+    private func sendArtifactReview(_ artifact: ArtifactReview, staged: [ReviewComment]) {
+        let review = diffReview
+        let id = artifact.targetId
+        review.setSending(true, id)
+        review.say("Sending \(staged.count) comment\(staged.count == 1 ? "" : "s")…", in: id)
+        Task {
+            do {
+                _ = try await artifactRequest(artifact.id,
+                                              feedback: formatReview(staged, baseLabel: artifact.label))
+                // Only what was sent: a comment edited meanwhile stays staged.
+                review.removeSent(Set(review.comments(id).filter(staged.contains).map(\.id)), from: id)
+                if isLive(artifact.sessionId) {
+                    review.say("Feedback queued on the session that asked", in: id)
+                    if diffReviewTargetId == id { closeDiffReview() }
+                } else {
+                    review.say("The session that asked has stopped. Your feedback is saved and goes in when it is reopened.", in: id)
+                }
+            } catch {
+                review.say("Feedback not sent: \(error.localizedDescription). Your comments are kept.",
+                           isError: true, in: id)
+            }
+            review.setSending(false, id)
+        }
     }
 }

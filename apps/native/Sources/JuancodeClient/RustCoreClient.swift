@@ -368,6 +368,14 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     /// while no surface offers one.
     static let queueEditCapability = "queueEdit"
 
+    /// Shows an agent-requested review in the native UI, and says whether it did. Set by
+    /// the app; a headless relay answers that nothing opened.
+    private var artifactReviewOpener: (@Sendable (String) async -> Bool)?
+    public var openArtifactReview: (@Sendable (String) async -> Bool)? {
+        get { lock.withLock { artifactReviewOpener } }
+        set { lock.withLock { artifactReviewOpener = newValue } }
+    }
+
     /// Serve the address every remote client knows (4280) for a launch on this
     /// core, so the oracle sidecar is not blind in rust mode.
     ///
@@ -406,7 +414,10 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             },
             // Every row and live-handle change writes the mirror, so its revision
             // covers the recent list's live ids too.
-            revision: { [mirror] in mirror.revision })
+            revision: { [mirror] in mirror.revision },
+            openArtifactReview: { [weak self] id in
+                await self?.openArtifactReview?(id) ?? false
+            })
         let upstream = baseURL
         Task.detached {
             do {

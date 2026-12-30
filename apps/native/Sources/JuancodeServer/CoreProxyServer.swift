@@ -65,6 +65,8 @@ public enum CoreProxyServer {
         /// on this launch — the frames are relayed like any other unimplemented type
         /// and `globalPause` is never advertised.
         public let globalPause: GlobalPauseBook?
+        /// Shows a saved review in the native UI. Nil, or false: nothing was shown.
+        public let openArtifactReview: (@Sendable (String) async -> Bool)?
 
         /// Hand a GitHub webhook trigger (`owner/name`, PR number) to the core, and say
         /// whether it got there. The sidecar has already checked GitHub's HMAC; this
@@ -106,7 +108,8 @@ public enum CoreProxyServer {
                     gitWrite: (@Sendable (GitWrite) async -> GitWriteOutcome)? = nil,
                     recentSessions: (@Sendable () -> [SessionMeta])? = nil,
                     liveSessions: (@Sendable () -> [SessionMeta])? = nil,
-                    revision: (@Sendable () -> UInt64)? = nil) {
+                    revision: (@Sendable () -> UInt64)? = nil,
+                    openArtifactReview: (@Sendable (String) async -> Bool)? = nil) {
             self.revision = revision
             self.sessions = sessions
             self.recentSessions = recentSessions
@@ -119,6 +122,7 @@ public enum CoreProxyServer {
             self.globalPause = globalPause
             self.forwardPrWebhook = forwardPrWebhook
             self.gitWrite = gitWrite
+            self.openArtifactReview = openArtifactReview
         }
     }
 
@@ -469,6 +473,23 @@ public enum CoreProxyServer {
             return Response(status: .noContent)
         }
 
+        // Agent-requested reviews: the daemon keeps the snapshots, the app shows them.
+        router.post("/api/reviews") { req, _ -> Response in
+            // Above the daemon's own 1 MB source limit, so its error is the one that shows.
+            let body = Data(buffer: try await req.body.collect(upTo: 2_000_000))
+            return try await proxy(path: "/api/reviews", body: body,
+                                   upstreamBaseURL: upstreamBaseURL, core: source.backendName)
+        }
+        router.get("/api/reviews/:id") { _, ctx -> Response in
+            try await proxyRead(path: "/api/reviews/\(artifactId(ctx))", query: nil,
+                                upstreamBaseURL: upstreamBaseURL, core: source.backendName)
+        }
+        router.post("/api/reviews/:id/open") { _, ctx -> Response in
+            let id = try artifactId(ctx)
+            return jsonResponse(RelayArtifactOpenResponse(
+                id: id, opened: await source.openArtifactReview?(id) ?? false))
+        }
+
         // The per-session reads, proxied to the daemon verbatim.
         //
         // Not answered here, and deliberately not answered off the desktop's mirror:
@@ -643,6 +664,12 @@ public enum CoreProxyServer {
     /// behind it did not answer.
     static func proxyRead(path: String, query: String?,
                           upstreamBaseURL: String, core: String) async throws -> Response {
+        try await proxy(path: path, query: query, upstreamBaseURL: upstreamBaseURL, core: core)
+    }
+
+    /// `proxyRead`, or a POST of `body` when there is one.
+    private static func proxy(path: String, query: String? = nil, body: Data? = nil,
+                              upstreamBaseURL: String, core: String) async throws -> Response {
         guard var comps = URLComponents(string: upstreamBaseURL) else {
             throw APIError(.internalServerError, "not a usable core URL to relay to: \(upstreamBaseURL)")
         }
@@ -655,10 +682,16 @@ public enum CoreProxyServer {
         guard let url = comps.url else {
             throw APIError(.internalServerError, "not a usable core URL to relay to: \(upstreamBaseURL)")
         }
+        var request = URLRequest(url: url)
+        if let body {
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(from: url)
+            (data, response) = try await URLSession.shared.data(for: request)
         } catch {
             throw APIError(.badGateway,
                            "the \(core) core did not answer \(path): "
@@ -671,6 +704,13 @@ public enum CoreProxyServer {
             ?? "application/json; charset=utf-8"
         return Response(status: status, headers: headers,
                         body: .init(byteBuffer: ByteBuffer(bytes: data)))
+    }
+
+    private static func artifactId(_ ctx: BasicRequestContext) throws -> String {
+        guard let raw = ctx.parameters.get("id"), let uuid = UUID(uuidString: raw) else {
+            throw APIError(.badRequest, "Invalid review ID")
+        }
+        return uuid.uuidString.lowercased()
     }
 
     /// One sentence per unserved endpoint: what is missing and why, in the terms
@@ -731,3 +771,5 @@ final class EncodedListings: @unchecked Sendable {
         return body
     }
 }
+
+struct RelayArtifactOpenResponse: Encodable { let id: String; let opened: Bool }
