@@ -61,6 +61,7 @@ struct DesignCanvasPane: View {
     let base: URL
     let doc: String
     let frame: String
+    let component: DesignComponentFocus?
     let touch: DesignCanvasTouch?
     /// Bumped to fit the design (⌘0).
     let fit: Int
@@ -69,7 +70,7 @@ struct DesignCanvasPane: View {
     @State private var problem: String?
 
     var body: some View {
-        DesignCanvasView(base: base, doc: doc, frame: frame, touch: touch, fit: fit,
+        DesignCanvasView(base: base, doc: doc, frame: frame, component: component, touch: touch, fit: fit,
                          marks: marks, onEvent: onEvent) { problem = $0 }
             .id(doc)
             .overlay {
@@ -90,6 +91,7 @@ private struct DesignCanvasView: NSViewRepresentable {
     let base: URL
     let doc: String
     let frame: String
+    let component: DesignComponentFocus?
     let touch: DesignCanvasTouch?
     let fit: Int
     let marks: DesignCanvasMarks
@@ -98,6 +100,7 @@ private struct DesignCanvasView: NSViewRepresentable {
 
     @MainActor final class Coordinator {
         var host: DesignCanvasHost?
+        var component: DesignComponentFocus?
         var frame = ""
         var touch: DesignCanvasTouch?
         var fit = 0
@@ -116,7 +119,11 @@ private struct DesignCanvasView: NSViewRepresentable {
         c.host?.onProblem = onProblem
         c.host?.onEvent = onEvent
         c.host?.marks = marks
-        if frame != c.frame { c.frame = frame; web.show(frame: frame) }
+        if frame != c.frame || component != c.component {
+            c.frame = frame
+            c.component = component
+            c.host?.show(frame: frame, component: component?.frame == frame ? component?.id : nil)
+        }
         if fit != c.fit { c.fit = fit; web.fit() }
         if touch != c.touch {
             c.touch = touch

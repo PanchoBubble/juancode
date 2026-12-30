@@ -184,6 +184,28 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
     expect(frames.some((f) => f.name === "Card")).toBe(true);
   });
 
+  it("relists nested components even when the containing frame stays the same", async () => {
+    const copy = join(project, "designs", "components.fig");
+    await copyFile(FIXTURE, copy);
+    const frame = (await callDesignTool(copy, "render", {
+      jsx: '<Frame name="Screen" w={200} h={100}><Frame name="Button" w={100} h={40}/></Frame>',
+    })) as { id: string; children: string[] };
+    expect((await listFrames(copy))[0]!.components).toEqual([]);
+    const events: DesignEvent[] = [];
+    const stop = onDesignEvent((e) => e.path === copy && events.push(e));
+    try {
+      await callDesignTool(copy, "convert_to_components", { ids: frame.children });
+      expect(events.at(-1)?.relist).toBe(true);
+      const [button] = (await listFrames(copy))[0]!.components;
+      expect(button).toMatchObject({ name: "Button", frameId: frame.id });
+      await callDesignTool(copy, "delete_nodes", { ids: [button!.id] });
+      expect(events.at(-1)?.relist).toBe(true);
+      expect((await listFrames(copy))[0]!.components).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
   it("an edit to one frame keeps the other frame's render and skips the relist", async () => {
     const copy = join(project, "designs", "two-frames.fig");
     await copyFile(FIXTURE, copy);

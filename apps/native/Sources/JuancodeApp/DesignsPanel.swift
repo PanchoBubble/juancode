@@ -446,6 +446,7 @@ struct DesignFrameViewer: View {
     @AppStorage("designs.showList") private var viewerList = true
     @AppStorage("agentMap.designs.showList") private var mapList = false
     @State private var overlayList = false
+    @State private var component: DesignComponentFocus?
 
     private var selectedPin: String? {
         get { pin?.wrappedValue ?? ownPin }
@@ -495,11 +496,10 @@ struct DesignFrameViewer: View {
         let f = shown.frame
         let frames = live || showingComments ? docFrames : [f]
         GeometryReader { outer in
-            let listWidth: CGFloat = 184
+            let listWidth: CGFloat = 64 + 184
             let chatWidth: CGFloat = 320
             let canvasMinimum: CGFloat = 480
             let minimum = canvasMinimum + chatWidth
-            // The future Projects/Components rail adds 64 to the list width here.
             let fits = outer.size.width >= minimum + listWidth
             let preference = mapSessions == nil ? $viewerList : $mapList
             let visible = fits ? preference.wrappedValue : overlayList
@@ -521,7 +521,15 @@ struct DesignFrameViewer: View {
                     .padding(.leading, visible && fits ? listWidth : 0)
                     .overlay(alignment: .leading) {
                         if visible {
-                            DesignList(mapSessions: mapSessions, allProjects: scope) {
+                            DesignList(mapSessions: mapSessions, allProjects: scope,
+                                       selectedComponent: component?.id, select: { item in
+                                store.show(path: shown.path, frameId: item.frameId)
+                                component = DesignComponentFocus(id: item.id, frame: item.frameId)
+                                overlayList = false
+                                comparing = false
+                                zoom = 1
+                                pan = .zero
+                            }) {
                                 preference.wrappedValue = false
                                 overlayList = false
                             }
@@ -539,7 +547,10 @@ struct DesignFrameViewer: View {
                 .frame(width: max(minimum, outer.size.width), height: outer.size.height)
             }
             .onChange(of: fits) { overlayList = false }
-            .onChange(of: f.id) { overlayList = false }
+            .onChange(of: f.id) {
+                overlayList = false
+                if component?.frame != f.id { component = nil }
+            }
         }
         .background(WorkspaceTheme.panel)
         .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -595,7 +606,7 @@ struct DesignFrameViewer: View {
         let version = store.version(shown.path) ?? 0
         return GeometryReader { geo in
             if live {
-                DesignCanvasPane(base: store.base, doc: shown.path, frame: f.id, touch: canvasTouch, fit: canvasFits,
+                DesignCanvasPane(base: store.base, doc: shown.path, frame: f.id, component: component, touch: canvasTouch, fit: canvasFits,
                                  marks: canvasMarks, onEvent: canvasEvent)
                     .overlay(alignment: .topLeading) { canvasPopover }
             } else if mapSessions != nil, reference == nil {
@@ -953,6 +964,9 @@ struct DesignFrameViewer: View {
             if let active, let r = pins.first(where: { $0.id == id })?.pin.region {
                 reveal(CGPoint(x: active.rect.minX + r.x, y: active.rect.minY + r.y))
             }
+        }
+        .onChange(of: component) {
+            if component != nil { focusActive() }
         }
         .onChange(of: shown.path) { focusActive() }
     }

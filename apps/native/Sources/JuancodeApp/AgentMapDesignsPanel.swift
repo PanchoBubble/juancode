@@ -42,7 +42,12 @@ struct AgentMapDesignsPanel: View {
 struct DesignList: View {
     let mapSessions: Set<String>?
     @Binding var allProjects: Bool?
+    var selectedComponent: String?
+    var select: ((DesignComponent) -> Void)?
     let hide: () -> Void
+    @State private var components = false
+    @State private var filter = ""
+    @State private var expanded = true
     @Environment(AppModel.self) private var model
     @State private var collapsed: Set<String> = []
     @State private var search = ""
@@ -51,6 +56,93 @@ struct DesignList: View {
     private var store: DesignsStore { model.designs }
 
     var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 8) {
+                tab("Projects", "folder", false)
+                tab("Components", "square.grid.2x2.fill", true)
+                    .disabled(select == nil)
+            }
+            .padding(.top, 8).frame(width: 64).frame(maxHeight: .infinity, alignment: .top)
+            .background(WorkspaceTheme.field)
+            .overlay(alignment: .trailing) { Divider() }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text(components ? "Components" : "Designs").font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    Button(action: hide) { Image(systemName: "sidebar.left") }
+                        .buttonStyle(.plain).help("Hide designs").accessibilityLabel("Hide designs")
+                }.frame(height: 46).padding(.horizontal, 12)
+                TextField(components ? "Search components" : "Search designs and states", text: components ? $filter : $search)
+                    .textFieldStyle(.roundedBorder).controlSize(.small)
+                    .accessibilityLabel(components ? "Search components" : "Search designs, pages and states")
+                    .padding(.horizontal, 9).padding(.bottom, 8)
+                if components, let shown = store.shown {
+                    componentList(shown)
+                } else {
+                    projectList
+                }
+            }
+        }
+        .background(WorkspaceTheme.panel)
+        .overlay(alignment: .trailing) { Rectangle().fill(WorkspaceTheme.border).frame(width: 1) }
+    }
+
+    private func tab(_ name: String, _ icon: String, _ isComponents: Bool) -> some View {
+        let active = components == isComponents
+        return Button { components = isComponents } label: {
+            VStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 17, weight: .semibold))
+                Text(name).font(.system(size: 9, weight: .medium))
+            }
+            .frame(width: 60, height: 52).contentShape(Rectangle())
+            .foregroundStyle(active ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
+            .background(RoundedRectangle(cornerRadius: 7).fill(active ? WorkspaceTheme.selection : .clear))
+        }
+        .buttonStyle(.plain).clickCursor().accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func componentList(_ shown: ShownDesignFrame) -> some View {
+        let pages = store.pages[shown.path] ?? []
+        let items = pages.flatMap { $0.components ?? [] }
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = items.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Button { expanded.toggle() } label: {
+                    Label((shown.docName as NSString).deletingPathExtension,
+                          systemImage: expanded ? "chevron.down" : "chevron.right")
+                        .lineLimit(1).font(.system(size: 12, weight: .semibold)).frame(height: 26)
+                }.buttonStyle(.plain).clickCursor()
+                if expanded || !query.isEmpty {
+                    if pages.first?.components == nil {
+                        note("Restart the sidecar to list components.")
+                    } else if matches.isEmpty {
+                        Text(items.isEmpty ? "No components in this design." : "No matching components.")
+                            .font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.9).padding(.vertical, 6)
+                    }
+                    ForEach(matches) { item in
+                        let active = item.id == selectedComponent
+                        Button { select?(item) } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "square.grid.2x2.fill").rotationEffect(.degrees(45)).font(.system(size: 10))
+                                Text(item.name).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .font(.system(size: 12, weight: active ? .semibold : .regular))
+                            .foregroundStyle(active ? WorkspaceTheme.accent : WorkspaceTheme.text)
+                            .padding(.horizontal, 8).frame(height: 27).contentShape(Rectangle())
+                            .background(RoundedRectangle(cornerRadius: 6).fill(active ? WorkspaceTheme.selection : .clear))
+                        }
+                        .buttonStyle(.plain).clickCursor().help(item.name).accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                }
+            }
+            .padding(.horizontal, 7)
+        }
+    }
+
+    private var projectList: some View {
         let scoped = store.docs.filter { project, _ in
             mapSessions == nil || (model.agentMapProject.map { mainCheckoutFolder($0) == project } ?? true)
         }
@@ -75,17 +167,7 @@ struct DesignList: View {
                     }
             }
         }.filter { !$0.value.isEmpty }
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Designs").font(.system(size: 14, weight: .semibold))
-                Spacer()
-                Button(action: hide) { Image(systemName: "sidebar.left") }
-                    .buttonStyle(.plain).help("Hide designs").accessibilityLabel("Hide designs")
-            }.frame(height: 46).padding(.horizontal, 12)
-            TextField("Search designs and states", text: $search)
-                .textFieldStyle(.roundedBorder).controlSize(.small)
-                .accessibilityLabel("Search designs, pages and states")
-                .padding(.horizontal, 9).padding(.bottom, 8)
+        return VStack(alignment: .leading, spacing: 0) {
             if mapSessions != nil {
                 Menu {
                     Button("Edited on this map · \(mineCount)") { allProjects = false }
@@ -114,8 +196,6 @@ struct DesignList: View {
                 .padding(.horizontal, 10).padding(.bottom, 10)
             }
         }
-        .background(WorkspaceTheme.panel)
-        .overlay(alignment: .trailing) { Rectangle().fill(WorkspaceTheme.border).frame(width: 1) }
     }
 
     /// Newest-changed project first.

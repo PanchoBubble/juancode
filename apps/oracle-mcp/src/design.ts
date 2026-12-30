@@ -347,30 +347,41 @@ export type DesignFrame = {
   height: number;
   group?: { id: string; name: string };
 };
-export type DesignPage = { id: string; name: string; frames: DesignFrame[] };
+export type DesignPage = {
+  id: string;
+  name: string;
+  frames: DesignFrame[];
+  components: { id: string; name: string; frameId: string }[];
+};
 
 /** Pages of a doc and their top-level layers (the frames); a top-level Section lists
  *  its children instead, each marked with the section. */
 export async function listFrames(path: string): Promise<DesignPage[]> {
   const abs = checkPath(path);
-  return serial(abs, async () => {
-    const { graph } = await doc(abs);
-    const frame = (id: string, group?: DesignFrame["group"]): DesignFrame[] => {
+  return serial(abs, async () => designPages((await doc(abs)).graph));
+}
+
+function designPages(graph: SceneGraph): DesignPage[] {
+  const frame = (id: string, group?: DesignFrame["group"]): DesignFrame[] => {
+    const n = graph.getNode(id);
+    return n
+      ? [{ id: n.id, name: n.name, width: n.width, height: n.height, ...(group && { group }) }]
+      : [];
+  };
+  return graph.getPages().map((p) => ({
+    id: p.id,
+    name: p.name,
+    components: graph.flattenTree(p.id).flatMap(({ node }) => {
+      if (node.type !== "COMPONENT" && node.type !== "COMPONENT_SET") return [];
+      const frameId = frameOf(graph, node.id);
+      return frameId ? [{ id: node.id, name: node.name, frameId }] : [];
+    }),
+    frames: p.childIds.flatMap((id) => {
       const n = graph.getNode(id);
-      return n
-        ? [{ id: n.id, name: n.name, width: n.width, height: n.height, ...(group && { group }) }]
-        : [];
-    };
-    return graph.getPages().map((p) => ({
-      id: p.id,
-      name: p.name,
-      frames: p.childIds.flatMap((id) => {
-        const n = graph.getNode(id);
-        if (n?.type !== "SECTION" || n.childIds.length === 0) return frame(id);
-        return n.childIds.flatMap((c) => frame(c, { id: n.id, name: n.name }));
-      }),
-    }));
-  });
+      if (n?.type !== "SECTION" || n.childIds.length === 0) return frame(id);
+      return n.childIds.flatMap((c) => frame(c, { id: n.id, name: n.name }));
+    }),
+  }));
 }
 
 /** A frame (any node id) as PNG, cached until the next edit or on-disk change. */
@@ -437,7 +448,7 @@ export async function callDesignTool(
   return serial(abs, async () => {
     const d = await doc(abs);
     const touched = watchNodes(d.graph);
-    const listSig = frameListSig(d.graph);
+    const listSig = JSON.stringify(designPages(d.graph));
     let ran: Awaited<ReturnType<typeof exec>>;
     try {
       ran = await exec(d, name, args);
@@ -455,7 +466,7 @@ export async function callDesignTool(
       const change = changeOf(d, touched);
       invalidateRenders(d, touched, change.frames);
       await save(d);
-      const relist = frameListSig(d.graph) !== listSig;
+      const relist = JSON.stringify(designPages(d.graph)) !== listSig;
       // A failed call that changed nothing is not news.
       if (!failed || touched.ids.size || touched.deleted.size) {
         publishDesignEvent({
@@ -521,18 +532,6 @@ function cursorLayers(
     return true;
   };
   return [...set].filter(outermost).slice(0, MAX_CURSOR_LAYERS);
-}
-
-/** What the frame list shows (ids, names, sizes): equal before and after means no relist. */
-function frameListSig(g: SceneGraph): string {
-  return JSON.stringify(
-    g.getPages().map((p) =>
-      p.childIds.map((id) => {
-        const n = g.getNode(id);
-        return [id, n?.name, n?.width, n?.height, n?.childIds.map((c) => g.getNode(c)?.name)];
-      }),
-    ),
-  );
 }
 
 /** Drops only the renders an edit could have changed (juancode-jx9m.12). Anything we cannot

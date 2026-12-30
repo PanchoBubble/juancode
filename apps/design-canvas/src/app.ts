@@ -36,7 +36,7 @@ declare global {
   interface Window {
     /** Called by the native app. */
     designCanvas?: {
-      show: (frame: string) => void;
+      show: (frame: string, component?: string) => void;
       touch: (touch: Touch) => void;
       marks: (marks: Marks) => void;
       fit: () => void;
@@ -92,8 +92,9 @@ export const App = defineComponent({
       }
     }
 
-    async function show(id: string) {
-      open.value = id;
+    async function show(frame: string, component?: string) {
+      open.value = frame;
+      const id = component || frame;
       if (!shown.value) return void (wanted = id);
       let page = editor.graph.getNode(id);
       while (page && page.type !== "CANVAS")
@@ -101,6 +102,7 @@ export const App = defineComponent({
       const node = editor.graph.getNode(id);
       if (!node || !page) return editor.zoomToFit();
       if (state.currentPageId !== page.id) await editor.switchPage(page.id);
+      if (component) editor.select([component]);
       const { x, y } = editor.graph.getAbsolutePosition(id);
       editor.zoomToBounds(x, y, x + node.width, y + node.height);
     }
@@ -152,7 +154,7 @@ export const App = defineComponent({
     const touch = shallowRef<Touch | null>(null);
     let touchTimer: ReturnType<typeof setTimeout> | undefined;
     window.designCanvas = {
-      show: (id) => void show(id),
+      show: (frame, component) => void show(frame, component),
       fit: () => editor.zoomToFit(),
       leave: () => live.leave(),
       marks: (m) => (marks.data.value = m),

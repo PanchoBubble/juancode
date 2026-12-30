@@ -95,6 +95,13 @@ public struct DesignPage: Decodable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
     public var frames: [DesignFrame]
+    public var components: [DesignComponent]?
+}
+
+public struct DesignComponent: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var frameId: String
 }
 
 public enum DesignRoutes {

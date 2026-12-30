@@ -77,6 +77,12 @@ struct DesignCanvasPage: Equatable {
     }
 }
 
+struct DesignComponentFocus: Equatable {
+    let id: String
+    let frame: String
+    let request = UUID() // Clicking again should refit after a pan.
+}
+
 final class DesignCanvasWebView: WKWebView {
     /// The canvas has something Esc lets go of: a selection, a text edit, a tool.
     fileprivate(set) var busy = false
@@ -94,7 +100,6 @@ final class DesignCanvasWebView: WKWebView {
     func call(_ script: String, _ arguments: [String: Any] = [:], then done: (@MainActor () -> Void)? = nil) {
         callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { _ in done?() }
     }
-    func show(frame: String) { call("window.designCanvas?.show(frame)", ["frame": frame]) }
     func fit() { call("window.designCanvas?.fit()") }
     func mark(_ m: DesignCanvasMarks) {
         call("window.designCanvas?.marks(marks)",
@@ -118,6 +123,13 @@ final class DesignCanvasHost: NSObject, WKNavigationDelegate, WKScriptMessageHan
     private var refused: String?
     private var crashes = 0
     private var closed = false
+    private var ready = false
+    private var pending: (String, String?)?
+
+    func show(frame: String, component: String?) {
+        guard ready else { pending = (frame, component); return }
+        web.call("window.designCanvas?.show(frame, component)", ["frame": frame, "component": component ?? ""])
+    }
 
     init(page: DesignCanvasPage, doc: String, frame: String) {
         self.page = page
@@ -133,7 +145,10 @@ final class DesignCanvasHost: NSObject, WKNavigationDelegate, WKScriptMessageHan
         load()
     }
 
-    private func load() { if !closed { web.load(URLRequest(url: url)) } }
+    private func load() {
+        ready = false
+        if !closed { web.load(URLRequest(url: url)) }
+    }
 
     /// Ends the web view and its process, once the edit in progress is on its way to the sidecar.
     func close() {
@@ -183,6 +198,7 @@ final class DesignCanvasHost: NSObject, WKNavigationDelegate, WKScriptMessageHan
         guard crashes <= Self.maxCrashes else {
             return onProblem("The canvas stopped \(crashes) times, most likely out of memory. Switch to Pictures for this design.")
         }
+        ready = false
         web.reload()
     }
 
@@ -194,7 +210,13 @@ final class DesignCanvasHost: NSObject, WKNavigationDelegate, WKScriptMessageHan
               let body = message.body as? [String: Any] else { return }
         if let busy = body["busy"] as? Bool { web.busy = busy }
         // A page that has just loaded, or reloaded, has no marks yet.
-        else if body["ready"] != nil { web.mark(marks) }
-        else if let event = DesignCanvasEvent(body) { onEvent(event) }
+        else if body["ready"] != nil {
+            ready = true
+            web.mark(marks)
+            if let (frame, component) = pending {
+                pending = nil
+                show(frame: frame, component: component)
+            }
+        } else if let event = DesignCanvasEvent(body) { onEvent(event) }
     }
 }
