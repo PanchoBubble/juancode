@@ -480,7 +480,7 @@ struct AgentMapDenseList: View {
         return Button { model.agentMapProject = on ? nil : tile.id } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Circle().fill(AgentMapStyle.project(tile.id)).frame(width: 7, height: 7)
+                    ProjectIconArtwork(project: tile.id)
                     Text(MapProjects.name(tile.id)).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 0)
                     Image(systemName: on ? "xmark" : "chevron.right").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
