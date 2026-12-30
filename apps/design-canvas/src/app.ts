@@ -17,6 +17,7 @@ import { CanvasRoot, CanvasSurface } from "@open-pencil/vue/canvas";
 import { useEditorKeyboard } from "@open-pencil/vue/editor/keyboard";
 import { joinRoom } from "./room.ts";
 import { useMarks, type MarkMessage, type Marks } from "./marks.ts";
+import { useMinimap } from "./minimap.ts";
 
 /** What an agent's last call changed: its layers, outlined under its name for a few seconds. */
 type Touch = { ids: string[]; who: string };
@@ -75,6 +76,9 @@ export const App = defineComponent({
     const shown = ref(false);
     let wanted = props.frame;
     const marks = useMarks(editor, send);
+    /** The frame the app has open, which the minimap marks. */
+    const open = shallowRef<string | null>(props.frame);
+    const nav = useMinimap(editor, open);
 
     /** The web view starts at no size, and a camera fitted to that is far off: waits until the
      *  canvas has reported the size it fills. */
@@ -87,6 +91,7 @@ export const App = defineComponent({
     }
 
     async function show(id: string) {
+      open.value = id;
       if (!shown.value) return void (wanted = id);
       let page = editor.graph.getNode(id);
       while (page && page.type !== "CANVAS")
@@ -195,6 +200,7 @@ export const App = defineComponent({
           ),
         ),
         marks.view(),
+        nav(),
         live.lost.value &&
           h("div", { class: "lost", role: "alert" }, [
             h("span", `Some of your edits were not kept: ${live.lost.value}.`),

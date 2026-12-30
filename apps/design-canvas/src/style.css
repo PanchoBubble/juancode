@@ -52,8 +52,9 @@ main,
   background: #2c2c2ee6;
 }
 .status {
-  bottom: 12px;
-  max-width: 60%;
+  right: 152px; /* left of the zoom pill */
+  bottom: 13px;
+  max-width: calc(100% - 164px);
   pointer-events: none;
 }
 .status small {
@@ -71,11 +72,13 @@ main,
   color: #fff;
 }
 .lost {
+  right: auto;
+  left: 12px;
   bottom: 48px;
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: 80%;
+  max-width: calc(100% - 162px);
 }
 .lost button {
   border: 0;
@@ -174,4 +177,74 @@ main,
 .tools button.on {
   background: #ff914d;
   color: #000;
+}
+.nav {
+  --panel: #252326;
+  --line: #5c595d;
+  --tile: #49464b;
+  --view: #ffffffd9;
+  --text: #ddd;
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.minimap,
+.zoom {
+  width: 126px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+}
+.minimap {
+  height: 80px;
+  border-radius: 8px;
+  touch-action: none;
+}
+.minimap rect {
+  fill: var(--tile);
+}
+.minimap .open {
+  fill: color-mix(in srgb, #ff914d 25%, var(--panel));
+  stroke: #ff914d;
+  stroke-width: 1.5;
+}
+.minimap .view {
+  fill: none;
+  stroke: var(--view);
+}
+.zoom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 25px;
+  padding: 0 6px;
+  border-radius: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.zoom button {
+  border: 0;
+  padding: 0 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 23px;
+}
+@media (prefers-color-scheme: light) {
+  .nav {
+    --panel: #f5f4f5;
+    --line: #c9c6ca;
+    --tile: #c4c0c6;
+    --view: #000000b3;
+    --text: #222;
+  }
+}
+/* A narrow canvas keeps only the zoom pill. */
+@media (max-width: 560px) {
+  .minimap {
+    display: none;
+  }
 }
