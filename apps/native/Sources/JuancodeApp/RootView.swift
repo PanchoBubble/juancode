@@ -2017,7 +2017,7 @@ struct SidebarView: View {
             PanelRowAction(id: "rename", label: "Rename", perform: { beginRename(meta) })
         ]
         if model.isLive(meta.id) {
-            actions.append(PanelRowAction(id: "close", label: "Close Agent (c)", perform: { model.killSession(meta.id) }))
+            actions.append(PanelRowAction(id: "close", label: "Close Agent (c / ⇧K)", perform: { model.killSession(meta.id) }))
         }
         actions.append(PanelRowAction(id: "delete", label: "Delete (d)", perform: { confirmingClose = meta }))
         return PanelNavigationRow(id: meta.id, actions: actions, isInitial: model.agentMapLastSession == meta.id,

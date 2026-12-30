@@ -141,11 +141,11 @@ final class PanelKeyView: NSView {
             model.panelNavigation.performAction("delete")
             return
         }
-        guard let model, window?.attachedSheet == nil,
-              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard let model, window?.attachedSheet == nil, mods.subtracting(.shift).isEmpty
         else { super.keyDown(with: event); return }
-        if event.keyCode == 53 { model.focusTerminal(); return }
-        if !model.panelNavigation.handle(event.keyCode) { super.keyDown(with: event) }
+        if event.keyCode == 53, mods.isEmpty { model.focusTerminal(); return }
+        if !model.panelNavigation.handle(event.keyCode, shift: mods == .shift) { super.keyDown(with: event) }
     }
 }
 

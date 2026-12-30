@@ -64,14 +64,20 @@ final class PanelNavigation {
         return true
     }
 
-    func handle(_ key: UInt16) -> Bool {
+    func handle(_ key: UInt16, shift: Bool = false) -> Bool {
+        if shift {
+            // ⇧K is the only shifted key: kill, the same action as c. Plain k stays "up".
+            guard target == .sessions, key == 40 else { return false }
+            performAction("close")
+            return true
+        }
         if target == .sessions {
             let action: String?
             switch key {
             case 45: action = "new" // n
             case 8: action = "close" // c
             case 2: action = "delete" // d
-            case 14: action = "rename" // e
+            case 14, 15: action = "rename" // e / r
             case 35: action = "pin" // p
             default: action = nil
             }

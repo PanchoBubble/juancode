@@ -22,16 +22,20 @@ import Testing
         #expect(nav.handle(2))
         #expect(nav.handle(14))
         #expect(nav.handle(35))
+        #expect(nav.handle(15)) // r renames, like e
+        #expect(nav.handle(40, shift: true)) // ⇧K kills the focused row, without moving
+        #expect(nav.cursor.rowID == "session")
+        #expect(!nav.handle(35, shift: true))
         #expect(nav.performAction("editor"))
-        #expect(calls == ["new", "close", "delete", "rename", "pin", "editor"])
+        #expect(calls == ["new", "close", "delete", "rename", "pin", "rename", "close", "editor"])
         nav.update([PanelNavigationRow(id: "session", open: {})])
         #expect(nav.handle(8)) // unavailable close cannot call a stale action
         #expect(nav.handle(2))
-        #expect(calls.count == 6)
+        #expect(calls.count == 8)
         nav.update([PanelNavigationRow(id: "project", open: {}), PanelNavigationRow(id: "session", open: {})])
         #expect(nav.handle(40)) // k navigates up again
         #expect(nav.cursor.rowID == "project")
-        #expect(calls.count == 6)
+        #expect(calls.count == 8)
         nav.end()
         #expect(!nav.performAction("editor"))
     }
