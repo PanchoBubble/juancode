@@ -22,13 +22,14 @@ public struct TerminalPrompt: Equatable, Sendable {
     /// Nil when the screen holds no dialog this reader knows.
     public static func parse(_ screen: String) -> TerminalPrompt? {
         // Box edges off (opencode frames every line with one), blank lines kept.
-        let lines = screen.components(separatedBy: "\n").map {
+        var lines = screen.components(separatedBy: "\n").map {
             var line = $0.trimmingCharacters(in: .whitespaces)
             while let first = line.first, "┃│".contains(first) {
                 line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
             }
             return line
         }
+        dropCountdown(&lines)
         // A dialog is what sits at the bottom of the screen.
         let tail = Set(lines.indices.filter { !lines[$0].isEmpty }.suffix(8))
         if let row = tail.sorted().last(where: { lines[$0].contains("Allow once") && lines[$0].contains("Reject") }) {
@@ -82,6 +83,22 @@ public struct TerminalPrompt: Equatable, Sendable {
             question: .init(text: lines[head...ask].joined(separator: " "), context: context.joined(separator: "\n"),
                             options: options, recommended: recommended),
             keys: checkboxes ? [] : picks)
+    }
+
+    /// Claude's auto-block warning ticks every second, which would make each read a new
+    /// prompt. It may wrap, so blank everything from its "⚠" to its last words.
+    private static func dropCountdown(_ lines: inout [String]) {
+        for start in lines.indices where lines[start].hasPrefix("⚠") {
+            var text = ""
+            for end in start..<lines.count where !lines[end].isEmpty {
+                text += (text.isEmpty ? "" : " ") + lines[end]
+                guard text.hasSuffix("unattended session") else { continue }
+                if text.contains("automatically block this request in") {
+                    for i in start...end { lines[i] = "" }
+                }
+                break
+            }
+        }
     }
 
     private static func openCodePermission(_ lines: [String], buttons: Int) -> TerminalPrompt? {

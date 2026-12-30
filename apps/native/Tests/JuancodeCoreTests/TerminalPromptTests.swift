@@ -133,4 +133,38 @@ final class TerminalPromptTests: XCTestCase {
         XCTAssertNil(TerminalPrompt.key(for: 0, shown: shown, screen: claudeAsk))
         XCTAssertNil(TerminalPrompt.key(for: 0, shown: shown, screen: "❯ "))
     }
+
+    private func countdown(_ time: String, path: String = "$TMP/x") -> String {
+        """
+        ────────────────────────────────────────────────────────────
+         Bash command
+
+         rm -rf \(path)
+
+         Dangerous rm operation on possibly-empty variable path: \(path)
+         ⚠ Claude Code will automatically block this request in \(time), to avoid
+         holding up an unattended session
+
+         Do you want to proceed?
+         ❯ 1. Yes
+           2. No
+
+         tab to amend · esc to cancel
+        """
+    }
+
+    func testCountdownDoesNotChangeThePrompt() throws {
+        let shown = try XCTUnwrap(TerminalPrompt.parse(countdown("1:55")))
+        XCTAssertEqual(shown.question.context,
+                       "Bash command\nrm -rf $TMP/x\nDangerous rm operation on possibly-empty variable path: $TMP/x")
+        // Narrower terminals wrap the countdown anywhere, even inside its last words.
+        let wrapped = countdown("1:54")
+            .replacingOccurrences(of: "block this", with: "block\n this")
+            .replacingOccurrences(of: "unattended session", with: "unattended\n session")
+        for screen in [countdown("0:09"), wrapped] {
+            XCTAssertEqual(TerminalPrompt.parse(screen), shown)
+            XCTAssertEqual(TerminalPrompt.key(for: 0, shown: shown, screen: screen), "1")
+        }
+        XCTAssertNil(TerminalPrompt.key(for: 0, shown: shown, screen: countdown("1:55", path: "$TMP/y")))
+    }
 }
