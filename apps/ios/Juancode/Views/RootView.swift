@@ -66,17 +66,18 @@ struct RootView: View {
                 VStack(alignment: flipped ? .leading : .trailing, spacing: 8) {
                     HStack(alignment: .bottom, spacing: 10) {
                         if !flipped, let popover { popoverCard(popover) }
+                        // The drag lives on the dock, not the card: on the card it ate taps on the provider picker.
                         ActionDock(core: core, popover: popover, hasSession: selected != nil,
                                    expanded: !dockCollapsed) { tap($0) }
+                            .simultaneousGesture(moveDock)
                         if flipped, let popover { popoverCard(popover) }
                     }
-                    dockToggle
+                    dockToggle.simultaneousGesture(moveDock)
                 }
                 .padding(.trailing, 12)
                 .padding(.bottom, 72) // clear the input bar
                 .scaleEffect(lifted ? 1.04 : 1)
                 .offset(x: dockX + drag.width, y: dockY + drag.height)
-                .simultaneousGesture(moveDock)
                 .sensoryFeedback(.impact, trigger: lifted) { _, up in up }
                 .transition(.opacity)
             }

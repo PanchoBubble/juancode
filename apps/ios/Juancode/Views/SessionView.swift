@@ -81,11 +81,11 @@ struct SessionView: View {
         }
     }
 
-    /// One tap back in: reconnect when the link to the Mac is down (skips the wire's backoff wait),
-    /// resume when the session's CLI has exited. Same actions as the "…" menu, kept at hand.
+    /// Fallback only: reconnecting and resuming on open are automatic, so this shows once the link
+    /// has failed a few times, or the CLI has exited and no resume is in flight.
     @ViewBuilder private var recoveryBar: some View {
         let exited = core.sessions.first { $0.id == sessionId }.map { $0.status != .running } ?? false
-        if !core.connected || exited {
+        if core.connected ? exited && core.resuming != sessionId : core.failedAttempts >= 3 {
             HStack(spacing: 8) {
                 if !core.connected {
                     Button { core.stop(); core.start() } label: {
@@ -385,11 +385,8 @@ private struct TerminalPane: UIViewRepresentable {
                                          following: host.follow != nil) else { return }
             if !attached {
                 attached = true
-                core.attach(sessionId, cols: newCols, rows: newRows)
                 // Opening an exited session resumes it at the phone's grid, as the Assistant does.
-                if core.sessions.first(where: { $0.id == sessionId })?.status == .exited {
-                    core.respawn("reactivate", sessionId)
-                }
+                core.open(sessionId, cols: newCols, rows: newRows)
             } else {
                 core.resize(sessionId, cols: newCols, rows: newRows)
             }

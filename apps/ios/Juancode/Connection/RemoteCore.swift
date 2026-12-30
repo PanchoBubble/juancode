@@ -14,6 +14,18 @@ final class RemoteCore {
     private(set) var chains = ChainBook()
     private(set) var handoffs = ChainHandoffBook()
     private(set) var connected = false
+    /// Connection attempts that failed since the link was last up: the retry backoff, and the
+    /// Reconnect button waits for a few.
+    private(set) var failedAttempts = 0
+    /// The session whose resume-on-open is in flight; its Resume button stays hidden.
+    private(set) var resuming: String?
+    /// Opened here and not yet seen: whether its CLI needs starting is decided once, when its row is known.
+    @ObservationIgnored private var openPending: String?
+    @ObservationIgnored private var wantsConnection = false
+    @ObservationIgnored private var backgrounded = false
+    /// Bumped per disconnect, so a dead connection's late callbacks are ignored.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var retry: DispatchWorkItem?
     /// The desktop PR panel's queue (`/api/prs/viewer`); nil until the first answer.
     private(set) var viewerPrs: ViewerPrResult?
     private(set) var viewerPrsLoading = false
@@ -43,15 +55,49 @@ final class RemoteCore {
         let nc = NotificationCenter.default
         // Back in front: the phone is what the user is driving again. Away: let the Mac have it.
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if let a = self?.attachedTo { self?.take(a.id) } }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.backgrounded = false
+                // Don't sit out a backoff the owner is now looking at.
+                if !self.connected { self.failedAttempts = 0; self.disconnect(); self.connect() }
+                if let a = self.attachedTo { self.take(a.id) }
+            }
         }
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if let a = self?.attachedTo { self?.send(["type": "releaseGrid", "sessionId": a.id]) } }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.backgrounded = true
+                if let a = self.attachedTo { self.send(["type": "releaseGrid", "sessionId": a.id]) }
+                // No retrying, and no half-open attempt, until the app is back.
+                if !self.connected { self.disconnect() }
+            }
         }
     }
 
     func start() {
-        guard wire == nil else { return }
+        wantsConnection = true
+        connect()
+    }
+
+    /// The owner is done with this Mac (or is reconnecting by hand): no more retries.
+    func stop() {
+        wantsConnection = false
+        disconnect()
+    }
+
+    private func disconnect() {
+        retry?.cancel()
+        retry = nil
+        generation += 1
+        wire?.stop()
+        wire = nil
+        connected = false
+        resuming = nil
+    }
+
+    private func connect() {
+        guard wantsConnection, !backgrounded, wire == nil else { return }
+        let generation = generation
         do {
             let conn = WireConnection(
                 url: try WireConnection.websocketURL(base: pairing.server.absoluteString, token: pairing.token),
@@ -59,17 +105,31 @@ final class RemoteCore {
                     guard let data = try? JSONSerialization.data(withJSONObject: frame.body) else { return }
                     let type = frame.type
                     // Not `Task {}`: terminal bytes must land in arrival order.
-                    DispatchQueue.main.async { MainActor.assumeIsolated { self?.handle(type: type, data: data) } }
+                    DispatchQueue.main.async { MainActor.assumeIsolated {
+                        if self?.generation == generation { self?.handle(type: type, data: data) }
+                    } }
                 },
                 onConnectionChange: { [weak self] up, reason in
-                    DispatchQueue.main.async { MainActor.assumeIsolated { self?.connectionChanged(up: up, reason: reason) } }
+                    DispatchQueue.main.async { MainActor.assumeIsolated {
+                        if self?.generation == generation { self?.connectionChanged(up: up, reason: reason) }
+                    } }
                 })
             wire = conn
-            Task.detached {
+            // Blocks until the handshake, so not on the cooperative pool.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     _ = try conn.connectAndWaitForHandshake(timeout: 10, expectedVersion: WireProtocol.version)
                 } catch {
-                    await MainActor.run { self.lastError = error.localizedDescription }
+                    DispatchQueue.main.async { MainActor.assumeIsolated {
+                        guard let self, self.generation == generation else { return }
+                        // A version mismatch will not mend itself: say so and stop.
+                        if case WireConnection.ConnectError.unsupportedProtocol = error {
+                            self.disconnect()
+                            self.lastError = error.localizedDescription
+                        } else {
+                            self.dropped(error.localizedDescription)
+                        }
+                    } }
                 }
             }
         } catch {
@@ -77,10 +137,16 @@ final class RemoteCore {
         }
     }
 
-    func stop() {
-        wire?.stop()
-        wire = nil
-        connected = false
+    /// Retry from here only, with backoff (2, 4, 8, 16, then 30 s): the wire is stopped, so its
+    /// own reconnect cannot open a second socket, and it never retries a failed first handshake.
+    private func dropped(_ reason: String?) {
+        disconnect()
+        lastError = reason
+        guard wantsConnection, !backgrounded else { return }
+        failedAttempts += 1
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.connect() } }
+        retry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(min(30, 1 << min(failedAttempts, 5))), execute: work)
     }
 
     func refreshSessions() async {
@@ -97,6 +163,7 @@ final class RemoteCore {
             let ids = Set(fresh.map(\.id))
             fresh += sessions.filter { openedOlder.contains($0.id) && !ids.contains($0.id) }
             sessions = fresh
+            resumeOpened()
         } catch {
             lastError = "Could not list sessions: \(error.localizedDescription)"
         }
@@ -116,6 +183,7 @@ final class RemoteCore {
               let meta = try? JSONDecoder().decode(SessionMeta.self, from: data) else { return }
         openedOlder.insert(id)
         upsert(meta)
+        resumeOpened()
     }
 
     /// Same read as the desktop panel's `refreshViewerPrs`, through the relay. A failed read
@@ -157,6 +225,22 @@ final class RemoteCore {
         send(["type": "fetchHandoffs", "handoffId": id])
     }
 
+    /// The view opened `id`: attach, and start its CLI if it has exited. Once per open, never on a
+    /// re-attach after a reconnect, so a session stopped while open is not brought back.
+    func open(_ id: String, cols: Int, rows: Int) {
+        openPending = id
+        attach(id, cols: cols, rows: rows)
+        resumeOpened()
+    }
+    private func resumeOpened() {
+        guard connected, let id = openPending, attachedTo?.id == id,
+              let session = sessions.first(where: { $0.id == id }) else { return }
+        openPending = nil
+        guard session.status == .exited else { return }
+        resuming = id
+        respawn("reactivate", id)
+    }
+
     /// Opening a session is driving it: attach, then take the grid at the phone's size, so the pty
     /// reflows to it as it does to the Mac's pane (juancode-3aq8.26).
     func attach(_ id: String, cols: Int, rows: Int) {
@@ -166,6 +250,7 @@ final class RemoteCore {
     }
     /// Leaving the session: hand the grid back so the Mac reflows to its own pane.
     func leave(_ id: String) {
+        if openPending == id { openPending = nil }
         guard attachedTo?.id == id else { return }
         attachedTo = nil
         send(["type": "releaseGrid", "sessionId": id])
@@ -264,9 +349,10 @@ final class RemoteCore {
     // MARK: Server frames
 
     private func connectionChanged(up: Bool, reason: String?) {
-        connected = up
-        lastError = up ? nil : reason
-        guard up else { return }
+        guard up else { dropped(reason); return }
+        connected = true
+        failedAttempts = 0
+        lastError = nil
         Task { await refreshSessions() }
         send(["type": "subscribeTrackedPrs"])
         send(["type": "subscribeChains"])
@@ -307,6 +393,8 @@ final class RemoteCore {
             if let meta = f.session {
                 upsert(meta)
                 if type == "created", awaitingCreate { awaitingCreate = false; onCreated?(meta.id) }
+                if meta.id == resuming, meta.status == .running { resuming = nil }
+                resumeOpened()
             }
             if type == "attached", let id = f.sessionId, let bytes = f.scrollback {
                 onTerminalBytes?(id, Array(bytes.utf8))
@@ -322,6 +410,8 @@ final class RemoteCore {
             if let id = f.sessionId, let i = sessions.firstIndex(where: { $0.id == id }) {
                 sessions[i].status = .exited
             }
+        case "unresumable":
+            if f.sessionId == resuming { resuming = nil }
         case "trackedPrs":
             trackedPrs = f.tracked ?? []
         case "chains":
@@ -340,6 +430,7 @@ final class RemoteCore {
         case "error":
             lastError = f.message
             awaitingCreate = false
+            if f.sessionId == resuming { resuming = nil }
         default:
             break
         }

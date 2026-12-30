@@ -46,6 +46,9 @@ swiftc Juancode/Models/TrackedPrs.swift Tests/TrackedPrsCheck.swift -o /tmp/juan
 /tmp/juancode-prs-check
 ```
 
+Reconnect and resume-on-open regression check: the commands are at the top of
+`Tests/ReconnectCheck.swift`.
+
 ## Troubleshooting: "Verify App" does nothing
 
 On a free-signed dev build, tapping Verify App can silently fail: `online-auth-agent`
