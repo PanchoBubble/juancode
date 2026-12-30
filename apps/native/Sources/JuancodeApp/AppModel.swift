@@ -1152,6 +1152,7 @@ final class AppModel {
                 agentNotifier.clear(sessionId: id)
             }
             activities[id] = state
+            trackTerminalPrompt(id)
         }
         if let box = activityBoxes[id] {
             if box.activity != state { box.activity = state }
@@ -1684,7 +1685,18 @@ final class AppModel {
                     isSelected: self.isWatchingSession(s.id), appActive: NSApp.isActive,
                     hasOrchestrator: ProseQuestionRouting.requiresOrchestrator(s.id, chains: self.chains, sessions: self.sessions)),
                    !(kind == .waitingForInput && self.needsYouDismissals.isWaitingIgnored(s.id)) {
-                    self.postAgentNotification(sessionId: s.id, kind: kind)
+                    if kind == .waitingForInput {
+                        // The banner carries the prompt itself when it can be read (juancode-84io).
+                        Task { @MainActor in
+                            let prompt = await self.readTerminalPrompt(s.id)
+                            guard self.activities[s.id] == .waitingInput else { return }
+                            self.postAgentNotification(sessionId: s.id, kind: kind, body: prompt.map {
+                                String($0.question.body.prefix(240))
+                            })
+                        }
+                    } else {
+                        self.postAgentNotification(sessionId: s.id, kind: kind)
+                    }
                 }
                 // The agent stays `busy` through a turn and settles when it finishes, so
                 // that edge is when the working tree has settled. Compute a cheap change
@@ -5845,6 +5857,57 @@ final class AppModel {
         }
     }
 
+    // MARK: - Terminal prompts (juancode-zilf)
+
+    /// The dialog each waiting session's screen shows, when it can be read.
+    var terminalPrompts: [String: TerminalPrompt] = [:]
+    @ObservationIgnored private var promptPolls: [String: Task<Void, Never>] = [:]
+    /// The prompt a key was just sent to, so a second click cannot answer the next one.
+    @ObservationIgnored private var answeredPrompts: [String: TerminalPrompt] = [:]
+
+    /// Reads `id`'s prompt while it waits: one dialog can follow another without the
+    /// activity ever leaving `.waitingInput`.
+    private func trackTerminalPrompt(_ id: String) {
+        guard activities[id] == .waitingInput else {
+            promptPolls.removeValue(forKey: id)?.cancel()
+            answeredPrompts[id] = nil
+            if terminalPrompts[id] != nil { terminalPrompts[id] = nil }
+            return
+        }
+        guard promptPolls[id] == nil else { return }
+        promptPolls[id] = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, self.isLive(id) {
+                await self.readTerminalPrompt(id)
+                await Nap.ms(1500)
+            }
+        }
+    }
+
+    /// Nil, leaving today's text, for an unreadable screen or an older daemon.
+    @discardableResult
+    func readTerminalPrompt(_ id: String) async -> TerminalPrompt? {
+        let screen = try? await core.promptScreen(sessionId: id)
+        guard activities[id] == .waitingInput else { return nil }
+        var prompt = screen.flatMap(TerminalPrompt.parse)
+        if prompt != nil, prompt == answeredPrompts[id] { prompt = nil }
+        if terminalPrompts[id] != prompt { terminalPrompts[id] = prompt }
+        return prompt
+    }
+
+    /// Press the key for `option`, after re-reading the screen: nothing is sent to a
+    /// prompt other than the one the owner was shown.
+    func answerTerminalPrompt(_ id: String, _ shown: TerminalPrompt, option: Int) async throws {
+        let screen = try await core.promptScreen(sessionId: id)
+        guard activity(id) == .waitingInput, answeredPrompts[id] != shown, let session = liveSession(id),
+              let key = TerminalPrompt.key(for: option, shown: shown, screen: screen) else {
+            await readTerminalPrompt(id)
+            throw ReplyBlocked(message: "The prompt changed, so nothing was sent.")
+        }
+        answeredPrompts[id] = shown
+        terminalPrompts[id] = nil
+        session.write(key)
+    }
+
     /// Prose questions from live sessions that have not also asked through chain_ask.
     var sessionProseQuestions: [(session: SessionMeta, question: ProseQuestion)] {
         let askers = Set(assistantQuestions.compactMap { $0.source.sessionId })
@@ -5905,6 +5968,14 @@ final class AppModel {
         return filtered
     }
 
+    /// Waiting sessions whose dialog takes an answer from here.
+    var terminalPromptQuestions: [QuestionItem] {
+        assistantWaitingSessions.compactMap { s in
+            guard let prompt = terminalPrompts[s.id], !prompt.keys.isEmpty else { return nil }
+            return QuestionItem(sessionId: s.id, prompt: prompt, askedAt: s.updatedAt)
+        }
+    }
+
     var assistantWaitingSessions: [SessionMeta] {
         let askers = Set(assistantQuestions.compactMap { $0.source.sessionId })
         return sessions.filter {
@@ -5936,6 +6007,8 @@ final class AppModel {
 
     func ignoreQuestion(_ item: QuestionItem) {
         switch item.source {
+        case .terminal:
+            if let id = item.sessionId { ignoreWaitingSession(id) }
         case let .handoff(handoff):
             ignoreQuestion(handoff)
         case .prose:

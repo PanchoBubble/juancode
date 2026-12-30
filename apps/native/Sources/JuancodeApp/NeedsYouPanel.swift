@@ -10,6 +10,8 @@ struct NeedsYouPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     @AppStorage("sidebar.needsYou.collapsed") private var collapsed = false
+    /// Why the last option click sent nothing.
+    @State private var promptFailure: String?
 
     /// One waiting thing, already in priority order.
     private struct Entry: Identifiable {
@@ -38,7 +40,8 @@ struct NeedsYouPanel: View {
             Entry(id: "prose:" + s.id, title: "\(s.title) asks a question", why: q.details.isEmpty ? q.questions.joined(separator: " ") : q.details.map(\.body).joined(separator: "\n"),
                   ageMs: q.at, source: .prose(s))
         } + model.assistantWaitingSessions.map {
-            Entry(id: "s:" + $0.id, title: $0.title, why: "Waiting for your answer in the terminal",
+            Entry(id: "s:" + $0.id, title: $0.title,
+                  why: model.terminalPrompts[$0.id]?.question.body ?? "Waiting for your answer in the terminal",
                   ageMs: $0.updatedAt, source: .session($0))
         } + items.map {
             Entry(id: "i:" + $0.id, title: TodayText.card($0).title, why: TodayText.clean($0.whyNow),
@@ -99,7 +102,11 @@ struct NeedsYouPanel: View {
                 when(entry)
             }
             if let why = entry.why, !why.isEmpty, why != entry.title {
-                Text(why).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2).padding(.leading, 12)
+                Text(why).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .lineLimit(prompt(entry) == nil ? 2 : 10).padding(.leading, 12)
+            }
+            if case let .session(s) = entry.source, let prompt = prompt(entry) {
+                choices(s.id, prompt)
             }
             HStack(spacing: 6) {
                 Button("Review") { review(entry) }.buttonStyle(.borderedProminent)
@@ -127,6 +134,36 @@ struct NeedsYouPanel: View {
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange, lineWidth: onMap(entry) ? 1.5 : 0))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(onMap(entry) ? .isSelected : [])
+    }
+
+    private func prompt(_ entry: Entry) -> TerminalPrompt? {
+        if case let .session(s) = entry.source { model.terminalPrompts[s.id] } else { nil }
+    }
+
+    /// The dialog's choices: buttons that press its key, or plain text where no key is safe.
+    private func choices(_ sessionId: String, _ prompt: TerminalPrompt) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(prompt.question.options.enumerated()), id: \.offset) { index, option in
+                let text = option.detail.isEmpty ? option.label : "\(option.label): \(option.detail)"
+                if prompt.keys.isEmpty {
+                    Text("• " + text).font(.system(size: 11)).foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        promptFailure = nil
+                        Task {
+                            do { try await model.answerTerminalPrompt(sessionId, prompt, option: index) }
+                            catch { promptFailure = error.localizedDescription }
+                        }
+                    } label: {
+                        Text(index == prompt.question.recommended ? text + " (recommended)" : text)
+                            .font(.system(size: 11)).multilineTextAlignment(.leading).lineLimit(3)
+                    }
+                    .controlSize(.small).clickCursor()
+                }
+            }
+            if let promptFailure { Text(promptFailure).font(.system(size: 11)).foregroundStyle(.red) }
+        }
+        .padding(.leading, 12)
     }
 
     /// Whether the open map has this entry's pebble selected (juancode-l4im.15): selecting
@@ -281,7 +318,11 @@ struct NeedsYouPanel: View {
             }
         case let .session(s):
             if model.focusAgentMap(s.id) { return }
-            open(s.id)
+            if let item = model.terminalPromptQuestions.first(where: { $0.sessionId == s.id }) {
+                model.questionsWindow.show(.needsYou, select: item.id, model: model)
+            } else {
+                open(s.id)
+            }
         case let .item(item):
             let action: AssistantAction = item.kind == "dispatch" ? .reviewDispatch(itemId: item.id) : .open(itemId: item.id)
             Task { await oracle.assistant.perform(action) }

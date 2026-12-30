@@ -122,6 +122,7 @@ struct AgentMapDenseList: View {
             case let .handoff(handoff):
                 WorkspaceReplyModal(question: handoff, openSession: openSession)
             case .prose: ProseReplySheet(question: pending.item, openSession: openSession)
+            case .terminal: EmptyView() // never listed here
             }
         }
         .confirmationDialog("Hand off “\(handingOff?.title ?? "")” to a fresh session?",

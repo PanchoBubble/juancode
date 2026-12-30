@@ -536,7 +536,17 @@ impl ActivityDetector {
 
 /// Cheap lowercase substrings that gate an idle screen re-read. A false positive
 /// costs one wasted scan; it never changes state on its own.
-const PROMPT_GATE: &[&str] = &["?", "❯", "y/n", "trust", "continue", "esc to cancel"];
+const PROMPT_GATE: &[&str] = &[
+    "?",
+    "❯",
+    "y/n",
+    "trust",
+    "continue",
+    "esc to cancel",
+    // opencode's dialogs carry neither a `?` of their own nor a cursor glyph.
+    "once",
+    "dismiss",
+];
 /// The working footer's one stable word, gating entry into busy.
 const INTERRUPT_GATE: &[u8] = b"interrupt";
 /// What a kimi spinner frame is made of, as raw bytes, gating the same re-read:
@@ -614,6 +624,19 @@ const PROMPT_PATTERNS: &[PromptPattern] = &[
         bottom_only: true,
         // Current Claude dialogs (trust, AskUserQuestion) print "Esc to cancel" without the parens.
         matches: |s| lower_contains(s, "esc to cancel"),
+    },
+    PromptPattern {
+        label: "opencode-permission",
+        bottom_only: true,
+        matches: |s| {
+            s.lines()
+                .any(|l| l.contains("Allow once") && l.contains("Reject"))
+        },
+    },
+    PromptPattern {
+        label: "opencode-question",
+        bottom_only: true,
+        matches: |s| lower_contains(s, "enter submit esc dismiss"),
     },
 ];
 
@@ -1077,6 +1100,18 @@ mod tests {
                 .expect(screen);
             assert_eq!(t.state, SessionActivity::WaitingInput);
             assert!(t.notify);
+        }
+    }
+
+    #[test]
+    fn opencode_permission_and_question_dialogs_are_prompts() {
+        for screen in [
+            "  ┃  △ Permission required\n  ┃  $ touch zz\n  ┃   Allow once   Always allow   Reject   ⇆ select  enter confirm",
+            "  ┃  Which color?\n  ┃  1. Red\n  ┃  2. Green\n  ┃  ↑↓ select  enter submit  esc dismiss",
+        ] {
+            let mut det = ActivityDetector::default();
+            let text = ScreenText::new(screen, screen);
+            assert!(det.match_prompt(&text).is_some(), "{screen}");
         }
     }
 

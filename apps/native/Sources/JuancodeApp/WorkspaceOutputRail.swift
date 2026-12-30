@@ -161,6 +161,8 @@ struct WorkspaceOutputRail: View {
                 WorkspaceReplyModal(question: handoff, openSession: openSession, replyStore: replies)
             case .prose:
                 ProseReplySheet(question: question, openSession: openSession)
+            case .terminal:
+                EmptyView() // never listed here
             }
         }
     }

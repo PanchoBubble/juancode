@@ -16,7 +16,7 @@ enum ChainQuestionsScope {
 /// the questions a session's last reply asked in prose (juancode-245v), answered by
 /// sending into that session. Each of `asks` gets its own card (juancode-gy6c).
 struct QuestionItem: Identifiable {
-    enum Source { case handoff(ChainHandoff), prose }
+    enum Source { case handoff(ChainHandoff), prose, terminal(TerminalPrompt) }
     var id: String
     var sessionId: String?
     var chainSlug: String?
@@ -57,6 +57,19 @@ struct QuestionItem: Identifiable {
         askedAt = question.at; source = .prose
         details = question.details.count == asks.count ? question.details : []
     }
+
+    /// A waiting session's terminal dialog (juancode-zilf). The id changes with the
+    /// prompt, so a choice made for one never carries over to the next.
+    init(sessionId: String, prompt: TerminalPrompt, askedAt: Int) {
+        let q = prompt.question
+        id = "s:\(sessionId):" + NeedsYouDismissals.proseSignature(questions: [q.body] + q.options.map(\.label))
+        self.sessionId = sessionId
+        asks = [q.text]; details = [q]; options = []
+        self.askedAt = askedAt; source = .terminal(prompt)
+    }
+
+    /// Picked, not typed: a dialog takes a key, so there is no note to send.
+    var takesNote: Bool { if case .terminal = source { false } else { true } }
 
     private func detail(_ index: Int) -> ProseQuestions.Question? {
         details.indices.contains(index) ? details[index] : nil
@@ -198,6 +211,7 @@ struct ChainQuestionsView: View {
         case .needsYou:
             model.assistantQuestions.map(QuestionItem.init)
                 + model.sessionProseQuestions.map { QuestionItem(sessionId: $0.session.id, $0.question) }
+                + model.terminalPromptQuestions
         }
     }
 
@@ -499,6 +513,7 @@ private struct ChainQuestionDetail: View {
                         rows: docked || question.options(at: index).contains { $0.count > 40 }
                             || question.notes(at: index).contains { !$0.isEmpty },
                         noteOnly: question.options(at: index).isEmpty,
+                        takesNote: question.takesNote,
                         send: send,
                         activate: {
                             if reply.active != index || reply.reportOpen { reply.active = index; reply.reportOpen = false }
@@ -604,6 +619,10 @@ private struct ChainQuestionDetail: View {
                 switch question.source {
                 case let .handoff(handoff): try await model.answerQuestion(handoff, answer)
                 case .prose: if let id = question.sessionId { try await model.answerProseQuestion(id, answer) }
+                case let .terminal(prompt):
+                    if let id = question.sessionId, let choice = reply.cards.first?.choice {
+                        try await model.answerTerminalPrompt(id, prompt, option: choice)
+                    }
                 }
                 reply.cards = Array(repeating: CardAnswer(), count: question.asks.count)
             } catch {
@@ -625,6 +644,7 @@ private struct QuestionCard: View {
     let folded: Bool
     let rows: Bool
     let noteOnly: Bool
+    var takesNote = true
     let send: () -> Void
     let activate: () -> Void
     @State private var showAll = false
@@ -691,7 +711,7 @@ private struct QuestionCard: View {
                             }
                         }
                     }
-                    noteField
+                    if takesNote { noteField }
                 }
             }
         }
