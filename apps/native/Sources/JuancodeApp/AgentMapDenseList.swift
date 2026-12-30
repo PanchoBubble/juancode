@@ -40,7 +40,6 @@ struct AgentMapDenseList: View {
     @State private var byUpdated = false
     @State private var dragging: String?
     @State private var landing: String?
-    @State private var hovered: String?
     @FocusState private var focusedMove: String?
     @AccessibilityFocusState private var accessibleMove: String?
     @State private var editingRun: String?
@@ -73,6 +72,7 @@ struct AgentMapDenseList: View {
         var active: [DenseMapList.Card] = []
         var updated: [String: Int] = [:]
         var unread: Set<String> = []
+        var questions: [String: AgentMapQuestion] = [:]
         /// An active card's own project, and how many others its sessions work in.
         var projectOf: [String: (main: String?, others: Int)] = [:]
         var past: [PastWorkEntry] = []
@@ -195,24 +195,82 @@ struct AgentMapDenseList: View {
             (card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.createdAt }
                 + [card.chain.flatMap { model.chains[$0]?.createdAt }].compactMap { $0 }).min()
         }
-        let origins = Self.origins(out.all, groups: groups, projects: roots.filter { !MapProjects.isControlPath($0.value, controlDir: control) })
+        let nonControlRoots = roots.filter { !MapProjects.isControlPath($0.value, controlDir: control) }
+        let needPastDetails = past != nil || showingPast
+        let origins = needPastDetails ? Self.origins(out.all, groups: groups, projects: nonControlRoots) : [:]
         // Saved results come newest first.
-        let replies = Dictionary(model.savedResults.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
-        let prs = Dictionary(model.trackedList.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
+        let replies = needPastDetails
+            ? Dictionary(model.savedResults.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a }) : [:]
+        let prs = needPastDetails
+            ? Dictionary(model.trackedList.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a }) : [:]
+        let handoffs = model.assistantQuestions
+        let prose = model.proseQuestions
+        let handoffsBySession = Dictionary(grouping: handoffs) { $0.source.sessionId ?? "" }
+        func questionFor(_ card: DenseMapList.Card, proseMap: [String: AppModel.ProseQuestion]) -> AgentMapQuestion? {
+            var matched: [ChainHandoff] = []
+            var hasProse = false
+            for s in card.sessions {
+                if let list = handoffsBySession[s.id] { matched.append(contentsOf: list) }
+                if !hasProse && proseMap[s.id] != nil { hasProse = true }
+                for pred in s.predecessors {
+                    if let list = handoffsBySession[pred] { matched.append(contentsOf: list) }
+                    if !hasProse && proseMap[pred] != nil { hasProse = true }
+                }
+            }
+            guard !matched.isEmpty || hasProse else { return nil }
+            return Self.latestQuestion(card, handoffs: matched, prose: proseMap)
+        }
+        var moveByCardId: [String: (Int, LaneMove)] = [:]
+        var moveBySession: [String: (Int, LaneMove)] = [:]
+        var moveByRootChain: [String: (Int, LaneMove)] = [:]
+        for (index, entry) in moves.enumerated() {
+            moveByCardId[entry.card] = (index, entry)
+            if entry.card.hasPrefix("session:") {
+                moveBySession[String(entry.card.dropFirst("session:".count))] = (index, entry)
+            } else if entry.card.hasPrefix("swarm:") {
+                let slug = String(entry.card.dropFirst("swarm:".count))
+                var cur = model.chains[slug], seen: Set<String> = [slug]
+                while let parent = cur?.parent, let next = model.chains[parent], seen.insert(next.slug).inserted { cur = next }
+                if let root = cur?.slug { moveByRootChain[root] = (index, entry) }
+            }
+        }
+        func moveFor(_ card: DenseMapList.Card) -> LaneMove? {
+            guard !moves.isEmpty else { return nil }
+            var best = moveByCardId[card.id]
+            if let chain = card.chain, let hit = moveByRootChain[chain], best == nil || hit.0 > best!.0 { best = hit }
+            if !moveBySession.isEmpty {
+                for s in card.sessions {
+                    if let hit = moveBySession[s.id], best == nil || hit.0 > best!.0 { best = hit }
+                    for pred in s.predecessors {
+                        if let hit = moveBySession[pred], best == nil || hit.0 > best!.0 { best = hit }
+                    }
+                }
+            }
+            return best?.1
+        }
         var movedSessions: Set<String> = []
+        let now = nowMs()
         for card in out.all {
             let activity = card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.activityAt }.max() ?? card.updatedAt
-            let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
-            let move = LaneMove.of(card, in: moves, chains: model.chains)
+            let question = questionFor(card, proseMap: prose)
+            let move = moveFor(card)
+            let cardStatus = Self.status(card)
             // Only the lead: it is what opening the card shows.
             let lead = (card.terminalSessionId ?? card.sessions.first?.id).flatMap { metas[$0] }
             let unseen = lead.flatMap { m in m.lastActivityAt.map { model.openedSessions.isUnseen(m.id, lastActivity: $0) } } ?? false
+            // A question re-read at launch is stamped then, not when it was asked.
+            var askedAt: Int?
+            if move?.past == true, let question {
+                switch question.kind {
+                case .handoff: askedAt = question.askedAt
+                case let .prose(_, pq) where !pq.restored: askedAt = question.askedAt
+                case .prose: askedAt = questionFor(card, proseMap: prose.filter { !$0.value.restored })?.askedAt
+                }
+            }
             let lane = WorkLane.of(
-                card, needsYou: question != nil || Self.status(card)?.needsAttention == true,
-                lastActivity: activity, now: nowMs(), unseen: unseen, move: move,
-                // A question re-read at launch is stamped then, not when it was asked.
-                askedAt: Self.latestQuestion(card, handoffs: model.assistantQuestions,
-                                             prose: model.proseQuestions.filter { !$0.value.restored })?.askedAt,
+                card, needsYou: question != nil || cardStatus?.needsAttention == true,
+                lastActivity: activity, now: now, unseen: unseen, move: move,
+                askedAt: askedAt,
                 recorded: { s in
                     ([s.id] + s.predecessors).compactMap { metas[$0] }.map { $0.lastActivityAt ?? $0.createdAt }.max() ?? 0
                 })
@@ -223,14 +281,15 @@ struct AgentMapDenseList: View {
             switch lane {
             case .needsYou, .active:
                 out.active.append(card)
+                if let question { out.questions[card.id] = question }
                 if unseen { out.unread.insert(card.id) }
                 out.updated[card.id] = activity
             case .past:
                 out.past.append(PastWorkEntry(
                     card: card, facts: WorkFacts(card, metas: metas), origin: origins[card.id] ?? "",
-                    project: card.sessions.lazy.compactMap { roots[$0.id] }.first { !MapProjects.isControlPath($0, controlDir: control) },
+                    project: needPastDetails ? card.sessions.lazy.compactMap { nonControlRoots[$0.id] }.first : nil,
                     createdAt: startedAt(card) ?? 0, watched: out.watched.contains(card.id),
-                    updatedAt: activity, replies: replies, prs: prs, status: Self.status(card)))
+                    updatedAt: activity, replies: replies, prs: prs, status: cardStatus))
             }
         }
         out.active = DenseMapList.activeOrder(
@@ -241,7 +300,7 @@ struct AgentMapDenseList: View {
             out.active.sort { updated[$0.id, default: 0] > updated[$1.id, default: 0] }
         }
         for card in out.active {
-            let own = card.sessions.compactMap { roots[$0.id] }.filter { !MapProjects.isControlPath($0, controlDir: control) }
+            let own = card.sessions.compactMap { nonControlRoots[$0.id] }
             let lead = card.sessions.first?.id ?? ""
             let main = groups.first { $0.sessions.contains(lead) }?.project ?? own.first
             out.projectOf[card.id] = (main, Set(own).filter { $0 != main }.count)
@@ -250,8 +309,7 @@ struct AgentMapDenseList: View {
 
         var tiles: [String: ProjectTile] = [:]
         for meta in sessions where meta.kind == .agent && !meta.archived {
-            guard let root = roots[meta.id], !MapProjects.isControlPath(root, controlDir: control),
-                  !model.isProjectHidden(root) else { continue }
+            guard let root = nonControlRoots[meta.id], !model.isProjectHidden(root) else { continue }
             var tile = tiles[root] ?? ProjectTile(id: root)
             tile.updatedAt = max(tile.updatedAt, meta.updatedAt)
             tiles[root] = tile
@@ -260,7 +318,12 @@ struct AgentMapDenseList: View {
             guard let root = roots[session.id], tiles[root] != nil else { continue }
             if DenseMapList.isWorking(session) { tiles[root]!.working += 1 }
         }
-        let needs = WorkspaceNeedsYou(model, project: nil)
+        let needs = WorkspaceNeedsYou(
+            pending: handoffs.filter { $0.target == .human },
+            requests: MapAttention.requests(model.agentMap),
+            prose: prose,
+            replies: .shared
+        )
         for id in needs.questions.compactMap(\.sessionId) + needs.sessions.map(\.id) {
             if let root = roots[id], tiles[root] != nil { tiles[root]!.needsYou += 1 }
         }
@@ -571,156 +634,169 @@ struct AgentMapDenseList: View {
         }
     }
 
-    @ViewBuilder private func activeRow(_ card: DenseMapList.Card, lanes: Lanes, layout: Columns) -> some View {
-        if let session = card.sessions.first, let row = model.sessionRow(card, action: action) {
-            let lead = card.terminalSessionId ?? session.id
-            let project = lanes.projectOf[card.id]
-            let watched = lanes.watched.contains(card.id)
-            let open = isOpen(card)
-            let showing = expanded.contains(card.id)
-            let hovering = hovered == card.id
-            let working = card.sessions.contains(where: DenseMapList.isWorking)
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    Button { openSession(lead) } label: {
-                        WorkProviderIcon(provider: session.provider, status: row.status)
-                    }
-                    .buttonStyle(DraggableRowButtonStyle()).help(row.status.label)
-                    .accessibilityHint(AgentMapListSessionIcon.tooltip(session, meta: model.resultSessionsById[lead]))
-                    .mapHintTarget("session:\(lead)") { openSession(lead) }
-                    .frame(width: layout.status)
-                    HStack(spacing: 8) {
-                        if let path = project?.main { ProjectIconArtwork(project: path, size: 24) }
-                        else { Image(systemName: "asterisk").foregroundStyle(AgentMapStyle.color(.working)).frame(width: 24) }
-                        if layout.wide {
-                            Text(project?.main.map(MapProjects.name) ?? "Assistant")
-                            if let others = project?.others, others > 0 { Text("+\(others)").fixedSize() }
-                        }
-                    }
-                    .font(.system(size: 13, weight: .medium)).padding(.trailing, 12)
-                    .frame(width: layout.project, alignment: .leading).allowsHitTesting(false)
-                    sessionTitle(card, row: row, lanes: lanes, layout: layout)
-                    if !layout.stacked {
-                        Group {
-                            if !card.children.isEmpty { childChip(card) }
-                            else { Color.clear.allowsHitTesting(false) }
-                        }.frame(width: layout.children, alignment: .leading)
-                    }
-                    let age = Text(shortAge(lanes.updated[card.id] ?? card.updatedAt)).foregroundStyle(WorkStyle.muted)
-                    let context = Group {
-                        if let percent = model.resultSessionsById[lead]?.usage?.contextPercent {
-                            WorkContextRing(percent: percent, size: layout.stacked ? 16 : 20, showsPercent: !layout.stacked)
-                        } else { Text("—") }
-                    }
-                    if layout.stacked {
-                        VStack(spacing: 6) { age.font(.system(size: 12)); context }
-                            .frame(width: 46).allowsHitTesting(false)
-                    } else {
-                        context.frame(width: layout.context, alignment: .leading).allowsHitTesting(false)
-                        age.frame(width: layout.updated, alignment: .leading).allowsHitTesting(false)
-                    }
-                    Button {
-                        if working {
-                            if let target = killTarget(card) { killingCard = target }
-                        } else {
-                            move(card, past: true)
-                        }
-                    } label: {
-                        Image(systemName: "archivebox")
-                            .opacity(hovering || focusedMove == card.id || accessibleMove == card.id ? 1 : 0)
-                            .frame(width: WorkspaceTheme.Metrics.iconTarget, height: WorkspaceTheme.Metrics.iconTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(working && killTarget(card) == nil)
-                    .focused($focusedMove, equals: card.id)
-                    .accessibilityFocused($accessibleMove, equals: card.id)
-                    .help("Move to Past work")
-                    .accessibilityLabel("Move to Past work")
-                }
-                .font(.system(size: 14)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
-                .frame(height: layout.stacked ? 72 : 66)
-                .background {
-                    Button { openSession(lead) } label: { Color.clear.contentShape(Rectangle()) }
-                        .buttonStyle(DraggableRowButtonStyle()).focusable(false).accessibilityHidden(true)
-                }
-                .overlay(alignment: .leading) {
-                    if hovering && !byUpdated {
-                        VStack(spacing: 3) {
-                            ForEach(0..<3) { _ in
-                                HStack(spacing: 3) { Circle(); Circle() }.frame(width: 7, height: 2)
-                            }
-                        }
-                        .foregroundStyle(WorkStyle.muted).frame(width: 12)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                }
-                .onHover { inside in
-                    if inside { hovered = card.id }
-                    else if hovered == card.id { hovered = nil }
-                }
-                .contextMenu {
-                    if !working {
-                        Button("Move to Past work") { move(card, past: true) }
-                    }
-                    if let target = killTarget(card) {
-                        Button("Kill and Move to Past Work…", role: .destructive) { killingCard = target }
-                    }
-                    moveActions(card, in: lanes)
-                    Divider()
-                    cardMenu(card, watched: watched, active: true)
-                }
-                .overlay { SecondaryClick(id: lead, split: splitSession) }
-                .onDrag {
-                    dragging = byUpdated ? nil : card.id
-                    landing = nil
-                    // Keep the lead available to pane drops. Only top-level rows vend the private type.
-                    let provider = NSItemProvider(object: lead as NSString)
-                    guard !byUpdated else { return provider }
-                    provider.registerDataRepresentation(forTypeIdentifier: RowDrop.type.identifier, visibility: .ownProcess) { done in
-                        done(Data(), nil)
-                        return nil
-                    }
-                    return provider
-                }
-                if showing && !card.children.isEmpty {
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 10) {
-                            ForEach(card.children) { child in
-                                childCard(child, chain: card.chain)
-                            }
-                        }.frame(height: 70).padding(.vertical, 8)
-                    }
-                    .frame(height: 96).padding(.horizontal, 12)
-                }
-            }
-            .background(open ? WorkStyle.openRow : Color.white.opacity(hovering ? 0.045 : showing ? 0.025 : 0),
-                        in: RoundedRectangle(cornerRadius: 6))
-            .overlay(alignment: .leading) { if open { WorkspaceTheme.accent.frame(width: 3) } }
-            .overlay(alignment: .bottom) { separator }
-            .overlay {
-                if landing == card.id, let from = lanes.active.firstIndex(where: { $0.id == dragging }),
-                   let to = lanes.active.firstIndex(where: { $0.id == card.id }) {
-                    if let dragging, lanes.watched.contains(dragging) != lanes.watched.contains(card.id) {
-                        Label("Watched rows stay in their own group", systemImage: "nosign")
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 10).padding(.vertical, 5).background(.red, in: Capsule())
-                            .allowsHitTesting(false)
-                    } else {
-                        WorkspaceTheme.accent.frame(height: 2)
-                            .frame(maxHeight: .infinity, alignment: from < to ? .bottom : .top)
-                            .allowsHitTesting(false)
-                    }
-                }
-            }
-            .onDrop(of: [RowDrop.type], delegate: RowDrop(
-                id: card.id, dragging: $dragging, landing: $landing, watched: lanes.watched,
-                move: { reorder($0, onto: card.id, in: lanes) }))
+    /// Isolates row hover state and per-row live action reads so scrolling rows past the pointer
+    /// or receiving a tool-call update on one working agent never re-evaluates `lanes()` or sibling rows.
+    private struct ActiveRowHover<Content: View>: View {
+        @State private var hovering = false
+        @ViewBuilder let content: (_ hovering: Bool, _ onHover: @escaping (Bool) -> Void) -> Content
+
+        var body: some View {
+            content(hovering) { hovering = $0 }
+                .onDisappear { hovering = false }
         }
     }
 
-    private func sessionTitle(_ card: DenseMapList.Card, row: WorkRow, lanes: Lanes, layout: Columns) -> some View {
-        let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
+    @ViewBuilder private func activeRow(_ card: DenseMapList.Card, lanes: Lanes, layout: Columns) -> some View {
+        if let session = card.sessions.first {
+            ActiveRowHover { hovering, setHover in
+                let question = lanes.questions[card.id]
+                if let row = WorkRow.of(card.sessions, question: question.map { OutputInbox.preview($0.text) }, action: action) {
+                    let lead = card.terminalSessionId ?? session.id
+                    let project = lanes.projectOf[card.id]
+                    let watched = lanes.watched.contains(card.id)
+                    let open = isOpen(card)
+                    let showing = expanded.contains(card.id)
+                    let working = card.sessions.contains(where: DenseMapList.isWorking)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            Button { openSession(lead) } label: {
+                                WorkProviderIcon(provider: session.provider, status: row.status)
+                            }
+                            .buttonStyle(DraggableRowButtonStyle()).help(row.status.label)
+                            .accessibilityHint(AgentMapListSessionIcon.tooltip(session, meta: model.resultSessionsById[lead]))
+                            .mapHintTarget("session:\(lead)") { openSession(lead) }
+                            .frame(width: layout.status)
+                            HStack(spacing: 8) {
+                                if let path = project?.main { ProjectIconArtwork(project: path, size: 24) }
+                                else { Image(systemName: "asterisk").foregroundStyle(AgentMapStyle.color(.working)).frame(width: 24) }
+                                if layout.wide {
+                                    Text(project?.main.map(MapProjects.name) ?? "Assistant")
+                                    if let others = project?.others, others > 0 { Text("+\(others)").fixedSize() }
+                                }
+                            }
+                            .font(.system(size: 13, weight: .medium)).padding(.trailing, 12)
+                            .frame(width: layout.project, alignment: .leading).allowsHitTesting(false)
+                            sessionTitle(card, row: row, question: question, lanes: lanes, layout: layout, hovering: hovering)
+                            if !layout.stacked {
+                                Group {
+                                    if !card.children.isEmpty { childChip(card, hovering: hovering) }
+                                    else { Color.clear.allowsHitTesting(false) }
+                                }.frame(width: layout.children, alignment: .leading)
+                            }
+                            let age = Text(shortAge(lanes.updated[card.id] ?? card.updatedAt)).foregroundStyle(WorkStyle.muted)
+                            let context = Group {
+                                if let percent = model.resultSessionsById[lead]?.usage?.contextPercent {
+                                    WorkContextRing(percent: percent, size: layout.stacked ? 16 : 20, showsPercent: !layout.stacked)
+                                } else { Text("—") }
+                            }
+                            if layout.stacked {
+                                VStack(spacing: 6) { age.font(.system(size: 12)); context }
+                                    .frame(width: 46).allowsHitTesting(false)
+                            } else {
+                                context.frame(width: layout.context, alignment: .leading).allowsHitTesting(false)
+                                age.frame(width: layout.updated, alignment: .leading).allowsHitTesting(false)
+                            }
+                            Button {
+                                if working {
+                                    if let target = killTarget(card) { killingCard = target }
+                                } else {
+                                    move(card, past: true)
+                                }
+                            } label: {
+                                Image(systemName: "archivebox")
+                                    .opacity(hovering || focusedMove == card.id || accessibleMove == card.id ? 1 : 0)
+                                    .frame(width: WorkspaceTheme.Metrics.iconTarget, height: WorkspaceTheme.Metrics.iconTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(working && killTarget(card) == nil)
+                            .focused($focusedMove, equals: card.id)
+                            .accessibilityFocused($accessibleMove, equals: card.id)
+                            .help("Move to Past work")
+                            .accessibilityLabel("Move to Past work")
+                        }
+                        .font(.system(size: 14)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
+                        .frame(height: layout.stacked ? 72 : 66)
+                        .background {
+                            Button { openSession(lead) } label: { Color.clear.contentShape(Rectangle()) }
+                                .buttonStyle(DraggableRowButtonStyle()).focusable(false).accessibilityHidden(true)
+                        }
+                        .overlay(alignment: .leading) {
+                            if hovering && !byUpdated {
+                                VStack(spacing: 3) {
+                                    ForEach(0..<3) { _ in
+                                        HStack(spacing: 3) { Circle(); Circle() }.frame(width: 7, height: 2)
+                                    }
+                                }
+                                .foregroundStyle(WorkStyle.muted).frame(width: 12)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        .onHover(perform: setHover)
+                        .contextMenu {
+                            if !working {
+                                Button("Move to Past work") { move(card, past: true) }
+                            }
+                            if let target = killTarget(card) {
+                                Button("Kill and Move to Past Work…", role: .destructive) { killingCard = target }
+                            }
+                            moveActions(card, in: lanes)
+                            Divider()
+                            cardMenu(card, watched: watched, active: true)
+                        }
+                        .overlay { SecondaryClick(id: lead, split: splitSession) }
+                        .onDrag {
+                            dragging = byUpdated ? nil : card.id
+                            landing = nil
+                            // Keep the lead available to pane drops. Only top-level rows vend the private type.
+                            let provider = NSItemProvider(object: lead as NSString)
+                            guard !byUpdated else { return provider }
+                            provider.registerDataRepresentation(forTypeIdentifier: RowDrop.type.identifier, visibility: .ownProcess) { done in
+                                done(Data(), nil)
+                                return nil
+                            }
+                            return provider
+                        }
+                        if showing && !card.children.isEmpty {
+                            ScrollView(.horizontal) {
+                                LazyHStack(spacing: 10) {
+                                    ForEach(card.children) { child in
+                                        childCard(child, chain: card.chain)
+                                    }
+                                }.frame(height: 70).padding(.vertical, 8)
+                            }
+                            .frame(height: 96).padding(.horizontal, 12)
+                        }
+                    }
+                    .background(open ? WorkStyle.openRow : Color.white.opacity(hovering ? 0.045 : showing ? 0.025 : 0),
+                                in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(alignment: .leading) { if open { WorkspaceTheme.accent.frame(width: 3) } }
+                    .overlay(alignment: .bottom) { separator }
+                    .overlay {
+                        if landing == card.id, let from = lanes.active.firstIndex(where: { $0.id == dragging }),
+                           let to = lanes.active.firstIndex(where: { $0.id == card.id }) {
+                            if let dragging, lanes.watched.contains(dragging) != lanes.watched.contains(card.id) {
+                                Label("Watched rows stay in their own group", systemImage: "nosign")
+                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 10).padding(.vertical, 5).background(.red, in: Capsule())
+                                    .allowsHitTesting(false)
+                            } else {
+                                WorkspaceTheme.accent.frame(height: 2)
+                                    .frame(maxHeight: .infinity, alignment: from < to ? .bottom : .top)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    }
+                    .onDrop(of: [RowDrop.type], delegate: RowDrop(
+                        id: card.id, dragging: $dragging, landing: $landing, watched: lanes.watched,
+                        move: { reorder($0, onto: card.id, in: lanes) }))
+                }
+            }
+        }
+    }
+
+    private func sessionTitle(_ card: DenseMapList.Card, row: WorkRow, question: AgentMapQuestion?,
+                              lanes: Lanes, layout: Columns, hovering: Bool) -> some View {
         let request = question != nil || row.status.needsAttention
         let hint = question.map { "question:\($0.id)" } ?? (row.status == .needsYou ? "terminal-prompt:" : "blocked:") + row.sessionId
         let respond = {
@@ -758,14 +834,13 @@ struct AgentMapDenseList: View {
                         model.acknowledgeFailure(row.sessionId)
                     }
                 }
-                if layout.stacked && !card.children.isEmpty { childChip(card) }
+                if layout.stacked && !card.children.isEmpty { childChip(card, hovering: hovering) }
             }
         }.padding(.trailing, layout.stacked ? 0 : 16)
     }
 
-    private func childChip(_ card: DenseMapList.Card) -> some View {
+    private func childChip(_ card: DenseMapList.Card, hovering: Bool) -> some View {
         let showing = expanded.contains(card.id)
-        let hovering = hovered == card.id
         let children = card.children
         let working = children.count(where: DenseMapList.isWorking)
         let count = working > 0 ? "\(children.count) · \(working) working"
@@ -961,7 +1036,7 @@ struct AgentMapDenseList: View {
 
     /// The card's row status (`WorkRow`).
     static func status(_ card: DenseMapList.Card) -> ChainStatus? {
-        WorkRow.of(card.sessions)?.status
+        WorkRow.status(of: card.sessions)
     }
 
     /// Each card's origin label ("Oracle" or its project, plus "N projects" when it spans several), by card id.

@@ -144,15 +144,21 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
 public struct ChainBook: Sendable, Equatable {
     /// Oldest first, the daemon's order.
     public private(set) var chains: [Chain] {
-        didSet { sessionIndex = Self.indexSessions(chains) }
+        didSet {
+            sessionIndex = Self.indexSessions(chains)
+            slugIndex = Self.indexSlugs(chains)
+        }
     }
     /// Session id → index in `chains` of the first chain holding it, rebuilt on every
     /// book change so `chain(forSession:)` is a lookup, not a scan per row (juancode-ih49.2).
     private var sessionIndex: [String: Int]
+    /// Slug → index in `chains` of the first chain with that slug, for O(1) subscript lookup.
+    private var slugIndex: [String: Int]
 
     public init(_ chains: [Chain] = []) {
         self.chains = chains
         sessionIndex = Self.indexSessions(chains)
+        slugIndex = Self.indexSlugs(chains)
     }
 
     public static func == (a: ChainBook, b: ChainBook) -> Bool { a.chains == b.chains }
@@ -167,11 +173,20 @@ public struct ChainBook: Sendable, Equatable {
         return out
     }
 
+    private static func indexSlugs(_ chains: [Chain]) -> [String: Int] {
+        var out: [String: Int] = [:]
+        out.reserveCapacity(chains.count)
+        for (i, chain) in chains.enumerated() where out[chain.slug] == nil {
+            out[chain.slug] = i
+        }
+        return out
+    }
+
     public var isEmpty: Bool { chains.isEmpty }
     public var active: [Chain] { chains.filter(\.isActive) }
 
     public subscript(slug: String) -> Chain? {
-        chains.first { $0.slug == slug }
+        slugIndex[slug].map { chains[$0] }
     }
 
     /// The chains nested directly under `slug` (juancode-8oa5.9), oldest first.

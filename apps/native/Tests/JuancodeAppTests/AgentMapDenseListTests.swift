@@ -434,4 +434,132 @@ import JuancodeWire
         #expect(AgentMapSwarmBrowser.visibleSessions(in: allExited, filter: .all).map(\.id)
                 == ["a", "b"])
     }
+
+    @Test func scrollPositionAndRowHeightsStayStableAcrossLiveUpdates() async throws {
+        _ = NSApplication.shared
+        let now = Int(Date.now.timeIntervalSince1970 * 1000)
+        var rows: [SessionMeta] = []
+        var activities: [String: SessionActivity] = [:]
+        for i in 0..<20 {
+            let id = "active-solo-\(i)"
+            let meta = SessionMeta(
+                id: id, provider: i.isMultiple(of: 2) ? .claude : .codex, cwd: "/tmp/proj-\(i % 3)",
+                title: "Active task \(i)", status: .running, exitCode: nil,
+                createdAt: now - (i * 30_000) - 60_000, updatedAt: now - (i * 5_000),
+                cliSessionId: nil, skipPermissions: false, worktreePath: nil,
+                usage: SessionUsage(inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0,
+                                    totalTokens: 150, costUsd: 0.2, contextTokens: 20 + i * 3, contextWindow: 100)
+            )
+            rows.append(meta)
+            if i < 4 { activities[id] = .busy }
+        }
+
+        let suiteName = "juancode.test.scroll.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(core: FakeOracleCore(rows), dismissalsDefaults: defaults)
+        let savedProject = model.agentMapProject
+        model.agentMapProject = nil
+        defer { model.agentMapProject = savedProject }
+        model.sessions = rows
+        model.activities = activities
+
+        let map = AgentMap.build(sessions: rows, activities: activities, chains: ChainBook([]),
+                                 handoffs: [], trackedPrs: [], questionAskers: [])
+        let groups = MapProjects.groups(map) { id in rows.first { $0.id == id }?.cwd }
+        let live = AgentMapLiveActions()
+
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 620, height: 520),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AgentMapDenseList(
+            map: map, groups: groups, selected: "active-solo-0",
+            panes: ["active-solo-0"], openSession: { _ in },
+            action: { live.action($0, live: true) }
+        ).environment(model))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+
+        func findScrollView(_ view: NSView) -> NSScrollView? {
+            if let sv = view as? NSScrollView { return sv }
+            for sub in view.subviews {
+                if let found = findScrollView(sub) { return found }
+            }
+            return nil
+        }
+        func flushMain() { CFRunLoopRunInMode(.defaultMode, 0.001, false) }
+
+        let scrollView = try #require(findScrollView(host))
+        let initialDocHeight = try #require(scrollView.documentView?.frame.height)
+        try #require(initialDocHeight > scrollView.contentView.bounds.height)
+
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 200))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        flushMain()
+        host.layoutSubtreeIfNeeded()
+        let scrollYBefore = scrollView.contentView.bounds.origin.y
+        let framesBefore = HintRegistry.shared.targets(in: window).map(\.frame)
+
+        // Live tool call updates, activity flips, and context usage updates must not jump scroll or row heights.
+        for tick in 0..<5 {
+            live.apply("active-solo-0", [
+                MapCurrentAction.Record(role: "tool_use", tool: "Edit", atMs: now + tick * 1000, target: "View\(tick).swift")
+            ])
+            model.activities["active-solo-1"] = tick.isMultiple(of: 2) ? .idle : .busy
+            var patched = rows
+            patched[2].usage?.contextTokens = 40 + tick * 5
+            model.sessions = patched
+            flushMain()
+            host.layoutSubtreeIfNeeded()
+        }
+
+        let scrollYAfter = scrollView.contentView.bounds.origin.y
+        let docHeightAfter = try #require(scrollView.documentView?.frame.height)
+        let framesAfter = HintRegistry.shared.targets(in: window).map(\.frame)
+        #expect(abs(scrollYAfter - scrollYBefore) < 0.5)
+        #expect(abs(docHeightAfter - initialDocHeight) < 0.5)
+        #expect(framesAfter == framesBefore)
+    }
+
+    @Test func workRowStatusMatchesFullWorkRowAndChainBookSubscriptTracksMutations() {
+        func session(_ id: String, _ state: MapState, gone: Bool = false, exit: Int? = nil, result: String? = nil) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id,
+                       status: MapStatus(state: state, processGone: gone),
+                       predecessors: [], children: [], subchains: [], exitCode: exit, result: result)
+        }
+        let cases: [[MapSession]] = [
+            [],
+            [session("a", .working)],
+            [session("a", .idle, result: "- Did **work**.\n- Verified.")],
+            [session("a", .done, gone: true, result: "Finished everything.")],
+            [session("a", .exited, gone: true)],
+            [session("a", .failed, gone: true, exit: 1)],
+            [session("a", .idle), session("b", .needsYou)],
+            [session("a", .done), session("b", .working)],
+        ]
+        for list in cases {
+            #expect(WorkRow.status(of: list) == WorkRow.of(list)?.status)
+        }
+
+        let first = Chain(slug: "dup", name: "First", state: .active, members: [])
+        let second = Chain(slug: "dup", name: "Second", state: .inactive, members: [])
+        let other = Chain(slug: "other", name: "Other", state: .active, members: [])
+        var book = ChainBook([first, second])
+        #expect(book["dup"]?.name == "First")
+        #expect(book["missing"] == nil)
+        book.upsert(other)
+        #expect(book["other"]?.name == "Other")
+        book.upsert(Chain(slug: "dup", name: "Updated", state: .active, members: []))
+        #expect(book["dup"]?.name == "Updated")
+        book.remove(slug: "dup")
+        #expect(book["dup"] == nil)
+        #expect(book["other"]?.name == "Other")
+        book.replace(with: [first])
+        #expect(book["dup"]?.name == "First")
+        #expect(book["other"] == nil)
+    }
 }

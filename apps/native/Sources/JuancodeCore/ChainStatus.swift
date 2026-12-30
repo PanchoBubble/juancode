@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The one status of a session, a chain and an Agents at work row (design 'Chain statuses B',
 /// juancode-jx9m.15; juancode-givn.18): does it need the owner, is it blocked and why, is it
@@ -102,6 +103,30 @@ public struct WorkRow: Equatable, Sendable {
         self.sessionId = sessionId
     }
 
+    private static let summaryCache = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+
+    private static func savedSummary(for result: String) -> String {
+        if let cached = summaryCache.withLock({ $0[result] }) { return cached }
+        let line = WorkReport(result).did.first ?? "Saved a result"
+        summaryCache.withLock { cache in
+            if cache.count >= 256 { cache.removeAll(keepingCapacity: true) }
+            cache[result] = line
+        }
+        return line
+    }
+
+    /// Just the row's status (same speaker selection as `of(_:question:action:)`), without
+    /// formatting its activity line or parsing saved result markdown.
+    public static func status(of sessions: [MapSession]) -> ChainStatus? {
+        guard let lead = sessions.first else { return nil }
+        var status = ChainStatus.of(lead)
+        for s in sessions.dropFirst() {
+            let other = ChainStatus.of(s)
+            if other.rank <= ChainStatus.working.rank, other.rank < status.rank { status = other }
+        }
+        return status
+    }
+
     /// - sessions: the lead first, then everything under it. A child that needs you, is blocked
     ///   or is working speaks for the row; otherwise the lead does. Nil only when empty.
     /// - question: the newest open question among them.
@@ -115,7 +140,7 @@ public struct WorkRow: Equatable, Sendable {
             if other.rank <= ChainStatus.working.rank, other.rank < status.rank { (speaker, status) = (s, other) }
         }
         var saved: String? {
-            speaker.result.map { WorkReport($0).did.first ?? "Saved a result" }
+            speaker.result.map(Self.savedSummary)
         }
         let line: String = switch status {
         case .needsYou: question ?? (speaker.status.terminal ? "Asking in its terminal" : "Has a question for you")
