@@ -227,6 +227,8 @@ const ChatDraft = z.object({
         region: RegionSchema,
         text: z.string().default(""),
         commentId: z.string().min(1).optional(),
+        // The layers the owner selected; without them, those under the region.
+        nodeIds: z.array(z.string().min(1)).optional(),
       }),
     )
     .default([]),

@@ -85,3 +85,93 @@ main,
   color: inherit;
   font: inherit;
 }
+/* Marks as the picture view draws them (DesignPinBadge), in WorkspaceTheme's colours. */
+.region,
+.pin {
+  --mark: #ff914d;
+}
+/* The picture view draws a chat pin's region in the system accent, not the app's. */
+.region {
+  --mark: -apple-system-control-accent;
+}
+.comment {
+  --mark: #ff9f0a;
+}
+.addressed {
+  --mark: #8e8e93;
+}
+.region {
+  position: absolute;
+  border: 1.5px solid var(--mark);
+  background: color-mix(in srgb, var(--mark) 8%, transparent);
+  pointer-events: none;
+}
+.region.draft {
+  border-style: dashed;
+}
+.pin {
+  position: absolute;
+  translate: -50% -50%;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border: 1.5px solid #fff;
+  border-radius: 9px;
+  background: var(--mark);
+  color: #fff;
+  font:
+    700 10px ui-rounded,
+    system-ui;
+}
+.pin.question {
+  --mark: #ff9f0a;
+}
+.pin.draft {
+  border: 1.5px dashed var(--mark);
+  background: #1e1e1ecc;
+  color: var(--mark);
+}
+.pin.selected {
+  outline: 2px solid #ff914d;
+  outline-offset: 2px;
+}
+.pin.addressed::after,
+.pin.question::after {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #a9dc76;
+  color: #000;
+  content: "✓";
+  font: 700 7px/9px system-ui;
+}
+.pin.question::after {
+  background: #ff9f0a;
+  content: "?";
+}
+.commenting .canvas,
+.commenting .canvas * {
+  cursor: crosshair !important;
+}
+.tools {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  gap: 8px;
+}
+.tools button {
+  border: 1px solid #ffffff26;
+  border-radius: 8px;
+  padding: 6px 12px;
+  background: #2c2c2ef2;
+  color: inherit;
+  font: 600 12px system-ui;
+}
+.tools button.on {
+  background: #ff914d;
+  color: #000;
+}

@@ -271,6 +271,18 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
     expect(await states()).toEqual(["open", "addressed", "open"]);
   });
 
+  it("a pin sent from a selection keeps the selected layers, in the chat and its thread", async () => {
+    const region = { x: 0, y: 0, width: 200, height: 120 }; // over the text, which is not picked
+    const draft = await saveDraft(fig, {
+      text: "",
+      pins: [{ key: "a", frameId: card, region, text: "This", nodeIds: [card] }],
+    });
+    expect(draft.pins[0]!.nodeIds).toEqual([card]);
+    await sendTurn(fig, draft.id, "s-1");
+    const thread = (await listFrameComments(fig, card)).find((c) => c.text === "This");
+    expect(thread!.nodeIds).toEqual([card]);
+  });
+
   it("the chat survives a sidecar restart", async () => {
     const before = await getChat(fig);
     closeAllDesignDocs(); // a fresh sidecar: nothing in memory but the files

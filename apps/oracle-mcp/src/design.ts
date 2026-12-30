@@ -735,7 +735,7 @@ export async function addFrameComment(
  *  a chat turn's pins). */
 export async function addFrameComments(
   path: string,
-  items: { frameId: string; region: Region; text: string }[],
+  items: { frameId: string; region: Region; text: string; nodeIds?: string[] }[],
 ): Promise<FrameComment[]> {
   const abs = checkPath(path);
   return serial(abs, async () => {
@@ -747,7 +747,7 @@ export async function addFrameComments(
     const { graph } = d;
     const before = structuredClone(graph.getNode(graph.rootId)?.pluginData ?? []);
     try {
-      for (const { frameId, region, text } of items) {
+      for (const { frameId, region, text, nodeIds: picked } of items) {
         const r = {
           x: region.x,
           y: region.y,
@@ -755,7 +755,9 @@ export async function addFrameComments(
           height: Math.max(0, region.height),
         };
         const origin = d.graph.getAbsolutePosition(frameId);
-        const nodeIds = layersIn(d.graph, frameId, { ...r, x: origin.x + r.x, y: origin.y + r.y });
+        const nodeIds = picked?.length
+          ? picked
+          : layersIn(d.graph, frameId, { ...r, x: origin.x + r.x, y: origin.y + r.y });
         const { result } = await exec(d, "add_comment", {
           text,
           node: frameId,

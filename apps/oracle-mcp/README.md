@@ -617,6 +617,12 @@ origin and token rules as the routes.
   app's Designs viewer when View is set to Live canvas. `pnpm jc start|restart|watch` rebuilds it (`scripts/build-canvas.sh`)
   when its sources or the lockfile changed; a failed build leaves `dist-error.log` and no page.
 
+- **Pins and regions** (juancode-wq6i.13): the app sends the page its marks
+  (`window.designCanvas.marks`, the same pins and threads as the picture view) and the page draws
+  them over the camera (`apps/design-canvas/src/marks.ts`). It posts back `{pin}` or `{open}`; the
+  draft, chat and comment routes stay the app's. A draft pin may carry `nodeIds` (sent from a
+  selection), which win over the layers under its region.
+
 | Route                                    | Returns                                                                                    |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `GET /api/designs/fonts`                 | the Mac's font families, for `fontManager.setHostFontCatalog`                              |

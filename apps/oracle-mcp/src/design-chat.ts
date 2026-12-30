@@ -193,7 +193,14 @@ export type DraftInput = {
   id?: string;
   text: string;
   to?: string;
-  pins: { key: string; frameId: string; region: Region; text: string; commentId?: string }[];
+  pins: {
+    key: string;
+    frameId: string;
+    region: Region;
+    text: string;
+    commentId?: string;
+    nodeIds?: string[];
+  }[];
 };
 
 /** Upserts the doc's draft: its pins (layers under each computed here) and free text.
@@ -228,7 +235,11 @@ export async function saveDraft(path: string, input: DraftInput): Promise<OwnerE
         prev &&
         prev.frameId === p.frameId &&
         JSON.stringify(prev.region) === JSON.stringify(p.region);
-      const nodeIds = same ? prev.nodeIds : await layersInFrame(abs, p.frameId, p.region);
+      const nodeIds = p.nodeIds?.length
+        ? p.nodeIds
+        : same
+          ? prev.nodeIds
+          : await layersInFrame(abs, p.frameId, p.region);
       const name = (same && prev.frameName) || (await frameName(abs, p.frameId));
       pins.push({
         key: p.key,
@@ -284,6 +295,7 @@ export async function sendTurn(
             frameId: p.frameId,
             region: p.region,
             text: p.text || e.text || "(pin)",
+            nodeIds: p.nodeIds,
           })),
         )
       : [];

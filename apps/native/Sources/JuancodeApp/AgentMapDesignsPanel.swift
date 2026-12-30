@@ -87,7 +87,7 @@ struct AgentMapDesignsPanel: View {
                         .padding(.horizontal, 16).padding(.top, 12)
                         DesignChatPanel(shown: shown, selected: $pin, mapStyle: true)
                         Text(liveCanvas && store.canvasProblem == nil
-                            ? "double-click text to edit · ⌘Z undo · to pin a comment, switch View to Pictures"
+                            ? "Comment (top right of the canvas): click to pin, drag for a region · ⌘Z undo"
                             : "click canvas: pin and type there · ← → states · esc cancels the pin, then returns to the map")
                             .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
                             .padding(.horizontal, 16).padding(.bottom, 10)

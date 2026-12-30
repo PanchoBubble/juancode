@@ -38,6 +38,26 @@ struct DesignCanvasSwitch: View {
     }
 }
 
+extension DesignCanvasMarks {
+    /// The picture view's pins and threads, as the page draws them.
+    static func of(frames: [String], pins: [DesignPinRef], threads: [(number: Int, thread: DesignFrameThread)],
+                   selected: String) -> DesignCanvasMarks {
+        func mark(_ id: String, _ frame: String, _ label: String, _ state: String, _ title: String,
+                  _ r: DesignRegion) -> DesignCanvasMark {
+            DesignCanvasMark(id: id, frame: frame, label: label, state: state, title: title,
+                             x: r.x, y: r.y, width: r.width, height: r.height)
+        }
+        return DesignCanvasMarks(
+            frames: frames,
+            marks: pins.map { mark($0.id, $0.pin.frameId, "\($0.number)", $0.state, $0.pin.text, $0.pin.region) }
+                + threads.map { number, t in
+                    mark(t.comment.id, t.frame.id, "\(number)", "comment",
+                         "\(t.comment.author): \(t.comment.text)", t.comment.region)
+                },
+            selected: selected)
+    }
+}
+
 /// The canvas over the open doc. One web view per doc; it goes away with the view.
 struct DesignCanvasPane: View {
     let base: URL
@@ -46,10 +66,13 @@ struct DesignCanvasPane: View {
     let touch: DesignCanvasTouch?
     /// Bumped to fit the design (⌘0).
     let fit: Int
+    let marks: DesignCanvasMarks
+    let onEvent: (DesignCanvasEvent) -> Void
     @State private var problem: String?
 
     var body: some View {
-        DesignCanvasView(base: base, doc: doc, frame: frame, touch: touch, fit: fit) { problem = $0 }
+        DesignCanvasView(base: base, doc: doc, frame: frame, touch: touch, fit: fit,
+                         marks: marks, onEvent: onEvent) { problem = $0 }
             .id(doc)
             .overlay {
                 if let problem {
@@ -71,6 +94,8 @@ private struct DesignCanvasView: NSViewRepresentable {
     let frame: String
     let touch: DesignCanvasTouch?
     let fit: Int
+    let marks: DesignCanvasMarks
+    let onEvent: (DesignCanvasEvent) -> Void
     let onProblem: (String?) -> Void
 
     @MainActor final class Coordinator {
@@ -91,6 +116,8 @@ private struct DesignCanvasView: NSViewRepresentable {
     func updateNSView(_ web: DesignCanvasWebView, context: Context) {
         let c = context.coordinator
         c.host?.onProblem = onProblem
+        c.host?.onEvent = onEvent
+        c.host?.marks = marks
         if frame != c.frame { c.frame = frame; web.show(frame: frame) }
         if fit != c.fit { c.fit = fit; web.fit() }
         if touch != c.touch {

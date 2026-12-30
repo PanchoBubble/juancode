@@ -69,6 +69,8 @@ extension DesignsStore {
                                           "region": ["x": p.region.x, "y": p.region.y,
                                                      "width": p.region.width, "height": p.region.height]]
                 pin["commentId"] = p.commentId
+                // Only a pin made from a selection has its own; the sidecar finds the rest.
+                if !p.nodeIds.isEmpty { pin["nodeIds"] = p.nodeIds }
                 return pin
             },
         ]
@@ -269,6 +271,11 @@ struct DesignChatPanel: View {
         .tint(WorkspaceTheme.accent)
         .foregroundStyle(WorkspaceTheme.text)
         .background(WorkspaceTheme.panel)
+        .onChange(of: store.canvasPicks) {
+            showingComments = false
+            if let id = selected?.split(separator: "|").first.map(String.init),
+               entries.suffix(20).contains(where: { $0.id == id }) == false { showAll = true }
+        }
         .task(id: path + "|" + (model.designSessionId(path) ?? "")) {
             await store.loadChat(path)
             if let id = model.designSessionId(path) { _ = await model.reactivate(id) }
@@ -420,7 +427,13 @@ struct DesignChatPanel: View {
                 guard let entryId = sel?.split(separator: "|").first.map(String.init), entryId != "draft" else { return }
                 withAnimation { proxy.scrollTo(entryId, anchor: .center) }
             }
-            .onAppear { if let last = entries.last?.id { proxy.scrollTo(last, anchor: .bottom) } }
+            .onAppear {
+                // Coming from the Comments tab for a pin picked on the canvas: land on it.
+                if let picked = selected?.split(separator: "|").first.map(String.init),
+                   entries.contains(where: { $0.id == picked }) {
+                    proxy.scrollTo(picked, anchor: .center)
+                } else if let last = entries.last?.id { proxy.scrollTo(last, anchor: .bottom) }
+            }
         }
     }
 
@@ -559,6 +572,7 @@ struct DesignChatPanel: View {
         Button { select(id, frameId) } label: {
             if mapStyle {
                 pinChip(number: number, state: state, text: text, quote: quote, frameId: frameId, trailing: trailing)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? WorkspaceTheme.selection : .clear))
             } else {
                 HStack(alignment: .top, spacing: 8) {
                     DesignPinBadge(number: number, state: state, quote: quote)

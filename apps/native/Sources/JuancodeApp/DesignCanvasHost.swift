@@ -12,6 +12,46 @@ struct DesignCanvasTouch: Equatable {
     var at: Double
 }
 
+/// A pin or region for the page to draw (`Mark` in apps/design-canvas/src/marks.ts).
+struct DesignCanvasMark: Equatable {
+    var id: String
+    var frame: String
+    var label: String
+    var state: String
+    var title: String
+    var x, y, width, height: Double
+    var json: [String: Any] {
+        ["id": id, "frame": frame, "label": label, "state": state, "title": title,
+         "x": x, "y": y, "width": width, "height": height]
+    }
+}
+
+/// Everything the page marks: the doc's frames (where a new pin may go), the marks on them, and
+/// the one picked.
+struct DesignCanvasMarks: Equatable {
+    var frames: [String] = []
+    var marks: [DesignCanvasMark] = []
+    var selected = ""
+}
+
+/// What the owner did on the page. `at` is in the web view's points, from its top left.
+enum DesignCanvasEvent: Equatable {
+    case open(id: String, at: CGPoint)
+    case pin(frame: String, x: Double, y: Double, width: Double, height: Double, nodes: [String], at: CGPoint)
+
+    init?(_ body: [String: Any]) {
+        guard let at = body["at"] as? [String: Any], let ax = at["x"] as? Double, let ay = at["y"] as? Double
+        else { return nil }
+        let point = CGPoint(x: ax, y: ay)
+        if let id = body["open"] as? String { self = .open(id: id, at: point); return }
+        guard let p = body["pin"] as? [String: Any], let frame = p["frame"] as? String,
+              let x = p["x"] as? Double, let y = p["y"] as? Double,
+              let w = p["width"] as? Double, let h = p["height"] as? Double,
+              let nodes = p["nodes"] as? [String] else { return nil }
+        self = .pin(frame: frame, x: x, y: y, width: w, height: h, nodes: nodes, at: point)
+    }
+}
+
 /// The page's address: the only place the web view may go or take messages from.
 struct DesignCanvasPage: Equatable {
     let base: URL
@@ -56,6 +96,10 @@ final class DesignCanvasWebView: WKWebView {
     }
     func show(frame: String) { call("window.designCanvas?.show(frame)", ["frame": frame]) }
     func fit() { call("window.designCanvas?.fit()") }
+    func mark(_ m: DesignCanvasMarks) {
+        call("window.designCanvas?.marks(marks)",
+             ["marks": ["frames": m.frames, "marks": m.marks.map(\.json), "selected": m.selected]])
+    }
     func touch(_ t: DesignCanvasTouch) { call("window.designCanvas?.touch(touch)", ["touch": ["ids": t.ids, "who": t.who]]) }
 }
 
@@ -68,6 +112,8 @@ final class DesignCanvasHost: NSObject, WKNavigationDelegate, WKScriptMessageHan
     let web: DesignCanvasWebView
     /// Why the page is not up, or nil once it is.
     var onProblem: (String?) -> Void = { _ in }
+    var onEvent: (DesignCanvasEvent) -> Void = { _ in }
+    var marks = DesignCanvasMarks() { didSet { if marks != oldValue { web.mark(marks) } } }
     private let url: URL
     private var refused: String?
     private var crashes = 0
@@ -94,6 +140,7 @@ final class DesignCanvasHost: NSObject, WKNavigationDelegate, WKScriptMessageHan
         guard !closed else { return }
         closed = true
         onProblem = { _ in }
+        onEvent = { _ in }
         let end = { @MainActor [self] in
             guard web.navigationDelegate != nil else { return }
             web.navigationDelegate = nil
@@ -144,7 +191,10 @@ final class DesignCanvasHost: NSObject, WKNavigationDelegate, WKScriptMessageHan
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let origin = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, page.isOrigin(origin.protocol, origin.host, origin.port),
-              let body = message.body as? [String: Any], let busy = body["busy"] as? Bool else { return }
-        web.busy = busy
+              let body = message.body as? [String: Any] else { return }
+        if let busy = body["busy"] as? Bool { web.busy = busy }
+        // A page that has just loaded, or reloaded, has no marks yet.
+        else if body["ready"] != nil { web.mark(marks) }
+        else if let event = DesignCanvasEvent(body) { onEvent(event) }
     }
 }

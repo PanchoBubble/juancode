@@ -3990,6 +3990,7 @@ func sessionDotColor(live: Bool, activity: SessionActivity?) -> Color {
 }
 
 struct DetailView: View {
+    @AppStorage(DesignCanvasSwitch.key) private var liveCanvas = false
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -4057,7 +4058,10 @@ struct DetailView: View {
             // Over the map, the map draws it under its own top bar (juancode-l4im.46).
             if let shown = model.designs.shown, !model.showingAgentMap {
                 DesignFrameViewer(shown: shown)
-                    .id("\(shown.path)|\(shown.screen.id)")
+                    // The live canvas shows the whole doc: a pin on another screen only travels
+                    // there, keeping the web view and the pick (juancode-ahxy).
+                    .id(liveCanvas && model.designs.canvasProblem == nil
+                        ? shown.path : "\(shown.path)|\(shown.screen.id)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
                     .zIndex(5)

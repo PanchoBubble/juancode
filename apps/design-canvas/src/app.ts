@@ -16,6 +16,7 @@ import { provideEditor } from "@open-pencil/vue";
 import { CanvasRoot, CanvasSurface } from "@open-pencil/vue/canvas";
 import { useEditorKeyboard } from "@open-pencil/vue/editor/keyboard";
 import { joinRoom } from "./room.ts";
+import { useMarks, type MarkMessage, type Marks } from "./marks.ts";
 
 /** What an agent's last call changed: its layers, outlined under its name for a few seconds. */
 type Touch = { ids: string[]; who: string };
@@ -34,15 +35,23 @@ declare global {
     designCanvas?: {
       show: (frame: string) => void;
       touch: (touch: Touch) => void;
+      marks: (marks: Marks) => void;
       fit: () => void;
       /** Before the web view goes away: ends the edit in progress and waits until it is sent. */
       leave: () => Promise<void>;
     };
     webkit?: {
-      messageHandlers?: { designCanvas?: { postMessage: (m: { busy: boolean }) => void } };
+      messageHandlers?: {
+        designCanvas?: {
+          postMessage: (m: { busy: boolean } | { ready: true } | MarkMessage) => void;
+        };
+      };
     };
   }
 }
+
+const send = (m: { busy: boolean } | { ready: true } | MarkMessage) =>
+  window.webkit?.messageHandlers?.designCanvas?.postMessage(m);
 
 /** Needs a component below the one that calls `provideEditor`. */
 const Keyboard = defineComponent(() => {
@@ -65,6 +74,7 @@ export const App = defineComponent({
     const ready = ref(false);
     const shown = ref(false);
     let wanted = props.frame;
+    const marks = useMarks(editor, send);
 
     /** The web view starts at no size, and a camera fitted to that is far off: waits until the
      *  canvas has reported the size it fills. */
@@ -99,6 +109,7 @@ export const App = defineComponent({
         editor.requestRender();
       } else if (wanted) void show(wanted);
       else editor.zoomToFit();
+      send({ ready: true }); // the app sends the marks it has
     });
 
     let cameraTimer: ReturnType<typeof setTimeout> | undefined;
@@ -117,13 +128,14 @@ export const App = defineComponent({
     // Esc is the canvas's while it has something to let go of; otherwise it closes the doc.
     const busy = computed(
       () =>
+        marks.commenting.value ||
         state.selectedIds.size > 0 ||
         state.editingTextId !== null ||
         state.enteredContainerId !== null ||
         state.nodeEditState !== null ||
         state.activeTool !== "SELECT",
     );
-    watch(busy, (busy) => window.webkit?.messageHandlers?.designCanvas?.postMessage({ busy }), {
+    watch(busy, (busy) => send({ busy }), {
       immediate: true,
       flush: "sync",
     });
@@ -134,6 +146,7 @@ export const App = defineComponent({
       show: (id) => void show(id),
       fit: () => editor.zoomToFit(),
       leave: () => live.leave(),
+      marks: (m) => (marks.data.value = m),
       touch(t) {
         touch.value = t;
         clearTimeout(touchTimer);
@@ -163,7 +176,7 @@ export const App = defineComponent({
 
     return () => {
       const problem = failed.value || live.problem.value;
-      return h("main", [
+      return h("main", { class: { commenting: marks.commenting.value }, ...marks.handlers }, [
         h(Keyboard),
         h(
           CanvasRoot,
@@ -181,6 +194,7 @@ export const App = defineComponent({
             i ? [] : [h("b", touch.value?.who)],
           ),
         ),
+        marks.view(),
         live.lost.value &&
           h("div", { class: "lost", role: "alert" }, [
             h("span", `Some of your edits were not kept: ${live.lost.value}.`),

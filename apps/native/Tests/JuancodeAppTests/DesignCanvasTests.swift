@@ -18,6 +18,16 @@ import Testing
         #expect(url.query(percentEncoded: true) == "path=/tmp/a%20b%2Bc%26d.fig&frame=1:2")
     }
 
+    /// The page's messages (apps/design-canvas/src/marks.ts): a new pin must not be lost in decoding.
+    @Test func aPinFromThePageDecodes() {
+        let at: [String: Any] = ["x": 3.0, "y": 4.0]
+        let pin: [String: Any] = ["frame": "1:2", "x": 10.0, "y": 20.0, "width": 0.0, "height": 0.0, "nodes": ["1:3"]]
+        #expect(DesignCanvasEvent(["pin": pin, "at": at])
+            == .pin(frame: "1:2", x: 10, y: 20, width: 0, height: 0, nodes: ["1:3"], at: CGPoint(x: 3, y: 4)))
+        #expect(DesignCanvasEvent(["open": "c1", "at": at]) == .open(id: "c1", at: CGPoint(x: 3, y: 4)))
+        #expect(DesignCanvasEvent(["busy": true]) == nil)
+    }
+
     @Test func canvasKeysGoAheadOfTheAppsOwn() {
         func route(_ code: UInt16, _ c: String, _ m: NSEvent.ModifierFlags = [], busy: Bool = false) -> DesignCanvasKeys.Route {
             DesignCanvasKeys.route(keyCode: code, characters: c, modifiers: m, busy: busy)

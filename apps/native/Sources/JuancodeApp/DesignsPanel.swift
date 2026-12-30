@@ -80,6 +80,8 @@ final class DesignsStore {
     var drafts: [String: DesignDraft] = [:]
     var commentReplies: [String: [String: String]] = [:]
     var selectedComment: String?
+    /// Bumped by a click on a chat pin on the live canvas, so the chat comes to the front.
+    var canvasPicks = 0
     var chatErrors: [String: String] = [:]
     @ObservationIgnored private var fetchedAt: [String: Double] = [:]
     /// The mtime each doc was last known at, by an event or a listing.
@@ -420,6 +422,10 @@ struct DesignFrameViewer: View {
     let shown: ShownDesignFrame
     /// Threads made outside the chat (OpenPencil, an agent's add_comment), still open.
     @State private var comments: [DesignComment] = []
+    /// The same for every frame of the doc, which the live canvas shows at once.
+    @State private var allThreads: [DesignFrameThread] = []
+    /// Where on the live canvas the composer or a thread opens.
+    @State private var canvasAnchor: CGPoint?
     @State private var dragging: (CGPoint, CGPoint)?
     @State private var openThread: String?
     @State private var replyText = ""
@@ -484,7 +490,9 @@ struct DesignFrameViewer: View {
             HStack(spacing: 0) {
                 GeometryReader { geo in
                     if live {
-                        DesignCanvasPane(base: store.base, doc: shown.path, frame: f.id, touch: canvasTouch, fit: canvasFits)
+                        DesignCanvasPane(base: store.base, doc: shown.path, frame: f.id, touch: canvasTouch, fit: canvasFits,
+                                         marks: canvasMarks, onEvent: canvasEvent)
+                            .overlay(alignment: .topLeading) { canvasPopover }
                     } else if model.showingAgentMap {
                         docCanvas(geo.size)
                     } else if let ref = reference {
@@ -553,11 +561,27 @@ struct DesignFrameViewer: View {
             Text(what == .doc ? "The file goes to the Trash; restore it from there."
                               : "It is removed from the .fig file on disk.")
         }
+        // shortcut: one request per frame on each change; ask the sidecar for the doc's threads at
+        // once if docs grow past a few dozen frames.
+        .task(id: live ? "\(shown.path)|\(threadsVersion)|\(reloads)|\(docFrames.map(\.id))" : "") {
+            guard live else { return }
+            await Nap.ms(300) // a burst of edits asks once
+            var found: [DesignFrameThread] = []
+            for frame in docFrames {
+                guard !Task.isCancelled,
+                      let list = try? await store.comments(path: shown.path, frame: frame.id) else { return }
+                found += list.map { DesignFrameThread(frame: frame, comment: $0) }
+            }
+            allThreads = found
+        }
         // juancode-rr1a: the viewer keeps the doc list polled itself, so an agent's edit
         // or resolve re-renders it with the rail hidden too.
         .task(id: model.designProjects) { await store.poll(projects: model.designProjects) }
         // Same-size states keep the view, so they compare at the same spot.
         // Compare belongs to one screen; entering or leaving it refits.
+        .onChange(of: shown.path) { canvasAnchor = nil; allThreads = [] }
+        // Once its composer or thread closes, a later one must not open at the old spot.
+        .onChange(of: composing == nil && openThread == nil) { _, closed in if closed { canvasAnchor = nil } }
         .onChange(of: "\(shown.path)|\(shown.screen.id)") { comparing = false; referenceId = nil }
         .onChange(of: comparing) { zoom = 1; pan = .zero }
         .onChange(of: store.selectedComment) { _, id in
@@ -924,6 +948,68 @@ struct DesignFrameViewer: View {
         .allowsHitTesting(false)
     }
 
+    // MARK: Marks on the live canvas (juancode-wq6i.13)
+
+    private var docFrames: [DesignFrame] { (store.pages[shown.path] ?? []).flatMap(\.frames) }
+    private var threadsVersion: Double {
+        max(store.version(shown.path) ?? 0, docFrames.map { store.frameVersion(shown.path, $0.id) }.max() ?? 0)
+    }
+    private var livePins: [DesignPinRef] {
+        docFrames.flatMap {
+            DesignChatPins.onCanvas(chat, draft: store.drafts[shown.path], frame: $0.id, selected: selectedPin)
+        }
+    }
+    /// Open threads made outside the chat, numbered within their frame as the picture view does.
+    private var liveThreads: [(number: Int, thread: DesignFrameThread)] {
+        let open = allThreads.filter { !$0.comment.resolved && !chatComments.contains($0.comment.id) }
+        return Dictionary(grouping: open, by: \.frame.id).values.flatMap { $0.enumerated().map { ($0 + 1, $1) } }
+    }
+
+    private var canvasMarks: DesignCanvasMarks {
+        DesignCanvasMarks.of(
+            frames: docFrames.map(\.id), pins: livePins,
+            threads: liveThreads.sorted { $0.thread.id < $1.thread.id },
+            selected: selectedPin ?? store.selectedComment ?? "")
+    }
+
+    private func canvasEvent(_ event: DesignCanvasEvent) {
+        switch event {
+        case .pin(let frame, let x, let y, let width, let height, let nodes, let at):
+            canvasAnchor = at
+            addPin(DesignRegion(x: x, y: y, width: width, height: height), frame: frame, nodes: nodes)
+        case .open(let id, let at):
+            canvasAnchor = at
+            openThread = nil
+            composing = nil
+            if let p = livePins.first(where: { $0.id == id }) {
+                if p.entryId != nil { canvasAnchor = nil } // the chat shows it; nothing opens here
+                selectedPin = id
+                if p.entryId == nil { composing = p.pin.key } else { store.canvasPicks += 1 }
+            } else {
+                selectedPin = nil
+                store.selectedComment = id
+                openThread = id
+                replyText = ""
+            }
+        }
+    }
+
+    /// The draft pin's composer or a thread's replies, at the spot on the canvas.
+    @ViewBuilder private var canvasPopover: some View {
+        if let at = canvasAnchor {
+            let draft = livePins.first { $0.entryId == nil && $0.pin.key == composing }
+            let thread = liveThreads.first { $0.thread.id == openThread }
+            Color.clear.frame(width: 1, height: 1)
+                .popover(isPresented: Binding(get: { draft != nil || thread != nil },
+                                              set: { if !$0 { canvasAnchor = nil; composing = nil; openThread = nil } }),
+                         arrowEdge: .trailing) {
+                    if let draft { pinComposer(draft) } else if let thread { self.thread(thread.thread.comment, number: thread.number) }
+                }
+                .position(x: at.x, y: at.y)
+                .allowsHitTesting(false)
+        }
+    }
+
     /// The layers an agent's last call touched, under its session's name.
     private var canvasTouch: DesignCanvasTouch? {
         guard let e = store.editing[shown.path], let id = e.sessionId else { return nil }
@@ -1160,10 +1246,10 @@ struct DesignFrameViewer: View {
     }
 
     /// A click or drag on the frame adds a pin to the draft; its note is typed on the pin.
-    private func addPin(_ r: DesignRegion) {
+    private func addPin(_ r: DesignRegion, frame: String? = nil, nodes: [String] = []) {
         let key = String(UUID().uuidString.prefix(8))
         store.editDraft(shown.path) { d in
-            d.pins.append(DesignChatPin(key: key, frameId: shown.frame.id, region: r, text: ""))
+            d.pins.append(DesignChatPin(key: key, frameId: frame ?? shown.frame.id, region: r, nodeIds: nodes, text: ""))
         }
         selectedPin = "draft|" + key
         // Next turn: the badge must be on screen before its popover can present.
@@ -1183,6 +1269,8 @@ struct DesignFrameViewer: View {
             if selectedPin == p.id { selectedPin = nil }
             store.editDraft(path) { $0.pins.removeAll { $0.key == key } }
         }
+        let frame = docFrames.first { $0.id == p.pin.frameId } ?? shown.frame
+        let screen = DesignScreen.group(docFrames).first { $0.states.contains(frame) } ?? shown.screen
         let stage = { composing = nil }
         let sendAll = {
             guard let target, !(store.drafts[path]?.isEmpty ?? true) else { return }
@@ -1190,7 +1278,7 @@ struct DesignFrameViewer: View {
             Task { await store.sendDraft(path, to: target) }
         }
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Comment on \(shown.screen.states.count > 1 ? "\(shown.screen.name) / \(shown.screen.stateName(shown.frame))" : shown.frame.name)")
+            Text("Comment on \(screen.states.count > 1 ? "\(screen.name) / \(screen.stateName(frame))" : frame.name)")
                 .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             TextField("Note for pin \(p.number)…", text: Binding(
                 get: { store.drafts[path]?.pins.first { $0.key == key }?.text ?? "" },
