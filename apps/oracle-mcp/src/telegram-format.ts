@@ -15,6 +15,8 @@ export interface SessionSummary {
   pinnedModel?: string;
   dispatchId?: string;
   parentSessionId?: string;
+  /** The session this one replaced in a context handoff. */
+  successorOf?: string;
   originalProject?: string;
   title: string;
   status: string; // "running" | "exited"
@@ -55,6 +57,9 @@ export function parseSessionList(raw: unknown): SessionSummary[] {
         ? { parentSessionId: r.parentSessionId }
         : {}),
       ...(typeof r.pinnedModel === "string" ? { pinnedModel: r.pinnedModel } : {}),
+      ...(typeof r.successorOf === "string" && r.successorOf
+        ? { successorOf: r.successorOf }
+        : {}),
       title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : r.id.slice(0, 8),
       status: typeof r.status === "string" ? r.status : "unknown",
       archived: r.archived === true,

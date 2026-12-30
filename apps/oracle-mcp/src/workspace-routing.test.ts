@@ -106,6 +106,7 @@ function decisions(over: Partial<DecisionDeps> = {}) {
     create: vi.fn(async () => ({ ok: true, op: "create" })),
     close: vi.fn(async () => ({ ok: true, op: "close" })),
     deliver: vi.fn(async () => {}),
+    delivered: vi.fn(async () => {}),
     notify: vi.fn(async () => ({ chatIds: [1] })),
     ...over,
   };
@@ -574,6 +575,77 @@ describe("orchestrated decisions", () => {
     await expect(f.restart().reply(reply)).rejects.toBeInstanceOf(SubmissionUncertain);
     expect(f.deps.close).toHaveBeenCalledTimes(1);
     expect(f.deps.deliver).toHaveBeenCalledTimes(1);
+  });
+  describe("after the orchestrator hands off", () => {
+    // As the daemon leaves it: the predecessor keeps its seat and role beside the successor.
+    const handedOff = (): Chain => ({
+      ...chain(),
+      members: [
+        ...chain().members,
+        { kind: "session", ref: "next", role: "orchestrator", addedAt: 3 },
+        { kind: "session", ref: "stranger", role: "implementer", addedAt: 4 },
+      ],
+    });
+    const rows = [
+      { ...session("owner"), status: "exited", dormant: true },
+      session("child", "/worktrees/child"),
+      { ...session("next"), successorOf: "owner" },
+      session("stranger"),
+    ];
+    const after = (over: Partial<DecisionDeps> = {}) => {
+      let done = false;
+      const f = decisions({
+        chains: () => [done ? handedOff() : chain()],
+        sessions: async () => (done ? rows : rows.filter((s) => s.id !== "next")),
+        ...over,
+      });
+      return { ...f, handOff: () => void (done = true) };
+    };
+
+    it("lets the successor, and nobody else, answer the predecessor's child", async () => {
+      const f = after();
+      const d = await f.service.ask(ask);
+      f.handOff();
+      const reply = { id: d.id, project: d.project, actor: "next", answer: "Keep" };
+      await expect(f.service.reply({ ...reply, actor: "stranger" })).rejects.toThrow(
+        /does not match/,
+      );
+      await f.service.reply(reply);
+      await f.restart().reply(reply);
+      expect(f.deps.deliver).toHaveBeenLastCalledWith("child", expect.stringContaining("Keep"));
+      expect(f.deps.deliver).toHaveBeenCalledTimes(2);
+    });
+
+    it("lets the successor escalate a child's decision from another cwd, once", async () => {
+      const f = after();
+      const d = await f.service.ask(ask);
+      expect(d.project).toBe("/worktrees/child");
+      f.handOff();
+      const input = { sessionId: "next", escalationOf: d.id, text: "Policy needed" };
+      await expect(f.service.ask({ ...input, sessionId: "stranger" })).rejects.toThrow(
+        /receiving orchestrator/,
+      );
+      const up = await f.service.ask(input);
+      expect(up.target).toBe("human");
+      expect((await f.restart().ask(input)).id).toBe(up.id);
+      expect(f.deps.notify).toHaveBeenCalledTimes(1);
+    });
+
+    it("delivers a human answer to the successor once", async () => {
+      const f = after();
+      const d = await f.service.ask({ ...ask, sessionId: "owner" });
+      expect(d.target).toBe("human");
+      f.handOff();
+      const reply = { id: d.id, project: d.project, actor: "human", answer: "Keep" };
+      await f.service.reply(reply);
+      await f.restart().reply(reply);
+      expect(f.deps.close).toHaveBeenCalledExactlyOnceWith(d.id, "Keep");
+      expect(f.deps.deliver).toHaveBeenCalledExactlyOnceWith(
+        "next",
+        expect.stringContaining("Keep"),
+      );
+      expect(f.deps.delivered).toHaveBeenCalledExactlyOnceWith(d.id);
+    });
   });
   it("finds the parent orchestrator for nested chains", async () => {
     const parent = {

@@ -84,6 +84,7 @@ describe("workspace caller API", () => {
   it("surfaces uncertain delivery and ownership refusals to inbox callers", async () => {
     const base = await endpoint();
     mocks.reply.mockRejectedValue(new Error("Submission uncertain; do not replay"));
+    mocks.read.mockReturnValueOnce({ state: "submitting" }).mockReturnValueOnce(null);
     const input = { id: "question", project: "/fixture", actor: "owner", answer: "Keep" };
     const response = await post(base, "/api/workspace/decisions/reply", input);
     expect(response.status).toBe(409);
@@ -91,7 +92,10 @@ describe("workspace caller API", () => {
     expect(await response.json()).toMatchObject({
       ok: false,
       error: expect.stringContaining("uncertain"),
+      submitted: true,
     });
+    const refused = await post(base, "/api/workspace/decisions/reply", input);
+    expect(await refused.json()).toMatchObject({ submitted: false });
   });
   it("routes fallback questions through the same service and rejects invalid payloads", async () => {
     const base = await endpoint();

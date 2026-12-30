@@ -8,9 +8,16 @@ import Foundation
         var recommended: String
         var blocked: String
     }
-    enum Failure: LocalizedError {
-        case unavailable
-        var errorDescription: String? { "Decision receipt could not confirm an unanswered human decision." }
+    struct Failure: LocalizedError {
+        var reason: String
+        /// The sidecar refused before reserving the answer, so sending again is safe.
+        var retryable = false
+        var errorDescription: String? { reason }
+        static let unavailable = Failure(reason: "Decision receipt could not confirm an unanswered human decision.")
+    }
+    private struct Receipt: Decodable {
+        struct Result: Decodable { var recorded: Bool }
+        var ok: Bool; var result: Result?; var error: String?; var submitted: Bool?
     }
     var base: URL = NativeAssistantClient.ownerLocalURL
     var session: URLSession = .shared
@@ -19,7 +26,11 @@ import Foundation
         var url = URLComponents(url: base.appendingPathComponent("api/workspace/decisions/\(id)"), resolvingAgainstBaseURL: false)!
         url.queryItems = [URLQueryItem(name: "project", value: project)]
         let (data, response) = try await session.data(from: url.url!)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.unavailable }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        guard status == 200 else {
+            throw Failure(reason: (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+                ?? "Decision receipt request failed (HTTP \(status ?? 0)).")
+        }
         struct Receipt: Decodable {
             struct Decision: Decodable { var id: String; var project: String; var target: String; var details: Details? }
             struct Answer: Decodable { var state: String }
@@ -40,11 +51,7 @@ import Foundation
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "sessionId": sessionId, "text": text, "since": since, "restored": restored,
         ])
-        let (data, response) = try await session.data(for: request)
-        struct Receipt: Decodable { struct Result: Decodable { var recorded: Bool }; var ok: Bool; var result: Result? }
-        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              receipt.ok, receipt.result?.recorded == true else { throw Failure.unavailable }
+        try await confirm(request)
     }
 
     func reply(id: String, project: String, answer: String) async throws {
@@ -52,10 +59,16 @@ import Foundation
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["id": id, "project": project, "actor": "human", "answer": answer])
+        try await confirm(request)
+    }
+
+    private func confirm(_ request: URLRequest) async throws {
         let (data, response) = try await session.data(for: request)
-        struct Receipt: Decodable { struct Result: Decodable { var recorded: Bool }; var ok: Bool; var result: Result? }
+        let status = (response as? HTTPURLResponse)?.statusCode
         let receipt = try JSONDecoder().decode(Receipt.self, from: data)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              receipt.ok, receipt.result?.recorded == true else { throw Failure.unavailable }
+        guard status == 200, receipt.ok, receipt.result?.recorded == true else {
+            throw Failure(reason: receipt.error ?? "The decision was not confirmed (HTTP \(status ?? 0)).",
+                          retryable: !receipt.ok && receipt.submitted == false)
+        }
     }
 }

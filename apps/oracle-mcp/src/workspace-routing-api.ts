@@ -70,7 +70,12 @@ export function registerWorkspaceTools(server: McpServer): void {
 /** Registered behind index.ts's existing remoteAuth boundary. No UI or wire
  * protocol dependency: launchers and inboxes use the same services as MCP. */
 export function registerWorkspaceRoutes(app: Express): void {
-  const post = <T>(path: string, schema: z.ZodType<T>, action: (input: T) => Promise<unknown>) => {
+  const post = <T>(
+    path: string,
+    schema: z.ZodType<T>,
+    action: (input: T) => Promise<unknown>,
+    failure: (input: T) => object = () => ({}),
+  ) => {
     app.post(path, async (req: Request, res: Response) => {
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -80,7 +85,8 @@ export function registerWorkspaceRoutes(app: Express): void {
       try {
         res.json({ ok: true, result: await action(parsed.data) });
       } catch (e) {
-        res.status(409).json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        const error = e instanceof Error ? e.message : String(e);
+        res.status(409).json({ ok: false, error, ...failure(parsed.data) });
       }
     });
   };
@@ -100,10 +106,16 @@ export function registerWorkspaceRoutes(app: Express): void {
       return { recorded: true };
     },
   );
-  post("/api/workspace/decisions/reply", replySchema, async (input) => {
-    await workspaceDecisions().reply(input);
-    return { recorded: true };
-  });
+  post(
+    "/api/workspace/decisions/reply",
+    replySchema,
+    async (input) => {
+      await workspaceDecisions().reply(input);
+      return { recorded: true };
+    },
+    // `submitted: false` = nothing was reserved, so the owner may safely send again.
+    ({ id }) => ({ submitted: workspaceJournal().read(`answer:${id}`) !== null }),
+  );
   app.get("/api/workspace/requests/:id", async (req, res) => {
     if (typeof req.query.project !== "string" || !isAbsolute(req.query.project)) {
       res.status(400).json({ error: "absolute project required" });

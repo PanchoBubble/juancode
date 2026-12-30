@@ -26,6 +26,19 @@ import Testing
         }
     }
 
+    @Test func refusalKeepsItsReasonAndOnlyAnUnsubmittedAnswerIsRetryable() async throws {
+        for (submitted, retryable) in [(#","submitted":false"#, true), (#","submitted":true"#, false), ("", false)] {
+            do {
+                try await client(body: #"{"ok":false,"error":"owner changed"\#(submitted)}"#, status: 409)
+                    .reply(id: "q", project: "/project", answer: "Keep")
+                Issue.record("expected a refusal")
+            } catch let failure as WorkspaceDecisionClient.Failure {
+                #expect(failure.reason == "owner changed")
+                #expect(failure.retryable == retryable)
+            }
+        }
+    }
+
     @Test func fallbackRequiresConfirmedDecisionReceipt() async throws {
         try await client(body: #"{"ok":true,"result":{"recorded":true}}"#)
             .routeProse(sessionId: "worker", text: "Which origin?", since: 50, restored: false)

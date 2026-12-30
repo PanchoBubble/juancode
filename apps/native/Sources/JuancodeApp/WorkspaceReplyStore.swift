@@ -20,14 +20,15 @@ import JuancodeCore
     }
     private func save() { defaults.set(try? JSONEncoder().encode(receipts), forKey: key) }
     func reserve(_ id: String, answer: String) -> Bool {
-        guard receipts[id] == nil, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard receipts[id].map({ $0.state == "refused" }) ?? true, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         receipts[id] = Receipt(answer: answer, state: "submitting")
         save()
         return true
     }
-    func finish(_ id: String, recorded: Bool, error: String? = nil) {
+    /// `refused` means nothing was submitted: the typed answer is kept and may be sent again.
+    func finish(_ id: String, recorded: Bool, refused: Bool = false, error: String? = nil) {
         guard var receipt = receipts[id] else { return }
-        receipt.state = recorded ? "recorded" : "uncertain"
+        receipt.state = recorded ? "recorded" : (refused ? "refused" : "uncertain")
         receipt.error = error
         receipts[id] = receipt
         save()

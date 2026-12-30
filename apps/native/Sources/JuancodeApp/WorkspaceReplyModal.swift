@@ -31,8 +31,12 @@ struct WorkspaceReplyModal: View {
     static func isWorkspace(_ question: ChainHandoff) -> Bool { question.id.count == 64 && question.id.allSatisfy(\.isHexDigit) }
     private var isWorkspace: Bool { Self.isWorkspace(question) }
     private var unavailable: Bool {
-        replies.receipts[question.id] != nil || question.delivery == .submitting
+        held != nil || question.delivery == .submitting
             || !model.assistantQuestions.contains { $0.id == question.id && $0.target == .human }
+    }
+    /// The receipt that blocks another send; a refused one only restores its draft.
+    private var held: WorkspaceReplyStore.Receipt? {
+        replies.receipts[question.id].flatMap { $0.state == "refused" ? nil : $0 }
     }
     private var canSend: Bool {
         !sending && !unavailable && (!isWorkspace || details != nil)
@@ -49,7 +53,7 @@ struct WorkspaceReplyModal: View {
                 Spacer()
                 WorkspaceIconButton(label: "Close reply", systemImage: "xmark") { dismiss() }
             }
-            if let receipt = replies.receipts[question.id] {
+            if let receipt = held {
                 Text(receipt.state == "recorded" ? "Answer recorded" : (sending ? "Recording answer…" : "Submission unconfirmed")).font(.headline)
                 Text(receipt.answer).textSelection(.enabled)
                 if let error = receipt.error { Text(error).foregroundStyle(WorkspaceTheme.error) }
@@ -124,7 +128,14 @@ struct WorkspaceReplyModal: View {
         .foregroundStyle(WorkspaceTheme.text)
         .task {
             do {
-                guard replies.receipts[question.id] == nil else { return }
+                // An unconfirmed workspace answer the sidecar never reserved can be sent again;
+                // `details` succeeds only for a decision with no answer receipt.
+                if isWorkspace, replies.receipts[question.id]?.state == "uncertain", let project {
+                    _ = try await WorkspaceDecisionClient().details(id: question.id, project: project)
+                    replies.finish(question.id, recorded: false, refused: true,
+                                   error: replies.receipts[question.id]?.error)
+                }
+                guard held == nil else { return }
                 if isWorkspace {
                     guard let project else { throw WorkspaceDecisionClient.Failure.unavailable }
                     details = try await WorkspaceDecisionClient().details(id: question.id, project: project)
@@ -134,6 +145,9 @@ struct WorkspaceReplyModal: View {
                 }
                 if options.isEmpty { focused = true }
                 if let selected, options.indices.contains(selected) { answer = options[selected] }
+                if let draft = replies.receipts[question.id] {
+                    answer = draft.answer; error = draft.error; custom = true; selected = nil
+                }
             } catch { self.error = "Decision receipt unavailable: \(error.localizedDescription)" }
         }
     }
@@ -166,7 +180,9 @@ struct WorkspaceReplyModal: View {
                 replies.finish(question.id, recorded: true)
                 dismiss()
             } catch {
-                replies.finish(question.id, recorded: false, error: error.localizedDescription)
+                let refused = (error as? WorkspaceDecisionClient.Failure)?.retryable == true
+                    || error is AppModel.ReplyBlocked
+                replies.finish(question.id, recorded: false, refused: refused, error: error.localizedDescription)
                 self.error = error.localizedDescription
             }
             sending = false

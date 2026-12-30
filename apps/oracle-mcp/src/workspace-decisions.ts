@@ -6,6 +6,7 @@ import {
   type Handoff,
   createHandoff,
   closeHandoff,
+  markHandoffDelivered,
   type Chain,
   type HandoffInput,
   type HandoffResult,
@@ -49,7 +50,22 @@ export interface DecisionDeps {
   create: (handoff: HandoffInput) => Promise<HandoffResult>;
   close: (id: string, answer: string) => Promise<HandoffResult>;
   deliver: (session: string, text: string) => Promise<void>;
+  /** Mark a human answer this sidecar delivered itself, so recovery never resends it. */
+  delivered: (id: string) => Promise<unknown>;
   notify: (session: string, text: string, id: string) => Promise<unknown>;
+}
+
+/** Who holds `id`'s work now: follow context handoffs (`successorOf`) to the newest
+ *  successor. A session never handed off (and "human") is its own heir. */
+export function heir(id: string, sessions: readonly SessionSummary[] = []): string {
+  const seen = new Set([id]);
+  for (let at = id; ; ) {
+    const next = sessions
+      .filter((s) => s.successorOf === at)
+      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
+    if (!next || seen.has(next.id)) return at;
+    seen.add((at = next.id));
+  }
 }
 
 /** Find the nearest orchestrator, checking parent cycles and ambiguous ownership.
@@ -59,16 +75,27 @@ export function decisionOwner(
   book: Chain[],
   sessions?: readonly SessionSummary[],
 ): { chain: Chain; owner?: string } {
-  const chain = book.find((c) => c.members.some((m) => m.kind === "session" && m.ref === source));
+  // A predecessor keeps its chain seat and role beside its successor, so every
+  // member is read as its heir: one handoff chain is one owner, not two.
+  const now = heir(source, sessions);
+  const holds = (c: Chain, id: string) =>
+    c.members.some((m) => m.kind === "session" && m.ref === id);
+  const chain = book.find((c) => holds(c, source)) ?? book.find((c) => holds(c, now));
   if (!chain) throw new Error("This session is not in a chain");
   const visited = new Set<string>();
   let at: Chain | undefined = chain;
   while (at) {
     if (visited.has(at.slug)) throw new Error("Cycle in orchestrator ancestry");
     visited.add(at.slug);
-    const owners = at.members.filter((m) => m.kind === "session" && m.role === "orchestrator");
+    const owners = [
+      ...new Set(
+        at.members
+          .filter((m) => m.kind === "session" && m.role === "orchestrator")
+          .map((m) => heir(m.ref, sessions)),
+      ),
+    ];
     if (owners.length > 1) throw new Error("Ambiguous orchestrator ownership");
-    if (owners[0] && owners[0].ref !== source) return { chain, owner: owners[0].ref };
+    if (owners[0] && owners[0] !== now) return { chain, owner: owners[0] };
     if (!at.parent) break;
     const parent: Chain | undefined = book.find((c) => c.slug === at!.parent);
     if (!parent) throw new Error("Orchestrator parent chain is unavailable");
@@ -77,14 +104,17 @@ export function decisionOwner(
   // Fallback for legacy / unroled orchestrator chains: if the source was dispatched by
   // another session in its chain (or an ancestor chain), that dispatcher owns its decisions.
   if (sessions) {
-    const parentId = sessions.find((s) => s.id === source)?.parentSessionId;
-    if (parentId && parentId !== source) {
+    const parentId = (
+      sessions.find((s) => s.id === source) ?? sessions.find((s) => s.id === now)
+    )?.parentSessionId;
+    const boss = parentId && heir(parentId, sessions);
+    if (parentId && boss && boss !== now) {
       let cur: Chain | undefined = chain;
       const seen = new Set<string>();
       while (cur && !seen.has(cur.slug)) {
         seen.add(cur.slug);
-        if (cur.members.some((m) => m.kind === "session" && m.ref === parentId)) {
-          return { chain, owner: parentId };
+        if (holds(cur, parentId) || holds(cur, boss)) {
+          return { chain, owner: boss };
         }
         cur = cur.parent ? book.find((c) => c.slug === cur!.parent) : undefined;
       }
@@ -161,11 +191,18 @@ export class WorkspaceDecisions {
     let text = input.text;
     if (input.escalationOf) {
       const original = this.get(input.escalationOf);
-      if (original.target !== source.id || original.project !== project) {
+      // Chain ownership decides, not cwd: the child may work in another checkout.
+      if (heir(original.target, sessions) !== source.id) {
         throw new Error("Only the receiving orchestrator may escalate this decision");
       }
       if (this.journal.read(`answer:${original.id}`))
         throw new Error("Decision already answered or answer is uncertain");
+      // A successor re-escalating what its predecessor already asked joins that question.
+      const prior = this.journal.read(`decision-escalation:${original.id}`);
+      if (prior?.state === "done") {
+        const asked = this.get(String(prior.value));
+        if (asked.source !== source.id) return asked;
+      }
       text = `Unresolved decision from ${original.source} (decision ${original.id}):\n${original.text}\n\nOrchestrator context:\n${text}`;
     }
     // A chain may span repos (an orchestrator dispatching into another checkout), so
@@ -231,27 +268,33 @@ export class WorkspaceDecisions {
     answer: string;
   }): Promise<void> {
     const decision = this.get(input.id);
-    if (
-      resolve(input.project) !== decision.project ||
-      input.actor !== decision.target ||
-      !input.answer.trim()
-    ) {
-      throw new Error("Reply project, owner or answer does not match the decision");
-    }
+    const mismatch = "Reply project, owner or answer does not match the decision";
+    if (resolve(input.project) !== decision.project || !input.answer.trim())
+      throw new Error(mismatch);
     const book = this.deps.chains();
     if (!book) throw new Error("Chain snapshot unavailable");
     const sessions = await this.deps.sessions();
+    const target = heir(decision.target, sessions);
+    if (input.actor !== target) throw new Error(mismatch);
     const current = decisionOwner(decision.source, book, sessions);
-    if (
-      current.chain.slug !== decision.chainSlug ||
-      (current.owner ?? "human") !== decision.target
-    ) {
+    if (current.chain.slug !== decision.chainSlug || (current.owner ?? "human") !== target) {
       throw new Error("Decision ownership changed; reply was not delivered");
     }
-    if (!sessions.some((s) => s.id === decision.source && resolve(s.cwd) === decision.project))
+    const asker = heir(decision.source, sessions);
+    const rows = sessions.filter((s) => s.id === asker || s.id === decision.source);
+    if (
+      !rows.some((s) => s.id === asker) ||
+      !rows.some((s) => resolve(s.cwd) === decision.project)
+    )
       throw new Error("Asking session is unavailable or belongs to another project");
     if (input.actor !== "human" && !sessions.some((s) => s.id === input.actor))
       throw new Error("Replying orchestrator is unavailable");
+    // The daemon queues a human answer to the original asker only while it runs; once
+    // it has handed off and stopped, the successor has to get it from here.
+    const relay =
+      decision.target === "human" &&
+      asker !== decision.source &&
+      !rows.some((s) => s.id === decision.source && s.status === "running" && !s.dormant);
     await this.journal.run(`answer:${input.id}`, input, async () => {
       checked(await this.deps.close(decision.id, input.answer));
       let resolved = decision.id;
@@ -263,11 +306,12 @@ export class WorkspaceDecisions {
         // A human may already have answered the escalation; its answer is immutable.
         if (closed.error !== "handoff-closed") checked(closed);
       }
-      if (decision.target !== "human")
+      if (decision.target !== "human" || relay)
         await this.deps.deliver(
-          decision.source,
+          asker,
           `[Workspace decision answer ${decision.id}]\n${input.answer}`,
         );
+      if (relay) await this.deps.delivered(decision.id);
       return true;
     });
   }
@@ -281,6 +325,7 @@ export const workspaceDecisions = () =>
     create: createHandoff,
     close: closeHandoff,
     deliver: deliverSessionNotification,
+    delivered: markHandoffDelivered,
     notify: (session, text, id) =>
       notifyOracleText(session, text, undefined, undefined, undefined, undefined, undefined, id),
   });

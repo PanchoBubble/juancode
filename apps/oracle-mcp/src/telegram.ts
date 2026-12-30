@@ -1758,9 +1758,10 @@ export async function notifySessionEvent(
     const book = deps.chains.book();
     if (book?.some((c) => c.members.some((m) => m.kind === "session" && m.ref === ev.sessionId))) {
       try {
-        suppressed = !!decisionOwner(ev.sessionId, book).owner;
-        const sessions = suppressed ? undefined : await deps.sessions().catch(() => undefined);
-        if (sessions) suppressed = !!decisionOwner(ev.sessionId, book, sessions).owner;
+        // Sessions first: without their handoff links, a successor and its
+        // predecessor read as two orchestrators and the result goes unheard.
+        const sessions = await deps.sessions().catch(() => undefined);
+        suppressed = !!decisionOwner(ev.sessionId, book, sessions).owner;
       } catch {
         suppressed = true; // Broken ownership must not silently escalate a worker.
       }

@@ -239,7 +239,7 @@ struct WorkspaceOutputRail: View {
 
     private func decisionRow(_ q: QuestionItem) -> some View {
         let source = model.sessions.first { $0.id == q.sessionId }
-        let receipt = replies.receipts[q.id]
+        let receipt = replies.receipts[q.id].flatMap { $0.state == "refused" ? nil : $0 }
         let handoff: ChainHandoff? = if case let .handoff(h) = q.source { h } else { nil }
         return VStack(alignment: .leading, spacing: 12) {
             Button { replying = q } label: {

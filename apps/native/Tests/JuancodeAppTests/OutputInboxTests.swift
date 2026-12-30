@@ -124,6 +124,10 @@ import JuancodeWire
         #expect(uncertain.receipts["question"]?.state == "uncertain")
         #expect(!uncertain.reserve("question", answer: "Retry"))
         #expect(uncertain.reserve("different-question", answer: "Discard"))
+        uncertain.finish("different-question", recorded: false, refused: true, error: "owner changed")
+        let refused = WorkspaceReplyStore(defaults: preferences)
+        #expect(refused.receipts["different-question"]?.answer == "Discard")
+        #expect(refused.reserve("different-question", answer: "Discard"))
         uncertain.finish("different-question", recorded: true)
         #expect(!WorkspaceReplyStore(defaults: preferences).reserve("different-question", answer: "Duplicate"))
     }
