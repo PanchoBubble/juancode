@@ -85,4 +85,10 @@ import Testing
         #expect(pinnedTrip == pinned)
         #expect(ChainBook([chain, nested]).children(of: "auth-rewrite").map(\.slug) == ["sub"])
     }
+
+    @Test func numberedListInsideAQuestionIsNotAnOption() {
+        let h = ChainHandoff(id: "h", chainSlug: "c", source: .session("s"), target: .human,
+                             summary: "❓ Given these:\n1. a\n2. b\nwhich?\n1. Go (recommended)\n2. Stop\nBlocked: x", createdAt: 1)
+        #expect(h.questionOptions == ["Go", "Stop"])
+    }
 }

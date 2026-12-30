@@ -5768,6 +5768,8 @@ final class AppModel {
         var at: Int
         /// Re-read from an idle session at launch, not newly asked: never announced.
         var restored = false
+        /// Context and options, aligned with `questions`.
+        var details: [ProseQuestions.Question] = []
     }
 
     /// Owner looking at `id` now: it is the session open and uncovered on Agents at work.
@@ -5816,8 +5818,9 @@ final class AppModel {
         let since = proseTurnStarts[id]
         Task { @MainActor in
             guard let reply = try? await core.lastReply(sessionId: id),
-                  let questions = ProseQuestions.extract(reply),
+                  let details = ProseQuestions.extract(reply),
                   activities[id] == .idle, proseTurnStarts[id] == since else { return }
+            let questions = details.map(\.text)
             guard !ProseQuestionRouting.covered(id, questions: questions, since: since,
                                                 handoffs: chainHandoffs.handoffs) else { return }
             if ProseQuestionRouting.requiresOrchestrator(id, chains: chains, sessions: sessions) {
@@ -5838,7 +5841,7 @@ final class AppModel {
                 }
                 return
             }
-            detectedProseQuestions[id] = ProseQuestion(questions: questions, reply: reply, at: nowMs(), restored: restored)
+            detectedProseQuestions[id] = ProseQuestion(questions: questions, reply: reply, at: nowMs(), restored: restored, details: details)
         }
     }
 

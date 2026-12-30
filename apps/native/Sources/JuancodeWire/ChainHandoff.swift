@@ -218,17 +218,20 @@ public extension ChainHandoff {
         return summary.hasPrefix("❓ ") ? String(summary.dropFirst(2)) : summary
     }
 
-    /// The summary's numbered option lines (`1. yes (recommended)`), without the mark.
+    /// The summary's numbered option lines (`1. yes (recommended)`), without the mark: the
+    /// last run counting from 1, so a numbered list inside the question is not an option.
     var questionOptions: [String] {
-        summary.split(separator: "\n").compactMap { line -> String? in
-            guard let dot = line.firstIndex(of: "."), dot > line.startIndex,
-                  line[..<dot].allSatisfy(\.isNumber) else { return nil }
+        var options: [String] = []
+        for line in summary.split(separator: "\n") {
+            guard let dot = line.firstIndex(of: "."), let number = Int(line[..<dot]) else { continue }
             let rest = line[line.index(after: dot)...]
-            guard rest.hasPrefix(" ") else { return nil }
+            guard rest.hasPrefix(" ") else { continue }
             var option = rest.dropFirst()
             if option.hasSuffix(" (recommended)") { option = option.dropLast(" (recommended)".count) }
-            return option.isEmpty ? nil : String(option)
+            if number == 1 { options = [] }
+            if number == options.count + 1, !option.isEmpty { options.append(String(option)) }
         }
+        return options
     }
 }
 

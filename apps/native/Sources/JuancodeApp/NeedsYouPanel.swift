@@ -35,7 +35,7 @@ struct NeedsYouPanel: View {
             return Entry(id: "q:" + q.id, title: "\(asker?.title ?? "A session") asks a question", why: q.summary,
                          ageMs: q.createdAt, source: .question(q))
         } + model.sessionProseQuestions.map { s, q in
-            Entry(id: "prose:" + s.id, title: "\(s.title) asks a question", why: q.questions.joined(separator: " "),
+            Entry(id: "prose:" + s.id, title: "\(s.title) asks a question", why: q.details.isEmpty ? q.questions.joined(separator: " ") : q.details.map(\.body).joined(separator: "\n"),
                   ageMs: q.at, source: .prose(s))
         } + model.assistantWaitingSessions.map {
             Entry(id: "s:" + $0.id, title: $0.title, why: "Waiting for your answer in the terminal",

@@ -30,6 +30,8 @@ struct QuestionItem: Identifiable {
     var source: Source
     /// What the asker said stays blocked (chain_ask's `Blocked:` line), shown apart.
     var blocked: String?
+    /// A prose question's parsed context and options, aligned with `asks`.
+    var details: [ProseQuestions.Question] = []
 
     init(_ handoff: ChainHandoff) {
         id = handoff.id; sessionId = handoff.source.sessionId; chainSlug = handoff.chainSlug
@@ -53,10 +55,25 @@ struct QuestionItem: Identifiable {
         id = "prose:" + sessionId; self.sessionId = sessionId
         asks = question.questions; context = question.reply; options = []
         askedAt = question.at; source = .prose
+        details = question.details.count == asks.count ? question.details : []
     }
+
+    private func detail(_ index: Int) -> ProseQuestions.Question? {
+        details.indices.contains(index) ? details[index] : nil
+    }
+
+    /// Ask `index` with its context, and each option's description.
+    func number(at index: Int) -> Int { detail(index)?.number ?? index + 1 }
+    func combine(_ answers: [String]) -> String {
+        ProseQuestions.combine(answers, numbers: asks.indices.map(number))
+    }
+    func body(at index: Int) -> String { detail(index)?.body ?? asks[index] }
+    func notes(at index: Int) -> [String] { detail(index)?.options.map(\.detail) ?? [] }
+    func recommended(at index: Int) -> Int? { detail(index)?.recommended ?? recommended }
 
     /// The buttons for ask `index`: the asker's options, or Yes/No for a yes/no prose question.
     func options(at index: Int) -> [String] {
+        if let parsed = detail(index)?.options, !parsed.isEmpty { return parsed.map(\.label) }
         guard options.isEmpty, case .prose = source, asks.indices.contains(index) else { return options }
         return ProseQuestions.yesNoOptions(asks[index])
     }
@@ -469,16 +486,18 @@ private struct ChainQuestionDetail: View {
 
     private var cards: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(question.asks.enumerated()), id: \.offset) { index, ask in
+            ForEach(question.asks.indices, id: \.self) { index in
                 if index < reply.cards.count {
                     QuestionCard(
-                        number: question.asks.count > 1 ? index + 1 : nil,
-                        ask: ask,
+                        number: question.asks.count > 1 ? question.number(at: index) : nil,
+                        ask: question.body(at: index),
                         options: question.options(at: index),
-                        recommended: question.recommended,
+                        notes: question.notes(at: index),
+                        recommended: question.recommended(at: index),
                         answer: $reply.cards[index],
                         folded: reply.cards[index].isAnswered && (index != reply.active || reply.reportOpen),
-                        rows: docked || question.options(at: index).contains { $0.count > 40 },
+                        rows: docked || question.options(at: index).contains { $0.count > 40 }
+                            || question.notes(at: index).contains { !$0.isEmpty },
                         noteOnly: question.options(at: index).isEmpty,
                         send: send,
                         activate: {
@@ -497,7 +516,7 @@ private struct ChainQuestionDetail: View {
     private var sendBar: some View {
         let answers = answers
         let answered = answers.filter { !$0.isEmpty }.count
-        let combined = ProseQuestions.combine(answers)
+        let combined = question.combine(answers)
         let several = question.asks.count > 1
         return VStack(alignment: .leading, spacing: 6) {
             if let failure = reply.failure {
@@ -575,7 +594,7 @@ private struct ChainQuestionDetail: View {
     }
 
     private func send() {
-        let answer = ProseQuestions.combine(answers)
+        let answer = question.combine(answers)
         guard !reply.sending, !answer.isEmpty else { return }
         reply.sending = true
         reply.failure = nil
@@ -600,6 +619,7 @@ private struct QuestionCard: View {
     let number: Int?
     let ask: String
     let options: [String]
+    let notes: [String]
     let recommended: Int?
     @Binding var answer: CardAnswer
     let folded: Bool
@@ -723,7 +743,13 @@ private struct QuestionCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: chosen ? "largecircle.fill.circle" : "circle")
                     .foregroundStyle(chosen ? Color.accentColor : .secondary)
-                Text(options[index]).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(options[index]).fixedSize(horizontal: false, vertical: true)
+                    if notes.indices.contains(index), !notes[index].isEmpty {
+                        Text(notes[index]).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if index == recommended { recommendedTag }
                 Spacer(minLength: 0)
             }

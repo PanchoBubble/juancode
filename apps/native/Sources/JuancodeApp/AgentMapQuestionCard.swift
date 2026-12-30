@@ -23,6 +23,8 @@ struct AgentMapQuestion: Identifiable, Equatable {
     var recommended: Int?
     var askedAt: Int
     var kind: AgentMapQuestionKind
+    /// Each option's description, aligned with `options`.
+    var notes: [String] = []
 
     /// Resolves open questions for `session` across its lineage (`[id] + predecessors`).
     /// `chain_ask` handoffs take precedence over prose questions, matching `NeedsYouPanel`.
@@ -56,9 +58,13 @@ struct AgentMapQuestion: Identifiable, Equatable {
             guard let pq = proseQuestions[id] else { return nil }
             let item = QuestionItem(sessionId: id, pq)
             let options = item.asks.count == 1 ? item.options(at: 0) : []
+            // Several questions share one text field, so their options are listed as text.
             let text = item.asks.count == 1
-                ? item.asks[0]
-                : item.asks.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+                ? item.body(at: 0)
+                : item.asks.indices.map { i in
+                    (["\(item.number(at: i)). \(item.body(at: i))"] + zip(item.details.isEmpty ? [] : item.options(at: i), item.notes(at: i))
+                        .map { "   • \($0)" + ($1.isEmpty ? "" : ": \($1)") }).joined(separator: "\n")
+                }.joined(separator: "\n")
             return AgentMapQuestion(
                 id: proseId(sessionId: id, at: pq.at),
                 sessionId: id,
@@ -66,9 +72,10 @@ struct AgentMapQuestion: Identifiable, Equatable {
                 blocked: nil,
                 ticket: nil,
                 options: options,
-                recommended: nil,
+                recommended: item.asks.count == 1 ? item.recommended(at: 0) : nil,
                 askedAt: pq.at,
-                kind: .prose(sessionId: id, question: pq)
+                kind: .prose(sessionId: id, question: pq),
+                notes: item.asks.count == 1 ? item.notes(at: 0) : []
             )
         }
     }
@@ -446,7 +453,7 @@ struct AgentMapQuestionCard: View {
 
     @ViewBuilder
     private func optionPicker(_ question: AgentMapQuestion, draft: AgentMapQuestionDraft) -> some View {
-        let shortChips = question.options.count <= 3 && question.options.allSatisfy { $0.count <= 20 }
+        let shortChips = question.notes.allSatisfy(\.isEmpty) && question.options.count <= 3 && question.options.allSatisfy { $0.count <= 20 }
         if shortChips {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
@@ -472,11 +479,16 @@ struct AgentMapQuestionCard: View {
                         Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                             .font(.system(size: 11))
                             .foregroundStyle(selected ? amber : AgentMapStyle.labelDim)
-                        Text(question.options[i])
-                            .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
-                            .foregroundStyle(AgentMapStyle.label)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(question.options[i])
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(AgentMapStyle.label)
+                            if question.notes.indices.contains(i), !question.notes[i].isEmpty {
+                                Text(question.notes[i]).font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                         if i == question.recommended { recommendedBadge }
                         Spacer(minLength: 0)
                     }
