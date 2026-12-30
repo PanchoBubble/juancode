@@ -100,3 +100,67 @@ struct HandoffStatusCard: View {
         }
     }
 }
+
+/// The design chat's "Hand off" menu (designs/designs-panel-split.fig, 'Designs / Hand off'):
+/// the successor's provider and model, from the app's own lists.
+struct HandoffPicker: View {
+    let current: ProviderId
+    let providers: [ProviderId]
+    let cancel: () -> Void
+    let handOff: (HandoffChoice) -> Void
+    @State private var choice: HandoffChoice
+
+    init(current: ProviderId, providers: [ProviderId], cancel: @escaping () -> Void,
+         handOff: @escaping (HandoffChoice) -> Void) {
+        self.current = current
+        self.providers = providers
+        self.cancel = cancel
+        self.handOff = handOff
+        _choice = State(initialValue: HandoffChoice(provider: current))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Hand off").font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Button(action: cancel) { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).font(.system(size: 10)).accessibilityLabel("Close").clickCursor()
+            }
+            caption("Provider")
+            chips(providers.map { ($0, Providers.spec(for: $0).label) }, picked: choice.provider) {
+                if $0 != choice.provider { choice = HandoffChoice(provider: $0) }
+            }
+            caption("Model")
+            chips([(String?.none, choice.provider == current ? "Same model" : "CLI default")]
+                  + AgentModelPicker.models(for: choice.provider).map { (Optional($0), $0) },
+                  picked: choice.model) { choice.model = $0 }
+            Text("The new session takes over this chat and receives your next message.")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Spacer()
+                WorkspaceButton(role: .quiet, action: cancel) { Text("Cancel") }
+                Button("Hand off") { handOff(choice) }.buttonStyle(WorkspaceButtonStyle(role: .primary))
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+        .foregroundStyle(WorkspaceTheme.text)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.system(size: 11)).foregroundStyle(.secondary)
+    }
+
+    private func chips<Value: Hashable>(_ options: [(Value, String)], picked: Value,
+                                        pick: @escaping (Value) -> Void) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 6)], alignment: .leading, spacing: 6) {
+            ForEach(options, id: \.0) { value, label in
+                WorkspaceButton(role: value == picked ? .selected : .quiet, action: { pick(value) }) {
+                    Text(label).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
+                }
+                .accessibilityAddTraits(value == picked ? .isSelected : [])
+            }
+        }
+    }
+}

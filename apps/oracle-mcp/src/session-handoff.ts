@@ -173,6 +173,9 @@ export interface HandoffOptions {
   timeoutMs?: number;
   /** Ends the wait early; the handoff then refuses as timed out. */
   signal?: AbortSignal;
+  /** The successor's provider and model; the old session's own when absent. */
+  provider?: string;
+  model?: string;
 }
 
 export interface HandoffOutcome {
@@ -196,6 +199,17 @@ const inFlight = new Map<string, Promise<HandoffOutcome>>();
 /** Handoffs waiting for their note, keyed by session: the agent's ready signal wakes them. */
 const readySignals = new Map<string, () => void>();
 
+type Choice = Pick<HandoffOptions, "provider" | "model">;
+
+/** What each session's latest handoff asked for, so a late ready signal still honours it.
+ *  shortcut: in memory only; a sidecar restart mid-handoff falls back to the old provider. */
+const choices = new Map<string, Choice>();
+
+/** Whether `sessionId` is writing its note or being replaced right now. */
+export function handoffInFlight(sessionId: string): boolean {
+  return inFlight.has(sessionId);
+}
+
 /** Hand `ref` off to a fresh session. A second request for a session already handing
  *  off joins the first rather than queueing a second note request. */
 export async function handOffSession(
@@ -206,7 +220,17 @@ export async function handOffSession(
   const source = await deps.source(ref);
   if (!source) throw new HandoffRefused(`No session "${ref}".`);
   const running = inFlight.get(source.id);
-  if (running) return running;
+  const { provider, model } = opts;
+  if (running) {
+    const asked = choices.get(source.id);
+    if ((provider || model) && (provider !== asked?.provider || model !== asked?.model)) {
+      throw new HandoffRefused(
+        `A handoff of "${source.title}" is already running; your choice was not applied.`,
+      );
+    }
+    return running;
+  }
+  choices.set(source.id, { provider, model });
   const attempt = runHandoff(source, deps, opts).finally(() => inFlight.delete(source.id));
   inFlight.set(source.id, attempt);
   return attempt;
@@ -292,11 +316,18 @@ async function completeHandoff(
   const newId = deps.newId ?? randomUUID;
   const chainSlug = await chainFor(source, deps, newId);
 
-  const transcriptModel = await deps.model(source.id).catch(() => undefined);
-  const model = transcriptModel ? withLongContext(transcriptModel, source) : source.pinnedModel;
+  const choice = choices.get(source.id);
+  const provider = choice?.provider ?? source.provider;
+  // A model or preset of one CLI means nothing to another.
+  const same = provider === source.provider;
+  const transcriptModel = same ? await deps.model(source.id).catch(() => undefined) : undefined;
+  const carried = transcriptModel
+    ? withLongContext(transcriptModel, source)
+    : source.pinnedModel;
+  const model = choice?.model ?? (same ? carried : undefined);
   const reply = await deps.create({
     type: "create",
-    provider: source.provider,
+    provider,
     // The checkout the old session was editing, in place: the successor continues the
     // same uncommitted work, so a fresh worktree would be the wrong tree.
     cwd: source.worktreePath ?? source.cwd,
@@ -307,7 +338,7 @@ async function completeHandoff(
     successorOf: source.id,
     skipPermissions: source.skipPermissions,
     ...(model ? { model } : {}),
-    ...(source.preset ? { preset: source.preset } : {}),
+    ...(same && source.preset ? { preset: source.preset } : {}),
   });
   if (reply.kind !== "created") {
     const why = reply.kind === "rejected" ? reply.message : reply.reason;

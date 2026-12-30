@@ -51,10 +51,31 @@ enum SessionHandoff {
     /// refusal naming the timeout) arrives before this side gives up on the request.
     static let requestTimeout: TimeInterval = 16 * 60
 
+    /// What `choice` posts for a session on `current`. A chosen provider or model goes to
+    /// its own path, so a sidecar from before the choice answers 404 and starts nothing.
+    static func request(_ choice: HandoffChoice?, from current: ProviderId?) -> (path: String, body: [String: String]) {
+        var body: [String: String] = [:]
+        if let choice {
+            if choice.provider != current { body["provider"] = choice.provider.rawValue }
+            body["model"] = choice.model
+        }
+        return (body.isEmpty ? "handoff" : "handoff/to", body)
+    }
+
+    /// The design chat's line about where its session came from; nil unless `session`
+    /// took over from another.
+    static func arrivedLine(_ session: SessionMeta, from previous: SessionMeta?) -> String? {
+        guard session.successorOf != nil else { return nil }
+        let new = Providers.spec(for: session.provider).label
+        guard let previous else { return "Handed off to \(new)" }
+        if previous.provider == session.provider { return "Handed off to a fresh \(new) session" }
+        return "Handed off from \(Providers.spec(for: previous.provider).label) to \(new)"
+    }
+
     /// shortcut: a rollover is told from work handed to another session by the
     /// successor sharing the provider and checkout; upgrade once the sidecar marks rollovers.
     static func isRollover(from source: SessionMeta, to next: SessionMeta) -> Bool {
-        next.cwd == source.cwd && next.provider == source.provider
+        next.successorOf == source.id || next.cwd == source.cwd && next.provider == source.provider
     }
 
     /// The tooltip line for a session past the handoff line, or nil when it isn't.
@@ -64,6 +85,13 @@ enum SessionHandoff {
         return "re-reading \(SessionUsageFormat.tokens(handoffTokens))+ every turn — "
             + "consider handing off (row menu › Hand Off to Fresh Session)"
     }
+}
+
+/// The successor's provider and model, as picked; a nil model keeps the session's own on
+/// the same provider and the CLI's default on another.
+struct HandoffChoice: Equatable {
+    var provider: ProviderId
+    var model: String?
 }
 
 /// Whether the open session follows a handoff to its successor (juancode-m3mt.25).
@@ -123,31 +151,35 @@ extension AppModel {
     /// (`HandoffFollow`), so switching away mid-handoff loses nothing.
     /// After an unknown outcome a successor already recorded is taken instead of
     /// starting a second handoff.
-    func handOffSession(_ id: String) {
+    func handOffSession(_ id: String, as choice: HandoffChoice? = nil) {
         guard !handoffsInFlight.contains(id) else { return }
         LocalAnalytics.track("sessionAction.handoff", sessionId: id)
         if case .unknown = handoffOutcomes[id], let successor = recordedHandoffSuccessor(of: id) {
             handoffOutcomes[id] = .succeeded(successor: successor, warnings: [])
             return
         }
+        let wanted = SessionHandoff.request(choice, from: sessions.first { $0.id == id }?.provider)
         guard let url = URL(string: "\(SessionHandoff.sidecarBase)/api/sessions/"
-                  + "\(id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id)/handoff")
+                  + "\(id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id)/\(wanted.path)")
         else { return }
         handoffsInFlight.insert(id)
         handoffOutcomes[id] = .pending
         var request = SessionHandoff.sidecarRequest(url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("{}".utf8)
+        request.httpBody = try? JSONSerialization.data(withJSONObject: wanted.body)
         request.timeoutInterval = SessionHandoff.requestTimeout
         Task { @MainActor in
             defer { handoffsInFlight.remove(id) }
             let outcome: SessionHandoffOutcome
             do {
-                let (data, _) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await URLSession.shared.data(for: request)
                 let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 if body?["ok"] as? Bool == true, let successor = body?["successorId"] as? String {
                     outcome = .succeeded(successor: successor, warnings: body?["warnings"] as? [String] ?? [])
+                } else if wanted.path == "handoff/to", (response as? HTTPURLResponse)?.statusCode == 404 {
+                    outcome = .refused("The running sidecar is too old to pick a provider or model. "
+                        + "Restart juancode, then hand off again.")
                 } else {
                     outcome = .refused((body?["error"] as? String) ?? String(decoding: data, as: UTF8.self))
                 }

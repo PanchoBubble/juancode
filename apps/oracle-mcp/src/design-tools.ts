@@ -26,6 +26,7 @@ import {
   sendTurn,
   watchDesignEdits,
 } from "./design-chat.ts";
+import { handoffInFlight } from "./session-handoff.ts";
 import { registerDesignEventRoute } from "./design-events.ts";
 import { registerCanvasRoutes } from "./design-room-socket.ts";
 import {
@@ -317,6 +318,12 @@ export function registerDesignRoutes(app: Express): void {
   app.post("/api/designs/chat/send", async (req, res) => {
     const body = ChatSend.safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: body.error.message });
+    // It would reach a session that is about to sleep. The draft stays for its successor.
+    if (handoffInFlight(body.data.to)) {
+      return void res
+        .status(409)
+        .json({ error: "That session is being handed off. Send once the new one starts." });
+    }
     try {
       res.json(await sendTurn(body.data.path, body.data.draftId, body.data.to));
     } catch (e) {

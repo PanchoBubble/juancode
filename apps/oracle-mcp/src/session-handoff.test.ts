@@ -7,6 +7,7 @@ import {
   HANDOFF_BEGIN,
   HANDOFF_END,
   handOffSession,
+  handoffInFlight,
   HandoffRefused,
   handoffReady,
   handoffRequestPrompt,
@@ -327,6 +328,52 @@ describe("handOffSession", () => {
     ]);
     expect(a).toBe(b);
     expect(w.queued).toHaveLength(1);
+  });
+});
+
+describe("handOffSession with a chosen provider and model", () => {
+  const source = { ...SOURCE, preset: "review", pinnedModel: "claude-opus-5-5" };
+
+  it("starts that provider with that model and nothing of the old CLI's", async () => {
+    const w = world({ source });
+    await handOffSession("old", w.deps, { provider: "codex", model: "gpt-6-luna" });
+    expect(w.creates[0]).toMatchObject({ provider: "codex", model: "gpt-6-luna" });
+    expect(w.creates[0]).not.toHaveProperty("preset");
+  });
+
+  it("leaves the model to the CLI when only the provider changes", async () => {
+    const w = world({ source });
+    await handOffSession("old", w.deps, { provider: "codex" });
+    expect(w.creates[0]).not.toHaveProperty("model");
+  });
+
+  it("takes a chosen model over the transcript's on the same provider", async () => {
+    const w = world({ source });
+    await handOffSession("old", w.deps, { model: "haiku" });
+    expect(w.creates[0]).toMatchObject({ provider: "claude", model: "haiku", preset: "review" });
+  });
+
+  it("keeps the choice for a note that arrives after the wait gave up", async () => {
+    const w = world({ source, replyAfterMs: 40 });
+    await expect(
+      handOffSession("old", w.deps, { provider: "codex", timeoutMs: 10 }),
+    ).rejects.toThrow(HandoffRefused);
+    await new Promise((r) => setTimeout(r, 60));
+    await handoffReady("old", w.deps);
+    expect(w.creates[0]).toMatchObject({ provider: "codex" });
+  });
+
+  it("refuses a different choice while one is running, instead of dropping it", async () => {
+    const w = world({ source });
+    const first = handOffSession("old", w.deps);
+    await new Promise((r) => setTimeout(r, 1));
+    expect(handoffInFlight(SOURCE.id)).toBe(true);
+    await expect(handOffSession("old", w.deps, { provider: "codex" })).rejects.toThrow(
+      "already running",
+    );
+    await first;
+    expect(handoffInFlight(SOURCE.id)).toBe(false);
+    expect(w.creates).toHaveLength(1);
   });
 });
 

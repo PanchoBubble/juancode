@@ -1039,8 +1039,22 @@ app.get("/api/chain/tokens", async (req: Request, res: Response) => {
 // and the same function the oracle_session_handoff tool runs. Blocks until the note is
 // in and the successor is up, or the handoff refuses — a refusal is a 409 whose
 // `error` is the sentence to show, since the caller asked for something reasonable.
-app.post("/api/sessions/:id/handoff", async (req: Request, res: Response) => {
+// `/handoff/to` is the same with a chosen provider or model: a path of its own, so an
+// older sidecar answers 404 instead of handing off without the choice.
+const handoffChoice = z.object({
+  provider: z.enum(DISPATCH_PROVIDERS).optional(),
+  model: z
+    .string()
+    .regex(/^[\w.][\w./:[\]-]*$/)
+    .optional(),
+});
+app.post(["/api/sessions/:id/handoff", "/api/sessions/:id/handoff/to"], async (req, res) => {
   try {
+    const choice = handoffChoice.safeParse(req.body ?? {});
+    if (!choice.success) {
+      res.status(400).json({ ok: false, error: "Unknown provider or model name." });
+      return;
+    }
     const seconds = Number((req.body ?? {}).timeoutSeconds);
     const gone = new AbortController();
     res.on("close", () => gone.abort());
@@ -1049,6 +1063,7 @@ app.post("/api/sessions/:id/handoff", async (req: Request, res: Response) => {
         ? { timeoutMs: Math.min(seconds, 3600) * 1000 }
         : {}),
       signal: gone.signal,
+      ...choice.data,
     });
     if (!res.writableEnded) res.json({ ok: true, ...outcome });
   } catch (e) {

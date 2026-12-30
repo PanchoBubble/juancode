@@ -70,6 +70,32 @@ import JuancodeWire
         #expect(app.designSessionId("/tmp/missing.fig") == nil)
     }
 
+    @Test func designHandoffSendsTheChoiceAndTheNextMessageGoesToTheNewSession() {
+        _ = NSApplication.shared
+        func meta(_ id: String, _ provider: ProviderId, successorOf: String? = nil) -> SessionMeta {
+            var m = SessionMeta(id: id, provider: provider, cwd: "/tmp/p", title: id, status: .running,
+                exitCode: nil, createdAt: successorOf == nil ? 1 : 2, updatedAt: 2, cliSessionId: nil,
+                skipPermissions: false, worktreePath: nil, usage: nil)
+            m.successorOf = successorOf
+            return m
+        }
+        // No choice, or the same provider with its own model, is the handoff every sidecar knows.
+        #expect(SessionHandoff.request(nil, from: .claude) == ("handoff", [:]))
+        #expect(SessionHandoff.request(.init(provider: .claude), from: .claude) == ("handoff", [:]))
+        #expect(SessionHandoff.request(.init(provider: .claude, model: "haiku"), from: .claude)
+                == ("handoff/to", ["model": "haiku"]))
+        #expect(SessionHandoff.request(.init(provider: .codex), from: .claude)
+                == ("handoff/to", ["provider": "codex"]))
+
+        let old = meta("old", .claude), next = meta("next", .codex, successorOf: "old")
+        let app = AppModel(core: FakeOracleCore([old, next], liveIds: ["old", "next"]))
+        app.sessions = [old, next]
+        app.designs.recipients["/tmp/handed.fig"] = "old"
+        #expect(app.designChatTarget("/tmp/handed.fig")?.id == "next")
+        // A successor on another provider is still this session carrying on.
+        #expect(SessionHandoff.isRollover(from: old, to: next))
+    }
+
     @Test func projectScopeExcludesOtherProjectsFromFyiAndKeyboardOrder() {
         let sections = MapPrSections(rows: [row(1, watcher: "agent", needs: true), row(2),
             row(3, project: "/tmp/mobile", needs: true), row(4, project: "/tmp/juancode-worktrees/slot-01")], scope: .onMap, sort: .needsYou, project: "/tmp/juancode")

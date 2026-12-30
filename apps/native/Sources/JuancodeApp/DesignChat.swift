@@ -228,6 +228,7 @@ struct DesignChatPanel: View {
     @Binding var showingComments: Bool
     let threads: DesignThreads
     @State private var linking: String?
+    @State private var pickingHandoff = false
     @FocusState private var focus: String?
 
     private var store: DesignsStore { model.designs }
@@ -398,6 +399,7 @@ struct DesignChatPanel: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
+                    handoffArrival(s)
                     if visible.count < shownEntries.count {
                         Button { showAll = true } label: { Label("Earlier messages", systemImage: "chevron.right") }
                             .buttonStyle(.borderless).font(.system(size: 10.5)).foregroundStyle(.secondary)
@@ -443,6 +445,19 @@ struct DesignChatPanel: View {
                     proxy.scrollTo(picked, anchor: .center)
                 } else if let last = entries.last?.id { proxy.scrollTo(last, anchor: .bottom) }
             }
+        }
+    }
+
+    @ViewBuilder private func handoffArrival(_ s: SessionMeta) -> some View {
+        let previous = s.successorOf.flatMap { id in model.sessions.first { $0.id == id } }
+        if let line = SessionHandoff.arrivedLine(s, from: previous) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(line).foregroundStyle(.secondary)
+                if let id = s.successorOf, case let .succeeded(_, warnings) = model.handoffOutcomes[id], !warnings.isEmpty {
+                    Text("But " + warnings.joined(separator: "; ") + ".").foregroundStyle(.orange)
+                }
+            }
+            .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -564,7 +579,7 @@ struct DesignChatPanel: View {
                 Text("Not delivered").font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
                 Spacer()
                 Button("Retry") {
-                    guard let session = target else { return }
+                    guard let session = target, !model.handoffsInFlight.contains(session.id) else { return }
                     Task { await store.retry(path, e, to: session) }
                 }
                 .buttonStyle(.link).clickCursor()
@@ -693,11 +708,14 @@ struct DesignChatPanel: View {
     private func composer(_ s: SessionMeta) -> some View {
         let d = draft
         let n = d.pins.count
+        // A message now would reach a session about to sleep: the draft waits for its successor.
+        let handingOff = model.handoffsInFlight.contains(s.id)
         let send = {
-            guard let session = target, !draft.isEmpty else { return }
+            guard let session = target, !draft.isEmpty, !model.handoffsInFlight.contains(session.id) else { return }
             Task { await store.sendDraft(path, to: session) }
         }
         return VStack(alignment: .leading, spacing: 6) {
+            handoffState(s)
             if n > 0 {
                 HStack {
                     Text("Draft").foregroundStyle(WorkspaceTheme.accent)
@@ -717,17 +735,32 @@ struct DesignChatPanel: View {
                 .focused($focus, equals: "text")
                 .multilineSubmit(send)
             Divider()
+            Text("To \(s.title) · \(Providers.spec(for: s.provider).label)")
+                .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                .help("To \(s.title) · \(Providers.spec(for: s.provider).label)")
             HStack(spacing: 6) {
-                Text("To \(s.title) · \(s.provider.rawValue.capitalized)")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                    .help("To \(s.title) · \(s.provider.rawValue.capitalized)")
+                WorkspaceButton(role: .selected, action: { pickingHandoff = true }) {
+                    HStack(spacing: 4) {
+                        Text("Hand off")
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                    }
+                }
+                .disabled(handingOff)
+                .help("Continue this design in a new session, on the provider and model you pick")
+                .popover(isPresented: $pickingHandoff, arrowEdge: .top) {
+                    HandoffPicker(current: s.provider, providers: model.pickableProviders,
+                                  cancel: { pickingHandoff = false }) { choice in
+                        pickingHandoff = false
+                        model.handOffSession(s.id, as: choice)
+                    }
+                }
                 Spacer(minLength: 4)
                 Button(action: send) {
                     Label(sendLabel(d), systemImage: "arrow.up").labelStyle(.titleAndIcon).lineLimit(1)
                 }
                 .buttonStyle(WorkspaceButtonStyle(role: .primary))
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(d.isEmpty || target == nil)
+                .disabled(d.isEmpty || target == nil || handingOff)
                 .help("Send the pins and message as one turn (Return)")
             }
         }
@@ -735,6 +768,35 @@ struct DesignChatPanel: View {
         .workspaceField(isFocused: focus != nil)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(n > 0 ? WorkspaceTheme.accent.opacity(0.6)
                                                          : mapStyle ? Color.white.opacity(0.12) : Color.secondary.opacity(0.3)))
+    }
+
+    /// A handoff of the recipient that is running, was refused or has no answer yet.
+    @ViewBuilder private func handoffState(_ s: SessionMeta) -> some View {
+        switch model.handoffOutcomes[s.id] {
+        case .pending:
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("Handing off: \(s.title) is writing its note. Your draft stays; send it once the new session starts.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.system(size: 11)).foregroundStyle(WorkspaceTheme.inProgress)
+        case .refused(let why):
+            handoffProblem("Handoff refused: \(why)", color: .red, action: "Dismiss") { model.handoffOutcomes[s.id] = nil }
+        case .unknown(let why):
+            handoffProblem(why, color: .orange, action: "Check again") { model.reconcileHandoff(s.id) }
+        case .succeeded, nil:
+            EmptyView()
+        }
+    }
+
+    private func handoffProblem(_ text: String, color: Color, action: String, run: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // A refusal can carry the whole note.
+            Text(text).foregroundStyle(color).lineLimit(5).textSelection(.enabled).help(text)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action, action: run).buttonStyle(.link).clickCursor()
+        }
+        .font(.system(size: 11))
     }
 
     private func sendLabel(_ d: DesignDraft) -> String {
