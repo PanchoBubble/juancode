@@ -419,8 +419,8 @@ export async function turnPrompt(abs: string, e: OwnerEntry): Promise<string> {
         ? "Start with design_call get_jsx on the pinned frame or layer ids above."
         : "Start with design_call get_page_tree to find the frame, then get_jsx on it.",
     "Edit with render (replace_id), batch_update or set_text; do not call design_tools without a name (the full list is ~25 KB).",
-    `Make each change with design_call (path ${abs}, fromSessionId set to your session id, and pins: ["<comment id>"] naming the pin(s) the call addresses), so the owner sees each edit live and linked to its pin.`,
-    `Then call design_chat_reply once: {path: "${abs}", turn: ${e.turn}, fromSessionId, text: what you changed, pins: [{id: "<comment id>", status: "addressed" or "question", note}]}. Use "question" with the question as note when the owner must decide; do not resolve those comments yourself.`,
+    `Make each change with design_call (path ${abs}, fromSessionId set to ${e.to}, and pins: ["<comment id>"] naming the pin(s) the call addresses), so the owner sees each edit live and linked to its pin.`,
+    `Then call design_chat_reply once: {path: "${abs}", turn: ${e.turn}, fromSessionId: "${e.to}", text: what you changed, pins: [{id: "<comment id>", status: "addressed" or "question", note}]}. Use "question" with the question as note when the owner must decide; do not resolve those comments yourself.`,
   );
   return lines.join("\n");
 }

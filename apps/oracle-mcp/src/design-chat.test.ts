@@ -283,6 +283,13 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
     expect(thread!.nodeIds).toEqual([card]);
   });
 
+  it("the turn after a handoff names the new session to sign as", async () => {
+    const draft = await saveDraft(fig, { text: "Again", pins: [] });
+    const { prompt } = await sendTurn(fig, draft.id, "s-successor");
+    expect(prompt).toContain("fromSessionId set to s-successor");
+    expect(prompt).toContain('fromSessionId: "s-successor"');
+  });
+
   it("the chat survives a sidecar restart", async () => {
     const before = await getChat(fig);
     closeAllDesignDocs(); // a fresh sidecar: nothing in memory but the files

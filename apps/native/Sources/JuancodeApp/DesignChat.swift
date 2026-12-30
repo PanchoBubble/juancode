@@ -781,22 +781,12 @@ struct DesignChatPanel: View {
             }
             .font(.system(size: 11)).foregroundStyle(WorkspaceTheme.inProgress)
         case .refused(let why):
-            handoffProblem("Handoff refused: \(why)", color: .red, action: "Dismiss") { model.handoffOutcomes[s.id] = nil }
+            DesignHandoffProblem(text: "Handoff refused: \(why)", color: .red, action: "Dismiss") { model.handoffOutcomes[s.id] = nil }
         case .unknown(let why):
-            handoffProblem(why, color: .orange, action: "Check again") { model.reconcileHandoff(s.id) }
+            DesignHandoffProblem(text: why, color: .orange, action: "Check again") { model.reconcileHandoff(s.id) }
         case .succeeded, nil:
             EmptyView()
         }
-    }
-
-    private func handoffProblem(_ text: String, color: Color, action: String, run: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            // A refusal can carry the whole note.
-            Text(text).foregroundStyle(color).lineLimit(5).textSelection(.enabled).help(text)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(action, action: run).buttonStyle(.link).clickCursor()
-        }
-        .font(.system(size: 11))
     }
 
     private func sendLabel(_ d: DesignDraft) -> String {
@@ -829,5 +819,30 @@ struct DesignChatPanel: View {
         }
         .padding(.horizontal, 6).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? WorkspaceTheme.selection : Color.primary.opacity(0.04)))
+    }
+}
+
+/// A handoff that was refused or has no answer: what happened and the one thing to do about it.
+struct DesignHandoffProblem: View {
+    let text: String
+    let color: Color
+    let action: String
+    let run: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // A refusal can carry the whole note after a blank line: scroll it, never cut it off.
+            if text.contains("\n\n") {
+                ScrollView { message.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 140)
+            } else {
+                message.lineLimit(5).help(text)
+            }
+            Button(action, action: run).buttonStyle(.link).clickCursor()
+        }
+        .font(.system(size: 11))
+    }
+
+    private var message: some View {
+        Text(text).foregroundStyle(color).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 }
