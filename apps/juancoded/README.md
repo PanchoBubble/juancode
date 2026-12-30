@@ -609,6 +609,9 @@ untrusted plain metadata, including when `kind=permission` or `app=claude`.
 It never approves an action, changes queue readiness, or overrides transcript or
 screen-derived agent activity. Existing agent notifications remain unchanged.
 
+Which provider CLIs report natively, from which version, and what was verified:
+[program status provider compatibility](./docs/program-status-provider-compatibility.md).
+
 For example, run these in a juancode terminal (POSIX shell):
 
 ```sh
