@@ -41,6 +41,8 @@ struct AgentMapDenseList: View {
     @State private var dragging: String?
     @State private var landing: String?
     @State private var hovered: String?
+    @FocusState private var focusedMove: String?
+    @AccessibilityFocusState private var accessibleMove: String?
     @State private var editingRun: String?
 
     @Environment(AppModel.self) private var model
@@ -393,6 +395,7 @@ struct AgentMapDenseList: View {
                     Text("Context").frame(width: layout.context, alignment: .leading)
                     Text("Updated").frame(width: layout.updated, alignment: .leading)
                 }
+                .padding(.trailing, WorkspaceTheme.Metrics.iconTarget)
                 .padding(.leading, layout.status).font(.system(size: 13, weight: .medium)).foregroundStyle(WorkStyle.muted)
                 .frame(height: 38).overlay(alignment: .bottom) { separator }
             }
@@ -575,6 +578,7 @@ struct AgentMapDenseList: View {
             let open = isOpen(card)
             let showing = expanded.contains(card.id)
             let hovering = hovered == card.id
+            let working = card.sessions.contains(where: DenseMapList.isWorking)
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     Button { openSession(lead) } label: {
@@ -614,6 +618,24 @@ struct AgentMapDenseList: View {
                         context.frame(width: layout.context, alignment: .leading).allowsHitTesting(false)
                         age.frame(width: layout.updated, alignment: .leading).allowsHitTesting(false)
                     }
+                    Button {
+                        if working {
+                            if let target = killTarget(card) { killingCard = target }
+                        } else {
+                            move(card, past: true)
+                        }
+                    } label: {
+                        Image(systemName: "archivebox")
+                            .opacity(hovering || focusedMove == card.id || accessibleMove == card.id ? 1 : 0)
+                            .frame(width: WorkspaceTheme.Metrics.iconTarget, height: WorkspaceTheme.Metrics.iconTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(working && killTarget(card) == nil)
+                    .focused($focusedMove, equals: card.id)
+                    .accessibilityFocused($accessibleMove, equals: card.id)
+                    .help("Move to Past work")
+                    .accessibilityLabel("Move to Past work")
                 }
                 .font(.system(size: 14)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
                 .frame(height: layout.stacked ? 72 : 66)
@@ -637,6 +659,12 @@ struct AgentMapDenseList: View {
                     else if hovered == card.id { hovered = nil }
                 }
                 .contextMenu {
+                    if !working {
+                        Button("Move to Past work") { move(card, past: true) }
+                    }
+                    if let target = killTarget(card) {
+                        Button("Kill and Move to Past Work…", role: .destructive) { killingCard = target }
+                    }
                     moveActions(card, in: lanes)
                     Divider()
                     cardMenu(card, watched: watched, active: true)
@@ -806,18 +834,14 @@ struct AgentMapDenseList: View {
         }
         if active {
             if !card.children.isEmpty { Button("Browse all sessions") { browser = card } }
-            if !card.sessions.contains(where: DenseMapList.isWorking) {
-                Button("Move to Past work") { move(card, past: true) }
-            }
-            let live = card.sessions.flatMap { [$0.id] + $0.predecessors }.filter(model.isLive)
-            if !live.isEmpty {
-                Button("Kill and Move to Past Work…", role: .destructive) {
-                    killingCard = KillCard(card: card, sessions: live)
-                }
-            }
         } else if moved {
             Button("Move back to Active") { move(card, past: false) }
         }
+    }
+
+    private func killTarget(_ card: DenseMapList.Card) -> KillCard? {
+        let live = card.sessions.flatMap { [$0.id] + $0.predecessors }.filter(model.isLive)
+        return live.isEmpty ? nil : KillCard(card: card, sessions: live)
     }
 
     private func move(_ card: DenseMapList.Card, past: Bool) { model.moveCard(card, past: past) }
