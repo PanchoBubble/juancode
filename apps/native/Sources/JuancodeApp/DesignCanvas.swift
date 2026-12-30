@@ -16,17 +16,15 @@ struct DesignCanvasSwitch: View {
         let problem = model.designs.canvasProblem
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("View").font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
                 option("Pictures", on: !live || problem != nil) { live = false }
                     .help("A picture of each frame; click it to pin a comment")
                 option("Live canvas", on: live && problem == nil) { live = true }
                     .disabled(problem != nil)
                     .help(problem ?? "Edit the design by hand and watch agents' edits as they happen")
-                Spacer(minLength: 0)
-            }
-            if let problem {
-                Text(problem).font(.system(size: 10.5)).foregroundStyle(WorkspaceTheme.attention)
-                    .lineLimit(3).help(problem).textSelection(.enabled)
+                if let problem {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(WorkspaceTheme.attention)
+                        .help(problem).accessibilityLabel(problem)
+                }
             }
         }
         .task(id: model.designs.streaming) { await model.designs.checkCanvas() }

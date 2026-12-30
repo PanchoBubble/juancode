@@ -10,7 +10,39 @@ struct AgentMapDesignsPanel: View {
     @Binding var allProjects: Bool?
     /// The design chat's selected pin, shared with the canvas.
     @Binding var pin: String?
-    let showOnMap: (String) -> Void
+    let close: () -> Void
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Group {
+            if let shown = model.designs.shown {
+                DesignFrameViewer(shown: shown, pin: $pin, mapSessions: Set(onMap.keys), scope: $allProjects)
+                    .id(shown.path)
+            } else {
+                VStack(spacing: 0) {
+                    tabs
+                    DesignList(mapSessions: Set(onMap.keys), allProjects: $allProjects, hide: close)
+                }
+            }
+        }
+        .onAppear(perform: reconcileProject)
+        .onChange(of: model.agentMapProject) { _, _ in reconcileProject() }
+    }
+
+    private func reconcileProject() {
+        let store = model.designs
+        guard let project = model.agentMapProject, let shown = store.shown,
+              mainCheckoutFolder(project) != shown.project else { return }
+        store.shown = nil
+        store.selectedComment = nil
+        pin = nil
+    }
+}
+
+struct DesignList: View {
+    let mapSessions: Set<String>?
+    @Binding var allProjects: Bool?
+    let hide: () -> Void
     @Environment(AppModel.self) private var model
     @State private var collapsed: Set<String> = []
     @State private var search = ""
@@ -20,13 +52,18 @@ struct AgentMapDesignsPanel: View {
 
     var body: some View {
         let scoped = store.docs.filter { project, _ in
-            model.agentMapProject.map { mainCheckoutFolder($0) == project } ?? true
+            mapSessions == nil || (model.agentMapProject.map { mainCheckoutFolder($0) == project } ?? true)
         }
-        let mine = scoped.mapValues { $0.filter { owner($0) != nil } }.filter { !$0.value.isEmpty }
+        let mine = scoped.mapValues { docs in
+            docs.filter { doc in
+                guard let mapSessions, let id = model.designSessionId(doc.path) else { return false }
+                return mapSessions.contains(id)
+            }
+        }.filter { !$0.value.isEmpty }
         let mineCount = mine.values.reduce(0) { $0 + $1.count }
         let mineUnseen = store.seenState.unseenCount(in: mine)
         let allCount = scoped.values.reduce(0) { $0 + $1.count }
-        let all = allProjects ?? (mineCount == 0 || (mineUnseen == 0 && store.seenState.unseenCount(in: scoped) > 0))
+        let all = mapSessions == nil || (allProjects ?? (mineCount == 0 || (mineUnseen == 0 && store.seenState.unseenCount(in: scoped) > 0)))
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let docs = (all ? scoped : mine).mapValues { docs in
             docs.filter { doc in
@@ -39,86 +76,46 @@ struct AgentMapDesignsPanel: View {
             }
         }.filter { !$0.value.isEmpty }
         VStack(alignment: .leading, spacing: 0) {
-            tabs
-            HStack(spacing: 6) {
-                Text("Scope").font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
-                DesignScopeChip(title: "Edited on this map · \(mineCount)", on: !all) { allProjects = false }
-                DesignScopeChip(title: "All projects · \(allCount)", on: all) { allProjects = true }
-                Spacer(minLength: 4)
-                if store.seenState.unseenCount(in: docs) > 0 {
-                    Button("Mark shown scope seen") { store.markSeen(in: docs) }
-                        .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.accent).clickCursor()
-                        .help("Clear the New and Updated marks on the design docs in this scope")
-                }
-            }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            DesignCanvasSwitch().padding(.horizontal, 16).padding(.bottom, 10)
-            TextField("Search designs, pages and states", text: $search)
-                .textFieldStyle(.roundedBorder)
+            HStack {
+                Text("Designs").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button(action: hide) { Image(systemName: "sidebar.left") }
+                    .buttonStyle(.plain).help("Hide designs").accessibilityLabel("Hide designs")
+            }.frame(height: 46).padding(.horizontal, 12)
+            TextField("Search designs and states", text: $search)
+                .textFieldStyle(.roundedBorder).controlSize(.small)
                 .accessibilityLabel("Search designs, pages and states")
-                .padding(.horizontal, 16).padding(.bottom, 8)
-            VSplitView {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        if let error = store.error {
-                            note("Designs unavailable: \(error)")
-                        } else if !store.loaded {
-                            WorkspaceProgress(value: nil, label: "Loading designs").padding(8)
-                        } else if docs.isEmpty {
-                            note(!query.isEmpty ? "No matching designs." : all ? "No design docs. Put .fig files under <project>/designs/."
-                                     : "No session on this map has edited a design yet.")
-                        }
-                        ForEach(projects(docs), id: \.self) { project in projectSection(project, docs[project] ?? []) }
-                    }
-                    .padding(.horizontal, 10).padding(.bottom, 10)
-                }
-                .frame(minHeight: 80, idealHeight: store.shown == nil ? nil : 150, maxHeight: .infinity)
-                if let shown = store.shown {
-                    ScrollView { states(shown) }
-                        .frame(minHeight: 100, idealHeight: 190, maxHeight: .infinity)
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 6) {
-                            Text("DESIGN CHAT").font(.system(size: 10, weight: .semibold)).kerning(0.6)
-                                .foregroundStyle(WorkspaceTheme.secondary)
-                            if let s = model.designSessionId(shown.path).flatMap({ onMap[$0]?.title }) {
-                                Text("with \(s)").font(.system(size: 10.5)).foregroundStyle(WorkspaceTheme.secondary)
-                            }
-                        }
-                        .padding(.horizontal, 16).padding(.top, 12)
-                        DesignChatPanel(shown: shown, selected: $pin, mapStyle: true)
-                        Text(liveCanvas && store.canvasProblem == nil
-                            ? "Comment (top right of the canvas): click to pin, drag for a region · ⌘Z undo"
-                            : "click canvas: pin and type there · ← → states · esc cancels the pin, then returns to the map")
-                            .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
-                            .padding(.horizontal, 16).padding(.bottom, 10)
-                    }
-                    .frame(minHeight: 160, maxHeight: .infinity)
-                }
+                .padding(.horizontal, 9).padding(.bottom, 8)
+            if mapSessions != nil {
+                Menu {
+                    Button("Edited on this map · \(mineCount)") { allProjects = false }
+                    Button("All projects · \(allCount)") { allProjects = true }
+                } label: {
+                    Text(all ? "All projects · \(allCount)" : "Edited on this map · \(mineCount)")
+                }.controlSize(.small).padding(.horizontal, 8).accessibilityLabel("Scope")
             }
-            if store.shown == nil {
-                Text("pick a doc: it opens over the map, which stays where you left it")
-                    .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary)
-                    .padding(.horizontal, 16).padding(.bottom, 10)
+            if store.seenState.unseenCount(in: docs) > 0 {
+                Button("Mark shown scope seen") { store.markSeen(in: docs) }
+                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.accent)
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if let error = store.error {
+                        note("Designs unavailable: \(error)")
+                    } else if !store.loaded {
+                        WorkspaceProgress(value: nil, label: "Loading designs").padding(8)
+                    } else if docs.isEmpty {
+                        note(!query.isEmpty ? "No matching designs." : all ? "No design docs. Put .fig files under <project>/designs/."
+                                 : "No session on this map has edited a design yet.")
+                    }
+                    ForEach(projects(docs), id: \.self) { project in projectSection(project, docs[project] ?? []) }
+                }
+                .padding(.horizontal, 10).padding(.bottom, 10)
             }
         }
         .background(WorkspaceTheme.panel)
-        .overlay(alignment: .leading) { Rectangle().fill(WorkspaceTheme.border).frame(width: 1) }
-        .onAppear(perform: reconcileProject)
-        .onChange(of: model.agentMapProject) { _, _ in reconcileProject() }
-        .task(id: model.designProjects) { await store.poll(projects: model.designProjects) }
-    }
-
-    private func reconcileProject() {
-        guard let project = model.agentMapProject, let shown = store.shown,
-              mainCheckoutFolder(project) != shown.project else { return }
-        store.shown = nil
-        store.selectedComment = nil
-        pin = nil
-    }
-
-    /// The map session that last edited the doc (or is editing it now).
-    private func owner(_ doc: DesignDoc) -> String? {
-        model.designSessionId(doc.path)
+        .overlay(alignment: .trailing) { Rectangle().fill(WorkspaceTheme.border).frame(width: 1) }
     }
 
     /// Newest-changed project first.
@@ -165,8 +162,8 @@ struct AgentMapDesignsPanel: View {
             HStack(spacing: 6) {
                 Image(systemName: isShown ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .semibold)).foregroundStyle(WorkspaceTheme.secondary).frame(width: 10)
-                Text(doc.name).font(.system(size: 12, weight: isShown || isUnseen ? .semibold : .regular))
-                    .foregroundStyle(WorkspaceTheme.text).lineLimit(1).truncationMode(.middle)
+                Text((doc.name as NSString).deletingPathExtension).font(.system(size: 12, weight: isShown || isUnseen ? .semibold : .regular))
+                    .foregroundStyle(isShown ? WorkspaceTheme.accent : WorkspaceTheme.text).lineLimit(1).truncationMode(.middle)
                 if isUnseen {
                     HStack(spacing: 4) {
                         Circle().fill(WorkspaceTheme.accent).frame(width: 6, height: 6)
@@ -180,27 +177,29 @@ struct AgentMapDesignsPanel: View {
                     .accessibilityLabel(isNew ? "New design doc" : "Changed since you last opened it")
                 }
                 Spacer(minLength: 4)
-                Text(Date(timeIntervalSince1970: doc.mtimeMs / 1000), format: .relative(presentation: .named))
-                    .font(.system(size: 10.5)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
             }
-            .padding(.horizontal, 6).padding(.leading, 12).frame(height: 24).contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(isShown ? 0.07 : 0)))
+            .padding(.horizontal, 6).padding(.leading, 4).frame(height: 26).contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 6).fill(isShown ? WorkspaceTheme.selection : .clear))
         }
         .buttonStyle(.plain).clickCursor().help(doc.path)
         .accessibilityAddTraits(isShown ? .isSelected : [])
-        if isShown, let id = owner(doc), let s = onMap[id] {
-            HStack(spacing: 6) {
-                Circle().fill(WorkspaceTheme.secondary).frame(width: 8, height: 8)
-                Text("edited by \(s.title) · \(s.chain ?? "unchained")").font(.system(size: 11))
-                    .foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
-                Spacer(minLength: 4)
-                Button("Open session") {
-                    Task { if await model.reactivate(id) { showOnMap(id) } }
+        if isShown, let shown = store.shown {
+            ForEach(store.pages[doc.path] ?? []) { page in
+                ForEach(DesignScreen.group(page.frames)) { screen in
+                    let active = shown.screen.id == screen.id
+                    Button {
+                        if let first = screen.states.first { store.show(path: doc.path, frameId: first.id) }
+                    } label: {
+                        Label(screen.name, systemImage: active ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: active ? .semibold : .regular)).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 22).contentShape(Rectangle())
+                    }.buttonStyle(.plain).padding(.leading, 24).help(screen.name)
+                    if active, liveCanvas, store.canvasProblem == nil, screen.states.count > 1 {
+                        Text("STATES   ←  →").font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 36)
+                        ForEach(screen.states) { stateCard(shown, screen, $0) }
+                    }
                 }
-                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.accent).clickCursor()
-                    .help("Back to the map, travelled to \(s.title)")
             }
-            .padding(.leading, 36).padding(.trailing, 6).frame(height: 22)
         }
     }
 
@@ -213,73 +212,26 @@ struct AgentMapDesignsPanel: View {
         store.shown = ShownDesignFrame(project: project, path: doc.path, docName: doc.name, frame: frame, screen: screen)
     }
 
-    /// Every state of the open doc as a thumbnail; a click travels the canvas there.
-    private func states(_ shown: ShownDesignFrame) -> some View {
-        let screens = (store.pages[shown.path] ?? []).flatMap { DesignScreen.group($0.frames) }
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("STATES").font(.system(size: 10, weight: .semibold)).kerning(0.6).foregroundStyle(WorkspaceTheme.secondary)
-                Text("what each one looks like · click to travel there").font(.system(size: 10.5))
-                    .foregroundStyle(WorkspaceTheme.secondary)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(screens) { screen in
-                        ForEach(screen.states) { s in stateCard(shown, screen, s) }
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-    }
-
     private func stateCard(_ shown: ShownDesignFrame, _ screen: DesignScreen, _ s: DesignFrame) -> some View {
         let current = s.id == shown.frame.id
-        let pins = DesignChatPins.onCanvas(store.chats[shown.path] ?? [], draft: store.drafts[shown.path], frame: s.id)
-        return Button {
-            store.shown = ShownDesignFrame(project: shown.project, path: shown.path, docName: shown.docName, frame: s, screen: screen)
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
+        return Button { store.show(path: shown.path, frameId: s.id) } label: {
+            HStack(spacing: 7) {
                 DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: s.id,
                                                        scale: DesignRoutes.scale(fitting: 200, width: s.width),
                                                        version: store.frameVersion(shown.path, s.id)))
                     .aspectRatio(max(s.width, 1) / max(s.height, 1), contentMode: .fit)
-                    .frame(width: 70, height: 96)
-                    .background(Color.black.opacity(0.25))
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(screen.name).foregroundStyle(WorkspaceTheme.secondary)
-                    Text(screen.stateName(s)).fontWeight(current ? .semibold : .regular).foregroundStyle(WorkspaceTheme.text)
-                }
-                .font(.system(size: 10.5)).lineLimit(1).frame(width: 70, alignment: .leading)
-                .overlay(alignment: .bottomTrailing) {
-                    // The pins on this state, numbered as on the canvas and in the chat.
-                    HStack(spacing: -4) { ForEach(pins.prefix(2)) { DesignPinBadge(number: $0.number, state: $0.state) } }
-                }
+                    .frame(width: 30, height: 30)
+                Text(screen.stateName(s)).font(.system(size: 11)).lineLimit(1)
+                Spacer(minLength: 0)
             }
-            .padding(6).contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(current ? 0.08 : 0.03)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(current ? WorkspaceTheme.accent : Color.white.opacity(0.08),
-                                                                     lineWidth: current ? 1.5 : 1))
+            .padding(4).contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 6).fill(current ? WorkspaceTheme.selection : .clear))
         }
-        .buttonStyle(.plain).clickCursor()
-        .help("\(screen.name) / \(screen.stateName(s))")
-        .accessibilityLabel("\(screen.name), \(screen.stateName(s))" + (pins.isEmpty ? "" : ", \(pins.count) pin\(pins.count == 1 ? "" : "s")"))
-        .accessibilityAddTraits(current ? .isSelected : [])
+        .buttonStyle(.plain).clickCursor().padding(.leading, 26)
+        .help(screen.stateName(s)).accessibilityAddTraits(current ? .isSelected : [])
     }
 
     private func note(_ text: String) -> some View {
         Text(text).font(.system(size: 12)).foregroundStyle(WorkspaceTheme.secondary).padding(8)
-    }
-}
-
-private struct DesignScopeChip: View {
-    let title: String
-    let on: Bool
-    let action: () -> Void
-    var body: some View {
-        WorkspaceButton(role: on ? .selected : .secondary, action: action) {
-            Text(title).lineLimit(1)
-        }
-        .accessibilityAddTraits(on ? [.isSelected] : [])
     }
 }

@@ -1,25 +1,27 @@
 import JuancodeCore
 import SwiftUI
 
+/// One live collection per viewer, including the popover hosted in a separate window.
+@MainActor @Observable final class DesignThreads {
+    var items: [DesignFrameThread] = []
+    var loaded = false
+    var error: String?
+    var retry = 0
+}
+
 /// Uses the same stored threads as canvas pins, including threads created outside chat.
 struct DesignCommentsPanel: View {
     let shown: ShownDesignFrame
     @Binding var selected: String?
     @Environment(AppModel.self) private var model
-    @State private var threads: [DesignFrameThread] = []
+    let threads: DesignThreads
     private var replies: [String: String] { store.commentReplies[shown.path] ?? [:] }
     @State private var includeResolved = false
-    @State private var busy: Set<String> = []
+    private var busy: Set<String> { store.savingComments }
     @State private var error: String?
-    @State private var loaded = false
     @FocusState private var replying: String?
 
     private var store: DesignsStore { model.designs }
-    private var frames: [DesignFrame] { (store.pages[shown.path] ?? []).flatMap(\.frames) }
-    private var version: Double {
-        max(store.version(shown.path) ?? 0, frames.map { store.frameVersion(shown.path, $0.id) }.max() ?? 0)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -28,26 +30,29 @@ struct DesignCommentsPanel: View {
                 Toggle("Resolved", isOn: $includeResolved).toggleStyle(.checkbox).font(.system(size: 11))
             }
             .padding(.horizontal, 12).padding(.top, 8)
-            if let error {
+            if let error = error ?? threads.error {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(error).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.error)
-                    WorkspaceButton(action: { Task { await reload() } }) { Text("Refresh comments") }
+                    WorkspaceButton(action: { self.error = nil; threads.retry += 1 }) { Text("Refresh comments") }
                 }.padding(.horizontal, 12)
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if !loaded { WorkspaceProgress(value: nil, label: "Loading comments") }
-                    if loaded && error == nil && threads.filter({ includeResolved || !$0.comment.resolved }).isEmpty {
-                        Text("No open comments").font(.system(size: 12)).foregroundStyle(WorkspaceTheme.secondary)
-                    }
-                    ForEach(threads.filter { includeResolved || !$0.comment.resolved }) { thread in
-                        threadView(thread)
-                    }
-                }.padding(12)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if !threads.loaded { WorkspaceProgress(value: nil, label: "Loading comments") }
+                        if threads.loaded && error == nil && threads.error == nil && threads.items.filter({ includeResolved || !$0.comment.resolved }).isEmpty {
+                            Text("No open comments").font(.system(size: 12)).foregroundStyle(WorkspaceTheme.secondary)
+                        }
+                        ForEach(threads.items.filter { includeResolved || !$0.comment.resolved }) { thread in
+                            threadView(thread)
+                        }
+                    }.padding(12)
+                }
+                .onChange(of: store.selectedComment, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
+                }
+                .onChange(of: threads.items.map(\.id)) { if let id = store.selectedComment { proxy.scrollTo(id, anchor: .center) } }
             }
-        }
-        .task(id: "\(shown.path)|\(version)|\(frames.map(\.id).joined(separator: ","))") {
-            await reload()
         }
     }
 
@@ -82,43 +87,23 @@ struct DesignCommentsPanel: View {
             }
         }
         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        .background(WorkspaceTheme.field, in: RoundedRectangle(cornerRadius: 8))
+        .background(store.selectedComment == c.id ? WorkspaceTheme.selection : WorkspaceTheme.field,
+                    in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(store.selectedComment == c.id ? WorkspaceTheme.accent : WorkspaceTheme.border))
     }
 
     private func select(_ thread: DesignFrameThread) {
         store.show(path: shown.path, frameId: thread.frame.id)
         selected = DesignChatPins.sent(store.chats[shown.path] ?? [])[thread.comment.id]?.id
-        store.selectedComment = selected == nil ? thread.comment.id : nil
-    }
-
-    private func reload() async {
-        let path = shown.path
-        do {
-            var result: [DesignFrameThread] = []
-            for frame in frames {
-                let comments = try await store.comments(path: path, frame: frame.id)
-                result += comments.map { DesignFrameThread(frame: frame, comment: $0) }
-            }
-            guard !Task.isCancelled else { return }
-            threads = result
-            loaded = true
-            if error?.hasPrefix("Comments unavailable") == true { error = nil }
-        } catch {
-            if !Task.isCancelled { self.error = "Comments unavailable: \(error.localizedDescription)"; loaded = true }
-        }
+        store.selectedComment = thread.comment.id
     }
 
     private func update(_ thread: DesignFrameThread, reply: String? = nil, resolved: Bool? = nil) {
         let id = thread.comment.id, path = shown.path
-        guard busy.insert(id).inserted else { return }
         error = nil
         Task {
-            defer { busy.remove(id) }
             do {
                 try await store.updateComment(path: path, id: id, reply: reply, resolved: resolved)
-                if let reply, store.commentReplies[path]?[id] == reply { store.commentReplies[path]?[id] = nil }
-                await reload()
-                await store.loadChat(path)
             } catch { self.error = "Comment not saved: \(error.localizedDescription)" }
         }
     }

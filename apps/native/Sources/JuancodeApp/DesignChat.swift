@@ -225,7 +225,8 @@ struct DesignChatPanel: View {
     /// as a bubble, pins as chips with their state, a plain message box. Elsewhere unchanged.
     var mapStyle = false
     @State private var showAll = false
-    @State private var showingComments = false
+    @Binding var showingComments: Bool
+    let threads: DesignThreads
     @State private var linking: String?
     @FocusState private var focus: String?
 
@@ -249,14 +250,23 @@ struct DesignChatPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if mapStyle, let session = docSession {
+                HStack {
+                    Text("DESIGN CHAT").fontWeight(.semibold)
+                    Text("with \(session.title)").lineLimit(1)
+                }.font(.system(size: 10.5)).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 10)
+            }
             HStack(spacing: 6) {
                 WorkspaceButton(role: showingComments ? .quiet : .selected, action: { showingComments = false }) { Text("Chat") }
                 WorkspaceButton(role: showingComments ? .selected : .quiet, action: { showingComments = true }) { Text("Comments") }
+                if let id = store.selectedComment, let pin = refs[id] {
+                    Text("Pin #\(pin.number) \(pin.state)").font(.caption).foregroundStyle(WorkspaceTheme.accent)
+                }
                 Spacer(minLength: 0)
-            }.padding(10)
+            }.padding(.horizontal, 10).frame(height: 46)
             Divider()
             if showingComments {
-                DesignCommentsPanel(shown: shown, selected: $selected).id(path)
+                DesignCommentsPanel(shown: shown, selected: $selected, threads: threads).id(path)
             } else if let session = target {
                 if !mapStyle {
                     header(session.meta)
@@ -271,8 +281,7 @@ struct DesignChatPanel: View {
         .tint(WorkspaceTheme.accent)
         .foregroundStyle(WorkspaceTheme.text)
         .background(WorkspaceTheme.panel)
-        .onChange(of: store.canvasPicks) {
-            showingComments = false
+        .onChange(of: selected) {
             if let id = selected?.split(separator: "|").first.map(String.init),
                entries.suffix(20).contains(where: { $0.id == id }) == false { showAll = true }
         }
@@ -617,6 +626,7 @@ struct DesignChatPanel: View {
 
     private func select(_ id: String, _ frameId: String) {
         selected = id
+        store.selectedComment = refs.first { $0.value.id == id }?.key
         if frameId != shown.frame.id { store.show(path: path, frameId: frameId) }
     }
 
@@ -708,7 +718,9 @@ struct DesignChatPanel: View {
                 .multilineSubmit(send)
             Divider()
             HStack(spacing: 6) {
-                recipientMenu
+                Text("To \(s.title) · \(s.provider.rawValue.capitalized)")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    .help("To \(s.title) · \(s.provider.rawValue.capitalized)")
                 Spacer(minLength: 4)
                 Button(action: send) {
                     Label(sendLabel(d), systemImage: "arrow.up").labelStyle(.titleAndIcon).lineLimit(1)
@@ -755,32 +767,5 @@ struct DesignChatPanel: View {
         }
         .padding(.horizontal, 6).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? WorkspaceTheme.selection : Color.primary.opacity(0.04)))
-    }
-
-    /// The visible choice of who gets the turn; the design's own session comes first.
-    private var recipientMenu: some View {
-        HStack(spacing: 4) {
-            Text("To").foregroundStyle(.secondary)
-            Menu {
-                ForEach(candidates, id: \.id) { s in
-                    Button(s.id == docSession?.id ? "\(s.title) (this design's session)" : s.title) {
-                        Task { await store.link(path, to: s.id) }
-                    }
-                }
-                if candidates.isEmpty { Text("No running session in this project") }
-                Divider()
-                Menu("New session for this design") {
-                    ForEach(ProviderId.allCases, id: \.self) { provider in
-                        Button(provider.rawValue) { startSession(provider: provider) }
-                    }
-                }
-            } label: {
-                Text(target?.meta.title ?? "Choose a session").lineLimit(1).truncationMode(.tail)
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize(horizontal: false, vertical: true)
-            .help("The session the message goes to")
-            .accessibilityLabel("Send to")
-        }
-        .font(.system(size: 11))
     }
 }

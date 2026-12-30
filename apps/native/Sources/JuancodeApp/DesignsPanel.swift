@@ -47,7 +47,12 @@ final class DesignsStore {
     /// Docs the user opened inside a folder; they start collapsed too.
     var expandedDocs: Set<String> = []
     /// Any navigation clears it (`AppModel.beginNavigationChange`).
-    var shown: ShownDesignFrame? { didSet { if let path = shown?.path { markSeen(path) } } }
+    var shown: ShownDesignFrame? {
+        didSet {
+            if oldValue?.path != shown?.path { selectedComment = nil }
+            if let path = shown?.path { markSeen(path) }
+        }
+    }
     private static let seenKey = "designs.seenMtimeMs"
     private static let baselinedKey = "designs.baselinedProjects"
     private static let hashesKey = "designs.seenContentHashes"
@@ -80,8 +85,8 @@ final class DesignsStore {
     var drafts: [String: DesignDraft] = [:]
     var commentReplies: [String: [String: String]] = [:]
     var selectedComment: String?
-    /// Bumped by a click on a chat pin on the live canvas, so the chat comes to the front.
-    var canvasPicks = 0
+    private(set) var commentRevision = 0
+    var savingComments: Set<String> = []
     var chatErrors: [String: String] = [:]
     @ObservationIgnored private var fetchedAt: [String: Double] = [:]
     /// The mtime each doc was last known at, by an event or a listing.
@@ -364,7 +369,12 @@ final class DesignsStore {
         var body: [String: Any] = ["path": path, "id": id]
         body["reply"] = reply
         body["resolved"] = resolved
+        guard savingComments.insert(id).inserted else { return }
+        defer { savingComments.remove(id) }
         try await post(DesignRoutes.updateComment(base), body)
+        if let reply, commentReplies[path]?[id] == reply { commentReplies[path]?[id] = nil }
+        commentRevision += 1
+        await loadChat(path)
     }
 
     /// The owner links the doc to a session (juancode-khpn.7): it gets the doc's messages now,
@@ -414,28 +424,29 @@ private struct DesignsFailure: LocalizedError {
 
 /// A frame large in the main area, re-rendered when an edit touches it, with the design
 /// chat's pins over it (juancode-r9e3.7): click for a pin or drag a box to add one to the
-/// draft. One inspector on the right (juancode-gokx) holds what the frame is, its states
-/// and the chat with the session working on the doc. The image is exactly the frame's
+/// draft. Both entry points use the same list, canvas and conversation. The image is the frame's
 /// aspect ratio, so frame coordinates map onto it linearly.
 struct DesignFrameViewer: View {
     @Environment(AppModel.self) private var model
     let shown: ShownDesignFrame
-    /// Threads made outside the chat (OpenPencil, an agent's add_comment), still open.
-    @State private var comments: [DesignComment] = []
-    /// The same for every frame of the doc, which the live canvas shows at once.
-    @State private var allThreads: [DesignFrameThread] = []
+    @State private var threads = DesignThreads()
+    @State private var showingComments = false
+    private var comments: [DesignComment] {
+        threads.items.filter { $0.frame.id == shown.frame.id }.map(\.comment)
+    }
     /// Where on the live canvas the composer or a thread opens.
     @State private var canvasAnchor: CGPoint?
     @State private var dragging: (CGPoint, CGPoint)?
     @State private var openThread: String?
-    @State private var replyText = ""
     /// The pin selected on the canvas or in the chat ("<message id>|<key>").
     @State private var ownPin: String?
-    /// Over the agents map the chat lives in the map's Designs panel (juancode-l4im.42), which
-    /// shares the selected pin through this binding; the inspector is the map's then.
     var pin: Binding<String?>? = nil
-    var inspectorShown = true
-    @AppStorage("designs.inspector.width") private var inspectorWidth = 320.0
+    var mapSessions: Set<String>? = nil
+    var scope: Binding<Bool?> = .constant(nil)
+    @AppStorage("designs.showList") private var viewerList = true
+    @AppStorage("agentMap.designs.showList") private var mapList = false
+    @State private var overlayList = false
+
     private var selectedPin: String? {
         get { pin?.wrappedValue ?? ownPin }
         nonmutating set { if let pin { pin.wrappedValue = newValue } else { ownPin = newValue } }
@@ -443,7 +454,6 @@ struct DesignFrameViewer: View {
     /// The draft pin whose composer is open on the canvas, by key.
     @State private var composing: String?
     @State private var status: String?
-    @State private var reloads = 0
     @State private var confirming: ConfirmDelete?
     /// Relative to the fitted frame; `pan` moves its top-left corner (juancode-nhxm).
     @State private var zoom: CGFloat = 1
@@ -483,75 +493,53 @@ struct DesignFrameViewer: View {
 
     var body: some View {
         let f = shown.frame
-        let version = store.version(shown.path) ?? 0
+        let frames = live || showingComments ? docFrames : [f]
         GeometryReader { outer in
-            let bounds = AgentMapPanelWidth.prsWidthBounds(in: outer.size.width, besideSession: true)
-            let width = AgentMapPanelWidth.prsWidth(inspectorWidth, in: outer.size.width, besideSession: true)
-            HStack(spacing: 0) {
-                GeometryReader { geo in
-                    if live {
-                        DesignCanvasPane(base: store.base, doc: shown.path, frame: f.id, touch: canvasTouch, fit: canvasFits,
-                                         marks: canvasMarks, onEvent: canvasEvent)
-                            .overlay(alignment: .topLeading) { canvasPopover }
-                    } else if model.showingAgentMap {
-                        docCanvas(geo.size)
-                    } else if let ref = reference {
-                        // Both fitted at one scale, so a spacing change reads at its true size.
-                        let pane = CGSize(width: max((geo.size.width - 1) / 2, 1), height: max(geo.size.height - Self.labelHeight, 1))
-                        let k = min(fitScale(ref, in: pane), fitScale(f, in: pane))
-                        HStack(spacing: 0) {
-                            paneColumn(ref, label: "Reference", pane: pane, k: k, active: false)
-                            Divider()
-                            paneColumn(f, label: "Comment here", pane: pane, k: k, active: true)
+            let listWidth: CGFloat = 184
+            let chatWidth: CGFloat = 320
+            let canvasMinimum: CGFloat = 480
+            let minimum = canvasMinimum + chatWidth
+            // The future Projects/Components rail adds 64 to the list width here.
+            let fits = outer.size.width >= minimum + listWidth
+            let preference = mapSessions == nil ? $viewerList : $mapList
+            let visible = fits ? preference.wrappedValue : overlayList
+            ScrollView(outer.size.width < minimum ? .horizontal : []) {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        header(showList: visible ? nil : {
+                            if fits { preference.wrappedValue = true } else { overlayList = true }
+                        })
+                        Divider()
+                        if mapSessions != nil { mapBar }
+                        surface
+                        if !live, shown.screen.states.count > 1 { stateStrip }
+                        if let message = status ?? (showingComments ? nil : threads.error) {
+                            Text(message).font(.caption).padding(6)
                         }
-                        .overlay(alignment: .bottom) {
-                            zoomPill(linked: true) { factor in
-                                zoomAbout(CGPoint(x: pane.width / 2, y: pane.height / 2), by: factor,
-                                          origin: origin(f, in: pane, k: k))
-                            }
-                            .padding(12)
-                        }
-                    } else {
-                        let k = fitScale(f, in: geo.size)
-                        framePane(f, size: geo.size, k: k, active: true, version: version)
-                            .overlay(alignment: .bottomTrailing) {
-                                if !fittedView {
-                                    zoomPill(linked: false) { factor in
-                                        zoomAbout(CGPoint(x: geo.size.width / 2, y: geo.size.height / 2), by: factor,
-                                                  origin: origin(f, in: geo.size, k: k))
-                                    }
-                                    .padding(12)
-                                }
-                            }
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .top) { editingBanner.padding(.top, 12) }
-                .overlay(alignment: .topLeading) { if model.showingAgentMap { mapBar.padding(12) } }
-                .overlay(alignment: .bottomLeading) { if model.showingAgentMap { mapEscHint.padding(12) } }
-                .background(Color.black.opacity(0.25))
-                // ⌘0 fits even while the pill is hidden.
-                .background {
-                    Button("Fit") { zoom = 1; pan = .zero; docCamera = nil; canvasFits += 1 }
-                        .keyboardShortcut("0", modifiers: .command)
-                        .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
-                }
-                if inspectorShown {
-                    Divider()
-                    inspector.frame(width: width)
-                        .overlay(alignment: .leading) {
-                            DragResizeHandle(axis: .vertical,
-                                             value: Binding(get: { width }, set: { inspectorWidth = $0 }),
-                                             min: bounds.lowerBound, max: bounds.upperBound, previewOnly: true)
-                                .offset(x: -7)
+                    .frame(minWidth: canvasMinimum, maxWidth: .infinity)
+                    .padding(.leading, visible && fits ? listWidth : 0)
+                    .overlay(alignment: .leading) {
+                        if visible {
+                            DesignList(mapSessions: mapSessions, allProjects: scope) {
+                                preference.wrappedValue = false
+                                overlayList = false
+                            }
+                            .frame(width: listWidth)
+                            .shadow(radius: fits ? 0 : 8)
+                            .padding(.top, fits ? 0 : 47)
                         }
-                } else {
-                    // The inspector's Esc, which the map's panel does not carry: back to the map.
-                    Button("Close") { store.shown = nil }
-                        .keyboardShortcut(.cancelAction)
-                        .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+                    }
+                    DesignChatPanel(shown: shown, selected: Binding(get: { selectedPin }, set: { selectedPin = $0 }),
+                                    mapStyle: mapSessions != nil, showingComments: $showingComments,
+                                    threads: threads)
+                        .frame(width: chatWidth, height: outer.size.height, alignment: .top)
+                        .overlay(alignment: .leading) { Divider() }
                 }
+                .frame(width: max(minimum, outer.size.width), height: outer.size.height)
             }
+            .onChange(of: fits) { overlayList = false }
+            .onChange(of: f.id) { overlayList = false }
         }
         .background(WorkspaceTheme.panel)
         .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -563,42 +551,94 @@ struct DesignFrameViewer: View {
         }
         // shortcut: one request per frame on each change; ask the sidecar for the doc's threads at
         // once if docs grow past a few dozen frames.
-        .task(id: live ? "\(shown.path)|\(threadsVersion)|\(reloads)|\(docFrames.map(\.id))" : "") {
-            guard live else { return }
-            await Nap.ms(300) // a burst of edits asks once
-            var found: [DesignFrameThread] = []
-            for frame in docFrames {
-                guard !Task.isCancelled,
-                      let list = try? await store.comments(path: shown.path, frame: frame.id) else { return }
-                found += list.map { DesignFrameThread(frame: frame, comment: $0) }
+        .task(id: "\(threadsVersion)|\(store.commentRevision)|\(threads.retry)|\(frames.map(\.id))") {
+            if live { await Nap.ms(300) }
+            do {
+                var found: [DesignFrameThread] = []
+                for frame in frames {
+                    try Task.checkCancellation()
+                    let list = try await store.comments(path: shown.path, frame: frame.id)
+                    found += list.map { DesignFrameThread(frame: frame, comment: $0) }
+                }
+                try Task.checkCancellation()
+                threads.items = found
+                threads.error = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                threads.error = "Comments unavailable: \(error.localizedDescription)"
             }
-            allThreads = found
+            threads.loaded = true
         }
         // juancode-rr1a: the viewer keeps the doc list polled itself, so an agent's edit
         // or resolve re-renders it with the rail hidden too.
         .task(id: model.designProjects) { await store.poll(projects: model.designProjects) }
         // Same-size states keep the view, so they compare at the same spot.
         // Compare belongs to one screen; entering or leaving it refits.
-        .onChange(of: shown.path) { canvasAnchor = nil; allThreads = [] }
+        .onChange(of: shown.path) { canvasAnchor = nil; threads.items = [] }
         // Once its composer or thread closes, a later one must not open at the old spot.
         .onChange(of: composing == nil && openThread == nil) { _, closed in if closed { canvasAnchor = nil } }
         .onChange(of: "\(shown.path)|\(shown.screen.id)") { comparing = false; referenceId = nil }
         .onChange(of: comparing) { zoom = 1; pan = .zero }
+        .onChange(of: live) { canvasAnchor = nil; openThread = nil; composing = nil }
         .onChange(of: store.selectedComment) { _, id in
-            if let id, comments.contains(where: { $0.id == id }) { openThread = id; replyText = "" }
+            if !live { openThread = id }
         }
         .onChange(of: f.id) { old, _ in
             if shown.screen.states.first(where: { $0.id == old }).map({ $0.width != f.width || $0.height != f.height }) ?? true {
                 zoom = 1; pan = .zero
             }
         }
-        .task(id: "\(shown.path)|\(f.id)|\(version)|\(reloads)") {
-            do {
-                comments = try await store.comments(path: shown.path, frame: f.id)
-                if let id = store.selectedComment, comments.contains(where: { $0.id == id }) { openThread = id }
-            } catch {
-                if !Task.isCancelled { status = "Comments unavailable: \(error.localizedDescription)" }
+    }
+
+    private var surface: some View {
+        let f = shown.frame
+        let version = store.version(shown.path) ?? 0
+        return GeometryReader { geo in
+            if live {
+                DesignCanvasPane(base: store.base, doc: shown.path, frame: f.id, touch: canvasTouch, fit: canvasFits,
+                                 marks: canvasMarks, onEvent: canvasEvent)
+                    .overlay(alignment: .topLeading) { canvasPopover }
+            } else if mapSessions != nil, reference == nil {
+                docCanvas(geo.size)
+            } else if let ref = reference {
+                // Both fitted at one scale, so a spacing change reads at its true size.
+                let pane = CGSize(width: max((geo.size.width - 1) / 2, 1), height: max(geo.size.height - Self.labelHeight, 1))
+                let k = min(fitScale(ref, in: pane), fitScale(f, in: pane))
+                HStack(spacing: 0) {
+                    paneColumn(ref, label: "Reference", pane: pane, k: k, active: false)
+                    Divider()
+                    paneColumn(f, label: "Comment here", pane: pane, k: k, active: true)
+                }
+                .overlay(alignment: .bottom) {
+                    zoomPill(linked: true) { factor in
+                        zoomAbout(CGPoint(x: pane.width / 2, y: pane.height / 2), by: factor,
+                                  origin: origin(f, in: pane, k: k))
+                    }
+                    .padding(12)
+                }
+            } else {
+                let k = fitScale(f, in: geo.size)
+                framePane(f, size: geo.size, k: k, active: true, version: version)
+                    .overlay(alignment: .bottomTrailing) {
+                        if !fittedView {
+                            zoomPill(linked: false) { factor in
+                                zoomAbout(CGPoint(x: geo.size.width / 2, y: geo.size.height / 2), by: factor,
+                                          origin: origin(f, in: geo.size, k: k))
+                            }
+                            .padding(12)
+                        }
+                    }
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) { editingBanner.padding(.top, 12) }
+        .overlay(alignment: .bottomLeading) { if mapSessions != nil { mapEscHint.padding(12) } }
+        .background(Color.black.opacity(0.25))
+        // ⌘0 fits even while the pill is hidden.
+        .background {
+            Button("Fit") { zoom = 1; pan = .zero; docCamera = nil; canvasFits += 1 }
+                .keyboardShortcut("0", modifiers: .command)
+                .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
     }
 
@@ -674,64 +714,61 @@ struct DesignFrameViewer: View {
         .clickCursor()
     }
 
-    // MARK: Inspector
+    // MARK: Canvas header and picture states
 
-    private var inspector: some View {
+    private func header(showList: (() -> Void)?) -> some View {
         let f = shown.frame
         let states = shown.screen.states
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(states.count > 1 ? shown.screen.name : f.name)
-                        .font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Text("\(shown.docName) · \(Int(f.width)) × \(Int(f.height))")
-                        .font(.system(size: 9.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
-                        .help("\(URL(fileURLWithPath: shown.project).lastPathComponent) › \(shown.path)")
-                }
-                Spacer(minLength: 0)
-                Menu {
-                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: shown.path)]) }
-                    Divider()
-                    Button("Move \(shown.docName) to Trash…", role: .destructive) { confirming = .doc }
-                    Button(states.count > 1 ? "Delete \u{201C}\(shown.screen.name)\u{201D} and its states…"
-                                            : "Delete \u{201C}\(shown.screen.name)\u{201D}…", role: .destructive) { confirming = .screen }
-                } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("More actions").accessibilityLabel("More actions")
-                Button { store.shown = nil } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless)
-                    .keyboardShortcut(.cancelAction)
-                    .help("Close (Esc)").clickCursor()
-                    .accessibilityLabel("Close design frame")
+        return HStack(spacing: 8) {
+            WorkspaceButton(action: { model.openAgentMap() }) { Label("Map", systemImage: "arrow.left") }
+                .help("Back to the agents map (Esc)").keyboardShortcut(.cancelAction)
+            if let showList {
+                Button(action: showList) { Image(systemName: "sidebar.left") }
+                    .buttonStyle(.plain).accessibilityLabel("Show designs").help("Show designs")
             }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 10).frame(height: 40)
-            Divider().padding(.top, 4)
-            DesignCanvasSwitch().padding(.horizontal, 10).padding(.vertical, 8)
-            Divider()
-            if states.count > 1 {
-                sectionHeader("STATES") {
-                    Text("← →").font(.system(size: 10)).foregroundStyle(.tertiary).help("Switch state (← →)")
-                    // The whole-doc canvas already lays the states side by side.
-                    if !model.showingAgentMap, !live {
-                        Button(comparing ? "End compare" : "Compare") { comparing.toggle() }
-                            .controlSize(.small).clickCursor()
-                            .help(comparing ? "Back to the single view of this state"
-                                            : "Show another state beside this one, zoomed together")
-                    }
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) { ForEach(states) { s in stateCard(s, current: s == f) } }
-                        .padding(.horizontal, 10).padding(.bottom, 8)
-                }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(f.name)
+                    .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text("\(shown.docName) · \(Int(f.width)) × \(Int(f.height))")
+                    .font(.system(size: 9.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                    .help("\(URL(fileURLWithPath: shown.project).lastPathComponent) › \(shown.path)")
+            }
+            Spacer(minLength: 0)
+            DesignCanvasSwitch().fixedSize()
+            Menu {
+                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: shown.path)]) }
                 Divider()
+                Button("Move \(shown.docName) to Trash…", role: .destructive) { confirming = .doc }
+                Button(states.count > 1 ? "Delete \u{201C}\(shown.screen.name)\u{201D} and its states…"
+                                        : "Delete \u{201C}\(shown.screen.name)\u{201D}…", role: .destructive) { confirming = .screen }
+            } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("More actions").accessibilityLabel("More actions")
+            Button { store.shown = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .help("Close").clickCursor()
+                .accessibilityLabel("Close design frame")
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 10).frame(height: 46)
+    }
+
+    private var stateStrip: some View {
+        let states = shown.screen.states
+        return VStack(spacing: 0) {
+            Divider()
+            sectionHeader("STATES") {
+                Text("← →").font(.system(size: 10)).foregroundStyle(.tertiary).help("Switch state (← →)")
+                Button(comparing ? "End compare" : "Compare") { comparing.toggle() }
+                    .controlSize(.small).clickCursor()
+                    .help(comparing ? "Back to the single view of this state"
+                                    : "Show another state beside this one, zoomed together")
             }
-            DesignChatPanel(shown: shown, selected: Binding(get: { selectedPin }, set: { selectedPin = $0 }))
-            if let status {
-                Text(status).font(.system(size: 10.5)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 6)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) { ForEach(states) { s in stateCard(s, current: s == shown.frame) } }
+                    .padding(.horizontal, 10).padding(.bottom, 8)
             }
         }
-        .background(WorkspaceTheme.panel)
     }
 
     /// A state as a small render over its name: what it looks like before opening it.
@@ -769,8 +806,6 @@ struct DesignFrameViewer: View {
     private var mapBar: some View {
         let owner = model.designSessionId(shown.path).flatMap { id in model.sessions.first { $0.id == id } }
         return HStack(spacing: 8) {
-            WorkspaceButton(action: { store.shown = nil }) { Label("Map", systemImage: "arrow.left") }
-                .help("Back to the agents map (Esc)").accessibilityLabel("Back to the agents map")
             Text("Designs › \(URL(fileURLWithPath: shown.project).lastPathComponent) ›").foregroundStyle(.secondary)
             Text(shown.docName).fontWeight(.semibold)
             if let owner {
@@ -789,16 +824,14 @@ struct DesignFrameViewer: View {
             }
         }
         .font(.system(size: 11.5)).lineLimit(1)
-        .padding(.horizontal, 6).frame(height: 30)
-        .background(RoundedRectangle(cornerRadius: 8).fill(.regularMaterial))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+        .padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading).frame(height: 28)
         .clickCursor()
     }
 
     private var mapEscHint: some View {
         HStack(spacing: 6) {
             Text("esc").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
-            Text("back to the agents map, exactly where you left it")
+            Text("back to the agents map")
         }
         .font(.system(size: 11)).foregroundStyle(.secondary)
         .padding(.horizontal, 10).frame(height: 24)
@@ -961,7 +994,7 @@ struct DesignFrameViewer: View {
     }
     /// Open threads made outside the chat, numbered within their frame as the picture view does.
     private var liveThreads: [(number: Int, thread: DesignFrameThread)] {
-        let open = allThreads.filter { !$0.comment.resolved && !chatComments.contains($0.comment.id) }
+        let open = threads.items.filter { !$0.comment.resolved && !chatComments.contains($0.comment.id) }
         return Dictionary(grouping: open, by: \.frame.id).values.flatMap { $0.enumerated().map { ($0 + 1, $1) } }
     }
 
@@ -982,28 +1015,34 @@ struct DesignFrameViewer: View {
             openThread = nil
             composing = nil
             if let p = livePins.first(where: { $0.id == id }) {
-                if p.entryId != nil { canvasAnchor = nil } // the chat shows it; nothing opens here
-                selectedPin = id
-                if p.entryId == nil { composing = p.pin.key } else { store.canvasPicks += 1 }
+                pick(p)
             } else {
                 selectedPin = nil
                 store.selectedComment = id
                 openThread = id
-                replyText = ""
             }
         }
+    }
+
+    private func pick(_ p: DesignPinRef) {
+        selectedPin = p.id
+        store.selectedComment = p.pin.commentId
+        openThread = p.pin.commentId
+        composing = p.entryId == nil ? p.pin.key : nil
     }
 
     /// The draft pin's composer or a thread's replies, at the spot on the canvas.
     @ViewBuilder private var canvasPopover: some View {
         if let at = canvasAnchor {
             let draft = livePins.first { $0.entryId == nil && $0.pin.key == composing }
-            let thread = liveThreads.first { $0.thread.id == openThread }
+            let thread = threads.items.first { $0.id == openThread }
+            let number = livePins.first { $0.id == selectedPin }?.number
+                ?? liveThreads.first { $0.thread.id == openThread }?.number
             Color.clear.frame(width: 1, height: 1)
                 .popover(isPresented: Binding(get: { draft != nil || thread != nil },
                                               set: { if !$0 { canvasAnchor = nil; composing = nil; openThread = nil } }),
                          arrowEdge: .trailing) {
-                    if let draft { pinComposer(draft) } else if let thread { self.thread(thread.thread.comment, number: thread.number) }
+                    if let draft { pinComposer(draft) } else if let thread, let number { self.thread(thread.comment, number: number) }
                 }
                 .position(x: at.x, y: at.y)
                 .allowsHitTesting(false)
@@ -1140,17 +1179,21 @@ struct DesignFrameViewer: View {
             Color.clear.allowsHitTesting(false)
             ForEach(pins) { p in
                 Button {
-                    selectedPin = p.id
-                    if p.entryId == nil { composing = p.pin.key }
+                    pick(p)
                 } label: {
                     DesignPinBadge(number: p.number, state: p.state, selected: selectedPin == p.id)
                 }
                 .buttonStyle(.plain).clickCursor()
                 .help(p.pin.text)
-                .popover(isPresented: Binding(get: { p.entryId == nil && composing == p.pin.key },
-                                              set: { if !$0, composing == p.pin.key { composing = nil } }),
-                         arrowEdge: .trailing) {
-                    pinComposer(p)
+                .popover(isPresented: Binding(get: {
+                    if p.entryId == nil { return composing == p.pin.key }
+                    return comments.contains { $0.id == openThread && $0.id == p.pin.commentId }
+                }, set: { visible in
+                    if !visible, composing == p.pin.key { composing = nil }
+                    if !visible, openThread == p.pin.commentId { openThread = nil }
+                }), arrowEdge: .trailing) {
+                    if p.entryId == nil { pinComposer(p) }
+                    else if let c = comments.first(where: { $0.id == p.pin.commentId }) { thread(c, number: p.number) }
                 }
                 .position(x: o.x + p.pin.region.x * k, y: o.y + p.pin.region.y * k)
             }
@@ -1162,7 +1205,7 @@ struct DesignFrameViewer: View {
 
     /// A thread made outside the chat: an orange badge opening it in a popover.
     private func marker(_ c: DesignComment, number: Int) -> some View {
-        Button { openThread = c.id; replyText = "" } label: {
+        Button { selectedPin = nil; store.selectedComment = c.id; openThread = c.id } label: {
             Text("\(number)").font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(.white)
                 .frame(minWidth: 18, minHeight: 18)
                 .background(Circle().fill(Color.orange))
@@ -1181,44 +1224,7 @@ struct DesignFrameViewer: View {
     // MARK: Threads
 
     private func thread(_ c: DesignComment, number: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("#\(number)").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
-                if c.resolved { Text("Resolved").font(.system(size: 10.5)).foregroundStyle(.green) }
-                Spacer()
-            }
-            entry(c.author, c.text)
-            ForEach(c.replies) { entry($0.author, $0.text) }
-            if !c.nodeIds.isEmpty {
-                Text("Layers: \(c.nodeIds.joined(separator: ", "))")
-                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
-                    .lineLimit(2).textSelection(.enabled)
-            }
-            HStack(spacing: 6) {
-                TextField("Reply", text: $replyText, axis: .vertical)
-                    .lineLimit(1...5).textFieldStyle(.plain)
-                    .multilineSubmit { update(c.id, reply: replyText) }
-                Button { update(c.id, resolved: !c.resolved) } label: {
-                    Image(systemName: c.resolved ? "arrow.uturn.backward" : "checkmark")
-                }
-                .help(c.resolved ? "Reopen" : "Resolve").accessibilityLabel(c.resolved ? "Reopen" : "Resolve")
-                Button { update(c.id, reply: replyText) } label: { Image(systemName: "paperplane") }
-                    .disabled(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help("Send reply (Return)").accessibilityLabel("Send reply")
-            }
-            .buttonStyle(.borderless).font(.system(size: 11))
-            .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.04)))
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
-        }
-        .padding(12).frame(width: 320)
-    }
-
-    private func entry(_ author: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(author).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-            Text(text).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        }
+        DesignThreadPopover(id: c.id, number: number, path: shown.path, threads: threads, store: store)
     }
 
     // MARK: Actions
@@ -1251,6 +1257,7 @@ struct DesignFrameViewer: View {
         store.editDraft(shown.path) { d in
             d.pins.append(DesignChatPin(key: key, frameId: frame ?? shown.frame.id, region: r, nodeIds: nodes, text: ""))
         }
+        store.selectedComment = nil
         selectedPin = "draft|" + key
         // Next turn: the badge must be on screen before its popover can present.
         Task { @MainActor in composing = key }
@@ -1306,18 +1313,86 @@ struct DesignFrameViewer: View {
         .padding(12).frame(width: 300)
     }
 
+}
+
+/// A popover outlives the view value that presented it. Read the current thread on each update.
+private struct DesignThreadPopover: View {
+    let id: String
+    let number: Int
+    let path: String
+    let threads: DesignThreads
+    let store: DesignsStore
+    @State private var status: String?
+
+    var body: some View {
+        if let thread = threads.items.first(where: { $0.id == id }) {
+            content(thread.comment, frame: thread.frame.name)
+        }
+    }
+
+    private func content(_ c: DesignComment, frame: String) -> some View {
+        let reply = Binding(get: { store.commentReplies[path]?[c.id] ?? "" },
+                            set: { store.commentReplies[path, default: [:]][c.id] = $0 })
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("#\(number)").font(.system(size: 11, weight: .bold)).foregroundStyle(WorkspaceTheme.accent)
+                Text(frame)
+                    .font(.system(size: 11, weight: .medium)).lineLimit(1).foregroundStyle(WorkspaceTheme.accent)
+                if c.resolved { Text("Resolved").font(.system(size: 10.5)).foregroundStyle(.green) }
+                Spacer()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    entry(c.author, c.text)
+                    ForEach(c.replies) { entry($0.author, $0.text) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(260, 80 + CGFloat(c.replies.count) * 40))
+            if let status { Text(status).font(.caption).foregroundStyle(WorkspaceTheme.error) }
+            if !c.nodeIds.isEmpty {
+                Text("Layers: \(c.nodeIds.joined(separator: ", "))")
+                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                    .lineLimit(2).textSelection(.enabled)
+            }
+            HStack(spacing: 6) {
+                TextField("Reply", text: reply, axis: .vertical)
+                    .lineLimit(1...5).textFieldStyle(.plain)
+                    .multilineSubmit { update(c.id, reply: reply.wrappedValue) }
+                Button { update(c.id, resolved: !c.resolved) } label: {
+                    Image(systemName: c.resolved ? "arrow.uturn.backward" : "checkmark")
+                }
+                .help(c.resolved ? "Reopen" : "Resolve").accessibilityLabel(c.resolved ? "Reopen" : "Resolve")
+                Button { update(c.id, reply: reply.wrappedValue) } label: { Image(systemName: "paperplane") }
+                    .disabled(reply.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Send reply (Return)").accessibilityLabel("Send reply")
+            }
+            .disabled(store.savingComments.contains(c.id))
+            .buttonStyle(.borderless).font(.system(size: 11))
+            .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
+        }
+        .padding(12).frame(width: 320)
+    }
+
+    private func entry(_ author: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(author).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
+            Text(text).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func update(_ id: String, reply: String? = nil, resolved: Bool? = nil) {
-        let reply = reply?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if reply?.isEmpty == true { return }
-        replyText = ""
+        if reply?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { return }
         Task {
             do {
-                try await store.updateComment(path: shown.path, id: id, reply: reply, resolved: resolved)
+                try await store.updateComment(path: path, id: id, reply: reply, resolved: resolved)
                 status = nil
             } catch {
                 status = "Not saved: \(error.localizedDescription)"
             }
-            reloads += 1
         }
     }
 

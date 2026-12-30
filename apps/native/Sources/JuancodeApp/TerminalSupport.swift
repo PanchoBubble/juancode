@@ -388,7 +388,7 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
         // Not from a comment field: Esc there would drop the draft with the viewer.
         if model.designs.shown != nil, keyCode == 53, !(window.firstResponder is NSTextView),
            mods.intersection([.command, .shift, .control, .option]).isEmpty {
-            model.designs.shown = nil
+            model.openAgentMap()
             return true
         }
         // ← / → step a grouped design's states, from anywhere but a text field.
@@ -432,7 +432,7 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
     }
     return NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
         if let taken = MainActor.assumeIsolated({
-            DesignCanvasKeys.handle(event) { model.designs.shown = nil }
+            DesignCanvasKeys.handle(event) { model.openAgentMap() }
         }) { return taken ? nil : event }
         if MainActor.assumeIsolated({ routeAppShortcut(event) }) { return nil }
         let keyCode = event.keyCode

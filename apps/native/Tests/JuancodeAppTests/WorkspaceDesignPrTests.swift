@@ -26,6 +26,27 @@ import JuancodeWire
         #expect(store.recipients[path] == "saved")
     }
 
+    @Test func pinAndCommentsShareTheReplyUntilItIsSaved() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DesignLinkHTTPStub.self]
+        let store = DesignsStore(session: URLSession(configuration: config))
+        let path = "/tmp/reply.fig"
+        store.commentReplies[path] = ["pin": "Keep this"]
+        DesignLinkHTTPStub.status.withLock { $0 = 500 }
+        await #expect(throws: (any Error).self) {
+            try await store.updateComment(path: path, id: "pin", reply: "Keep this")
+        }
+        #expect(store.commentReplies[path]?["pin"] == "Keep this")
+        #expect(store.commentRevision == 0)
+
+        DesignLinkHTTPStub.status.withLock { $0 = 200 }
+        try await store.updateComment(path: path, id: "pin", reply: "Earlier text")
+        #expect(store.commentReplies[path]?["pin"] == "Keep this")
+        try await store.updateComment(path: path, id: "pin", reply: "Keep this")
+        #expect(store.commentReplies[path]?["pin"] == nil)
+        #expect(store.commentRevision == 2)
+    }
+
     private func row(_ number: Int, project: String = "/tmp/juancode", watcher: String? = nil, needs: Bool = false) -> MapPrRow {
         let pr = PullRequest(number: number, title: "Recover saved output \(number)",
             url: "https://github.com/test/juancode/pull/\(number)", branch: "recovery", draft: false,
@@ -133,12 +154,13 @@ private final class DesignLinkHTTPStub: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        #expect(request.httpMethod == "POST")
-        #expect(request.url?.path == "/api/designs/session")
+        let chat = request.url?.path == "/api/designs/chat"
+        #expect(request.httpMethod == (chat ? "GET" : "POST"))
+        #expect(chat || request.url?.path == "/api/designs/session" || request.url?.path == "/api/designs/comments/update")
         let response = HTTPURLResponse(url: request.url!, statusCode: Self.status.withLock { $0 },
                                        httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        client?.urlProtocol(self, didLoad: Data((chat ? "[]" : "{}").utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

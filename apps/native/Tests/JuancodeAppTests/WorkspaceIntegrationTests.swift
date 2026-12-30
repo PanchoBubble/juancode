@@ -110,6 +110,13 @@ import JuancodeWire
         let shown = ShownDesignFrame(project: project, path: doc.path, docName: doc.name, frame: frame, screen: screen)
         app.designs.shown = shown
         try await capture(DesignFrameViewer(shown: shown), name: "designs")
-        try await capture(DesignCommentsPanel(shown: shown, selected: .constant(nil)).foregroundStyle(WorkspaceTheme.text).background(WorkspaceTheme.panel), name: "design-comments", width: 420)
+        let threads = DesignThreads()
+        for frame in frames {
+            let comments = try await app.designs.comments(path: doc.path, frame: frame.id)
+            threads.items += comments.map { DesignFrameThread(frame: frame, comment: $0) }
+        }
+        threads.loaded = true
+        try await capture(DesignCommentsPanel(shown: shown, selected: .constant(nil), threads: threads)
+            .foregroundStyle(WorkspaceTheme.text).background(WorkspaceTheme.panel), name: "design-comments", width: 320)
     }
 }

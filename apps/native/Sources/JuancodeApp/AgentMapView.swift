@@ -293,7 +293,7 @@ struct AgentMapView: View {
             let toolWidth: Double = switch tab {
             case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, toolRoom)), toolRoom)
             case .tickets: toolRoom
-            case .designs: AgentMapPanelWidth.prsWidth(designsWidth, in: toolRoom, besideSession: true)
+            case .designs: design != nil ? toolRoom : AgentMapPanelWidth.prsWidth(designsWidth, in: toolRoom, besideSession: true)
             case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: toolRoom, besideSession: !compact && pebble != nil)
             case nil: 0
             }
@@ -311,7 +311,6 @@ struct AgentMapView: View {
             let pw = tw + (replacesCanvas ? 0 : sw)
             let savedWidth = model.savedOutput != nil ? panelWidth.width(in: toolRoom, free: panelFreeWidth) : 0
             let stableMapWidth = toolRoom
-            let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
             let visibleMapWidth = max(0, total - max(pw, railWidth + savedWidth))
             let mapTrailingInset = singleColumn ? 0 : max(0, stableMapWidth - visibleMapWidth)
             let mapCovered = design != nil || model.showingDiffReview || visibleMapWidth <= 0
@@ -354,13 +353,6 @@ struct AgentMapView: View {
                                 .focusable().focused($focused).focusEffectDisabled()
                                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .tab, .return]) { handleKey($0, f) }
                                 .onAppear { focused = true }
-                            // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
-                            if let design {
-                                DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
-                                    .id(design.path)
-                                    .frame(width: mapSize.width, height: panelHeight)
-                                    .clipped()
-                            }
                         }
                         .frame(width: outer.size.width, height: panelHeight, alignment: .topLeading)
                         .background { compactMapRequests(f) }
@@ -433,7 +425,7 @@ struct AgentMapView: View {
                                                      value: Binding(get: { toolWidth }, set: { assistantWidth = $0 }),
                                                      min: min(AgentMapPanelWidth.peekWidth, toolRoom), max: toolRoom, previewOnly: true)
                                         .offset(x: -7)
-                                } else if tab == .designs {
+                                } else if tab == .designs, design == nil {
                                     let bounds = AgentMapPanelWidth.prsWidthBounds(in: toolRoom, besideSession: true)
                                     DragResizeHandle(axis: .vertical,
                                                      value: Binding(get: { toolWidth }, set: { designsWidth = $0 }),
@@ -599,7 +591,11 @@ struct AgentMapView: View {
             for await (id, rows) in stream { live.apply(id, rows) }
             stop()
         }
-        .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } }
+        .onChange(of: model.designs.shown == nil) { _, closed in
+            guard closed else { return }
+            if panel == .designs { panel = nil }
+            focused = true
+        }
         .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
         .background {
             Button("Toggle output inbox") { toggleInbox() }
@@ -876,12 +872,7 @@ struct AgentMapView: View {
         }
         return AgentMapDesignsPanel(
             tabs: tabs(.designs), onMap: onMap, allProjects: $designsAll, pin: $designPin,
-            showOnMap: { id in
-                let f = current
-                let pebble = f.map.sessions.first { $0.id == id || $0.predecessors.contains(id) }?.id ?? id
-                closePanel()
-                travel(pebble, f)
-            })
+            close: closePanel)
     }
 
     /// The Tickets tab (juancode-l4im.45): the selection's chain epic, else the filtered project
