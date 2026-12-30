@@ -8,6 +8,50 @@ import JuancodeWire
 @testable import JuancodeApp
 
 @MainActor @Suite(.serialized) struct WorkspaceDesignPrTests {
+    #if DEBUG
+    @Test func closingDesignReturnsToMap() async throws {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        let oracle = OracleModel(app: app)
+        let project = app.agentMapProject.map(mainCheckoutFolder) ?? "/tmp/fixture"
+        let decoder = JSONDecoder()
+        let docs = try decoder.decode([DesignDoc].self, from: Data(#"""
+        [{"path":"/tmp/fixture/test.fig","name":"Test","mtimeMs":1}]
+        """#.utf8))
+        let frames = try decoder.decode([DesignPage].self, from: Data(#"""
+        [{"id":"page","name":"Page","frames":[{"id":"one","name":"One","width":10,"height":10}]}]
+        """#.utf8))
+        app.designs.setListingForTesting(docs: [project: docs], pages: [:])
+        let prefs = try #require(UserDefaults(suiteName: "DesignClose-\(UUID())"))
+        prefs.set(false, forKey: DesignCanvasSwitch.key)
+        let host = NSHostingView(rootView: AgentMapView().environment(app).environment(oracle)
+            .environment(Shortcuts()).defaultAppStorage(prefs))
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1200, height: 700),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        app.agentMapCommand = .designs
+        await Nap.ms(350)
+        #expect(app.agentMapActivePanel == .designs && app.designs.shown == nil)
+        app.designs.setListingForTesting(docs: [project: docs], pages: [docs[0].path: frames])
+        await Nap.ms(350)
+        let frame = try #require(app.designs.shown)
+        app.openAgentMap()
+        // The outgoing panel can mount its list again during the close animation.
+        await Nap.ms(400)
+        #expect(app.designs.shown == nil && app.agentMapActivePanel == nil)
+
+        app.agentMapCommand = .designs
+        await Nap.ms(350)
+        #expect(app.designs.shown == frame)
+        app.designs.shown = nil
+        await Nap.ms(400)
+        #expect(app.designs.shown == nil && app.agentMapActivePanel == nil)
+    }
+    #endif
+
     @Test func designOpeningRespectsScopeExplicitPicksAndPendingFrames() throws {
         let decoder = JSONDecoder()
         let docs = try decoder.decode([String: [DesignDoc]].self, from: Data(#"""

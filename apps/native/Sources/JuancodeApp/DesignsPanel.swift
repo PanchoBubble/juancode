@@ -104,6 +104,17 @@ final class DesignsStore {
 
     init(session: URLSession = .shared) { self.session = session }
 
+    #if DEBUG
+    @ObservationIgnored private var usingFixture = false
+
+    func setListingForTesting(docs: [String: [DesignDoc]], pages: [String: [DesignPage]]) {
+        usingFixture = true
+        seenState.markAllSeen(in: docs) // Keep fixture paths out of persisted seen state.
+        self.docs = docs
+        self.pages = pages
+    }
+    #endif
+
     func openingFrame(project: String?) -> ShownDesignFrame? {
         Self.openingFrame(project: project, path: requestedPath, last: lastShown,
                           docs: docs, pages: pages, errors: docErrors)
@@ -174,6 +185,9 @@ final class DesignsStore {
     /// Edits and new docs arrive pushed (`listen`); the poll lists only while that stream is
     /// down, plus once per (re)connect or project change, which `lastRefresh` = distantPast asks for.
     func poll(projects: [String]) async {
+        #if DEBUG
+        if usingFixture { return }
+        #endif
         if projects != self.projects {
             self.projects = projects
             lastRefresh = .distantPast

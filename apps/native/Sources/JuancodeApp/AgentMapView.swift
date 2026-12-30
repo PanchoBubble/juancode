@@ -581,6 +581,10 @@ struct AgentMapView: View {
             for await (id, rows) in stream { live.apply(id, rows) }
             stop()
         }
+        // The list can remount during the closing slide. Only a pending Designs tab may auto-open.
+        .onChange(of: panel == .designs ? openingDesign : nil) { _, frame in
+            if let frame, model.designs.shown == nil { model.designs.shown = frame }
+        }
         .onChange(of: model.designs.shown == nil) { _, closed in
             // Once a frame is visible it owns the tab, so closing it uncovers the map.
             if !closed, panel == .designs { panel = nil }
@@ -1149,10 +1153,14 @@ struct AgentMapView: View {
         }
     }
 
+    private var openingDesign: ShownDesignFrame? {
+        model.designs.openingFrame(project: model.agentMapProject.map(mainCheckoutFolder))
+    }
+
     private func openDesigns(path: String? = nil) {
         let store = model.designs
         store.requestedPath = path
-        store.shown = store.openingFrame(project: model.agentMapProject.map(mainCheckoutFolder))
+        store.shown = openingDesign
         panel = store.shown == nil ? .designs : nil
     }
 

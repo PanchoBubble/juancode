@@ -39,9 +39,6 @@ struct AgentMapDesignsPanel: View {
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .onChange(of: store.openingFrame(project: project), initial: true) { _, frame in
-                    if let frame { store.shown = frame }
-                }
             }
         }
         .onChange(of: project) { _, project in
