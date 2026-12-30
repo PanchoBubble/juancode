@@ -24,6 +24,7 @@ import Testing
     @Test func crashBlocksOnlyUntilTheChainMovesPast() {
         let crash = s("a", .failed, exit: 1)
         #expect(ChainStatus.of(crash).reason?.contains("exit 1") == true)
+        #expect(WorkRow.of([crash])?.line == "Crashed and nothing took over")
         #expect(ChainStatus.of(siblings: [crash, s("b", .working, gone: false)]) == [.stopped, .working])
         #expect(ChainStatus.of(siblings: [s("b", .done), crash]).last?.needsAttention == true)
     }
@@ -70,7 +71,7 @@ import Testing
         saved.result = "- Exported the logo"
         #expect(WorkRow.of([saved]) == WorkRow(status: .done, line: "Exported the logo", sessionId: "a"))
         #expect(WorkRow.of([s("b", .exited, exit: 143)])
-            == WorkRow(status: .stopped, line: "Exit 143. No result saved", sessionId: "b"))
+            == WorkRow(status: .stopped, line: "Stopped without saving a result", sessionId: "b"))
     }
 
     @Test func aRunningChildMakesTheRowWorking() {

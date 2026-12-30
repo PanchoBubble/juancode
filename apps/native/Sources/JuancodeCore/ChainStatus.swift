@@ -119,7 +119,7 @@ public struct WorkRow: Equatable, Sendable {
         }
         let line: String = switch status {
         case .needsYou: question ?? (speaker.status.terminal ? "Asking in its terminal" : "Has a question for you")
-        case let .blocked(reason): reason
+        case let .blocked(reason): speaker.exitCode == nil ? reason : "Crashed and nothing took over"
         case .working:
             if speaker.id != lead.id {
                 "Waiting on " + sessions.dropFirst().filter(DenseMapList.isWorking).map(\.title).joined(separator: ", ")
@@ -130,7 +130,7 @@ public struct WorkRow: Equatable, Sendable {
             }
         case .idle: saved ?? "No result saved yet"
         case .done: saved ?? "Saved a result"
-        case .stopped: (speaker.exitCode.map { "Exit \($0). " } ?? "") + "No result saved"
+        case .stopped: "Stopped without saving a result"
         }
         return WorkRow(status: status, line: line, sessionId: speaker.id)
     }

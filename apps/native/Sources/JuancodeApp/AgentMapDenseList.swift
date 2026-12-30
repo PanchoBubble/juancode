@@ -29,7 +29,7 @@ struct AgentMapDenseList: View {
         var stacked: Bool { width < 650 }
         var status: CGFloat { stacked ? 48 : 60 }
         var project: CGFloat { wide ? 174 : 36 }
-        var children: CGFloat { wide ? 238 : 134 }
+        var children: CGFloat { wide ? 150 : 134 }
         var context: CGFloat { wide ? 150 : 76 }
         var updated: CGFloat { wide ? 92 : 58 }
     }
@@ -37,6 +37,7 @@ struct AgentMapDenseList: View {
     @State private var showingProjects = false
     @State private var expanded: Set<String> = []
     @AppStorage("agentMap.activeOrder") private var orderRaw = "[]"
+    @State private var byUpdated = false
     @State private var dragging: String?
     @State private var landing: String?
     @State private var hovered: String?
@@ -69,6 +70,7 @@ struct AgentMapDenseList: View {
     private struct Lanes {
         var active: [DenseMapList.Card] = []
         var updated: [String: Int] = [:]
+        var unread: Set<String> = []
         /// An active card's own project, and how many others its sessions work in.
         var projectOf: [String: (main: String?, others: Int)] = [:]
         var past: [PastWorkEntry] = []
@@ -218,6 +220,7 @@ struct AgentMapDenseList: View {
             switch lane {
             case .needsYou, .active:
                 out.active.append(card)
+                if unseen { out.unread.insert(card.id) }
                 out.updated[card.id] = activity
             case .past:
                 out.past.append(PastWorkEntry(
@@ -230,6 +233,10 @@ struct AgentMapDenseList: View {
         out.active = DenseMapList.activeOrder(
             out.active, watched: out.watched, order: DenseMapList.decodeWatched(orderRaw),
             chains: model.chains) { startedAt($0) ?? 0 }
+        if byUpdated {
+            let updated = out.updated
+            out.active.sort { updated[$0.id, default: 0] > updated[$1.id, default: 0] }
+        }
         for card in out.active {
             let own = card.sessions.compactMap { roots[$0.id] }.filter { !MapProjects.isControlPath($0, controlDir: control) }
             let lead = card.sessions.first?.id ?? ""
@@ -360,14 +367,24 @@ struct AgentMapDenseList: View {
     private func activeHeader(_ lanes: Lanes, layout: Columns) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
-                Text("Active")
-                Text("\(lanes.active.count)")
+                HStack(spacing: 14) {
+                    Text("Active")
+                    Text("\(lanes.active.count)")
+                }
+                .fixedSize().accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                 Text(layout.stacked ? "Last 24h + unopened" : "Last 24h, plus anything you haven’t opened")
                     .font(.system(size: 13)).foregroundStyle(WorkStyle.muted).padding(.leading, layout.stacked ? 0 : 26).lineLimit(1)
+                Spacer(minLength: 0)
+                Button { byUpdated.toggle() } label: {
+                    Label("Last updated", systemImage: "arrow.down").font(.system(size: 14, weight: .semibold))
+                }
+                .buttonStyle(WorkButtonStyle(kind: byUpdated ? .accent : .quiet, height: 32))
+                .fixedSize()
+                .accessibilityAddTraits(byUpdated ? .isSelected : [])
+                .help(byUpdated ? "Restore manual order" : "Sort newest activity first")
             }
             .font(.system(size: 20, weight: .semibold))
-            .frame(height: 30).padding(.bottom, 10)
-            .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            .padding(.bottom, 10)
             if !layout.stacked {
                 HStack(spacing: 0) {
                     if layout.wide { Text("Project").frame(width: layout.project, alignment: .leading) }
@@ -504,7 +521,7 @@ struct AgentMapDenseList: View {
     }
 
     @ViewBuilder private func moveActions(_ card: DenseMapList.Card, in lanes: Lanes) -> some View {
-        if let index = lanes.active.firstIndex(where: { $0.id == card.id }) {
+        if !byUpdated, let index = lanes.active.firstIndex(where: { $0.id == card.id }) {
             let watched = lanes.watched.contains(card.id)
             let above = lanes.active[..<index].last { lanes.watched.contains($0.id) == watched }
             let below = lanes.active[(index + 1)...].first { lanes.watched.contains($0.id) == watched }
@@ -551,7 +568,8 @@ struct AgentMapDenseList: View {
     }
 
     @ViewBuilder private func activeRow(_ card: DenseMapList.Card, lanes: Lanes, layout: Columns) -> some View {
-        if let lead = card.terminalSessionId ?? card.sessions.first?.id, let row = model.sessionRow(card, action: action) {
+        if let session = card.sessions.first, let row = model.sessionRow(card, action: action) {
+            let lead = card.terminalSessionId ?? session.id
             let project = lanes.projectOf[card.id]
             let watched = lanes.watched.contains(card.id)
             let open = isOpen(card)
@@ -560,10 +578,10 @@ struct AgentMapDenseList: View {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     Button { openSession(lead) } label: {
-                        WorkStatusIcon(status: row.status)
+                        WorkProviderIcon(provider: session.provider, status: row.status)
                     }
-                    .buttonStyle(DraggableRowButtonStyle()).help(row.status.label).accessibilityLabel(row.status.label)
-                    .accessibilityHint(card.sessions.first.map { AgentMapListSessionIcon.tooltip($0, meta: model.resultSessionsById[$0.id]) } ?? card.title)
+                    .buttonStyle(DraggableRowButtonStyle()).help(row.status.label)
+                    .accessibilityHint(AgentMapListSessionIcon.tooltip(session, meta: model.resultSessionsById[lead]))
                     .mapHintTarget("session:\(lead)") { openSession(lead) }
                     .frame(width: layout.status)
                     HStack(spacing: 8) {
@@ -579,7 +597,7 @@ struct AgentMapDenseList: View {
                     sessionTitle(card, row: row, lanes: lanes, layout: layout)
                     if !layout.stacked {
                         Group {
-                            if !card.children.isEmpty { childChip(card, compact: !layout.wide) }
+                            if !card.children.isEmpty { childChip(card) }
                             else { Color.clear.allowsHitTesting(false) }
                         }.frame(width: layout.children, alignment: .leading)
                     }
@@ -598,19 +616,19 @@ struct AgentMapDenseList: View {
                     }
                 }
                 .font(.system(size: 14)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
-                .frame(height: 66)
+                .frame(height: layout.stacked ? 72 : 66)
                 .background {
                     Button { openSession(lead) } label: { Color.clear.contentShape(Rectangle()) }
                         .buttonStyle(DraggableRowButtonStyle()).focusable(false).accessibilityHidden(true)
                 }
                 .overlay(alignment: .leading) {
-                    if hovering {
+                    if hovering && !byUpdated {
                         VStack(spacing: 3) {
                             ForEach(0..<3) { _ in
                                 HStack(spacing: 3) { Circle(); Circle() }.frame(width: 7, height: 2)
                             }
                         }
-                        .foregroundStyle(WorkStyle.muted).frame(width: 18)
+                        .foregroundStyle(WorkStyle.muted).frame(width: 12)
                         .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
@@ -625,10 +643,11 @@ struct AgentMapDenseList: View {
                 }
                 .overlay { SecondaryClick(id: lead, split: splitSession) }
                 .onDrag {
-                    dragging = card.id
+                    dragging = byUpdated ? nil : card.id
                     landing = nil
                     // Keep the lead available to pane drops. Only top-level rows vend the private type.
                     let provider = NSItemProvider(object: lead as NSString)
+                    guard !byUpdated else { return provider }
                     provider.registerDataRepresentation(forTypeIdentifier: RowDrop.type.identifier, visibility: .ownProcess) { done in
                         done(Data(), nil)
                         return nil
@@ -639,11 +658,11 @@ struct AgentMapDenseList: View {
                     ScrollView(.horizontal) {
                         LazyHStack(spacing: 10) {
                             ForEach(card.children) { child in
-                                childCard(child, chain: card.chain, compact: layout.stacked)
+                                childCard(child, chain: card.chain)
                             }
-                        }.frame(height: 92).padding(.vertical, 8)
+                        }.frame(height: 70).padding(.vertical, 8)
                     }
-                    .frame(height: 108).padding(.horizontal, 16).padding(.bottom, 24)
+                    .frame(height: 96).padding(.horizontal, 12)
                 }
             }
             .background(open ? WorkStyle.openRow : Color.white.opacity(hovering ? 0.045 : showing ? 0.025 : 0),
@@ -694,6 +713,12 @@ struct AgentMapDenseList: View {
             }
             HStack {
                 Button(action: request ? respond : { openCard(card) }) {
+                    if lanes.unread.contains(card.id) {
+                        HStack(spacing: 5) {
+                            Circle().frame(width: 7, height: 7)
+                            Text("Unread").font(.system(size: 13, weight: .semibold))
+                        }.foregroundStyle(Color(red: 0.4, green: 0.75, blue: 1)).fixedSize()
+                    }
                     Text(row.line).font(.system(size: 15))
                         .foregroundStyle(request ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -704,12 +729,12 @@ struct AgentMapDenseList: View {
                         model.acknowledgeFailure(row.sessionId)
                     }
                 }
-                if layout.stacked && !card.children.isEmpty { childChip(card, compact: true) }
+                if layout.stacked && !card.children.isEmpty { childChip(card) }
             }
         }.padding(.trailing, layout.stacked ? 0 : 16)
     }
 
-    private func childChip(_ card: DenseMapList.Card, compact: Bool) -> some View {
+    private func childChip(_ card: DenseMapList.Card) -> some View {
         let showing = expanded.contains(card.id)
         let hovering = hovered == card.id
         let children = card.children
@@ -720,16 +745,14 @@ struct AgentMapDenseList: View {
             if showing { expanded.remove(card.id) } else { expanded.insert(card.id) }
         }
         return Button(action: toggle) {
-            HStack(spacing: compact ? 6 : 10) {
-                HStack(spacing: compact ? 3 : 4) {
-                    ForEach(children.prefix(5)) { child in
-                        Circle().fill(WorkStyle.childColor(ChainStatus.of(child))).frame(width: 8, height: 8)
-                    }
+            HStack(spacing: 7) {
+                ForEach(children.prefix(3)) { child in
+                    WorkProviderIcon(provider: child.provider, status: ChainStatus.of(child), size: 18)
                 }
-                Text(compact ? String(children.count) : count)
-                if showing || hovering { Image(systemName: showing ? "chevron.down" : "chevron.right") }
+                if children.count > 3 { Text("+\(children.count - 3)") }
+                Image(systemName: showing ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold))
             }
-            .font(.system(size: 13, weight: .medium)).padding(.horizontal, compact ? 8 : 11).frame(height: compact ? 24 : 28).fixedSize()
+            .font(.system(size: 13, weight: .medium)).padding(.horizontal, 8).frame(height: 32).fixedSize()
             .background(.white.opacity(hovering || showing ? 0.11 : 0.06), in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain).clickCursor().accessibilityLabel("Child sessions, \(count)")
@@ -737,30 +760,31 @@ struct AgentMapDenseList: View {
         .mapHintTarget("swarm-sessions:\(card.chain ?? card.id)", action: toggle)
     }
 
-    private func childCard(_ child: MapSession, chain: String?, compact: Bool) -> some View {
+    private func childCard(_ child: MapSession, chain: String?) -> some View {
         let status = ChainStatus.of(child)
         let meta = model.resultSessionsById[child.id]
         let ticket = chain.flatMap { model.chains[$0]?.members.first { $0.ref == child.id }?.ticket }
+        let tooltip = AgentMapListSessionIcon.tooltip(child, meta: meta)
         return Button { openSession(child.id) } label: {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Circle().fill(WorkStyle.childColor(status)).frame(width: 8, height: 8)
-                    Text(status.label)
-                    Spacer()
-                    if let meta { Text(shortAge(meta.activityAt)) }
+                    ProviderIcon(provider: child.provider, size: 18, tint: child.provider.brandColor)
+                    Text(child.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                 }
-                Text(child.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                HStack {
-                    Text(ticket ?? child.role ?? Providers.spec(for: child.provider).label)
-                    Spacer()
+                HStack(spacing: 5) {
+                    WorkStatusIcon(status: status)
+                    Text(status.label)
+                    if let meta { Text("· \(shortAge(meta.activityAt))") }
+                    Spacer(minLength: 0)
                     if let percent = meta?.usage?.contextPercent { WorkContextRing(percent: percent, size: 16) }
                 }
+                .foregroundStyle(status == .working ? AgentMapStyle.color(.working) : WorkStyle.muted)
             }
-            .lineLimit(1).font(.system(size: 13)).foregroundStyle(WorkStyle.muted)
-            .padding(.horizontal, 14).frame(width: compact ? 188 : 226, height: 92)
+            .lineLimit(1).font(.system(size: 13))
+            .padding(.horizontal, 10).frame(width: 200, height: 70)
             .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain).clickCursor().help(AgentMapListSessionIcon.tooltip(child, meta: meta))
+        .buttonStyle(.plain).clickCursor().help((ticket ?? child.role).map { tooltip + "\n" + $0 } ?? tooltip)
         .mapHintTarget("session:\(child.id)") { openSession(child.id) }
         .contextMenu { sessionMenu(child.id) }.draggable(child.id)
     }

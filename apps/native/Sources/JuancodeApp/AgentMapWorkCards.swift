@@ -9,20 +9,28 @@ enum WorkStyle {
     static let muted = Color(white: 0.63)
     static let openRow = Color(red: 0.204, green: 0.165, blue: 0.145)
 
-    static func childColor(_ status: ChainStatus) -> Color {
-        switch status {
-        case .working: AgentMapStyle.color(.working)
-        case .idle: AgentMapStyle.color(.stalled)
-        case .needsYou, .blocked: WorkspaceTheme.accent
-        case .done, .stopped: Color(white: 0.48)
-        }
-    }
-
     static let cardFill = Color(red: 0.133, green: 0.125, blue: 0.137)
     static let cardEdge = Color(red: 0.204, green: 0.196, blue: 0.212)
     static let needsFill = Color(red: 0.173, green: 0.129, blue: 0.106)
     static let accentEdge = Color(red: 0.478, green: 0.310, blue: 0.208)
     static let selectedFill = Color(red: 0.204, green: 0.149, blue: 0.122)
+}
+
+struct WorkProviderIcon: View {
+    let provider: ProviderId
+    let status: ChainStatus
+    var size: CGFloat = 24
+
+    var body: some View {
+        ProviderIcon(provider: provider, size: size, tint: provider.brandColor)
+            .overlay(alignment: .bottomTrailing) {
+                WorkStatusIcon(status: status)
+                    .background(AgentMapStyle.core, in: Circle())
+                    .offset(x: 4, y: 3)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(Providers.spec(for: provider).label), \(status.label)")
+    }
 }
 
 struct WorkStatusIcon: View {
@@ -35,20 +43,15 @@ struct WorkStatusIcon: View {
                 Image(systemName: status == .needsYou ? "questionmark.circle.fill" : "exclamationmark.circle.fill")
                     .resizable().foregroundStyle(WorkspaceTheme.accent)
             case .working:
-                Circle().strokeBorder(AgentMapStyle.color(.working).opacity(0.25), lineWidth: 4)
-                    .overlay {
-                        Circle().inset(by: 2).trim(from: 0, to: 0.3)
-                            .stroke(AgentMapStyle.color(.working), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
+                Circle().fill(AgentMapStyle.color(.working)).padding(1)
             case .idle:
-                Circle().strokeBorder(AgentMapStyle.color(.idle), lineWidth: 3).padding(3)
+                Circle().strokeBorder(lineWidth: 2).padding(1)
             case .done:
-                Image(systemName: "checkmark").font(.system(size: 21, weight: .bold)).foregroundStyle(AgentMapStyle.color(.done))
+                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
             case .stopped:
-                RoundedRectangle(cornerRadius: 3).fill(.gray).padding(4)
+                RoundedRectangle(cornerRadius: 1).padding(1.5)
             }
-        }.frame(width: 24, height: 24)
+        }.foregroundStyle(WorkStyle.muted).frame(width: 12, height: 12)
     }
 }
 
