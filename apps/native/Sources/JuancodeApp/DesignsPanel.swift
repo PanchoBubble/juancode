@@ -41,16 +41,18 @@ final class DesignsStore {
     /// Every listing failed (the sidecar is down, most likely).
     private(set) var error: String?
     private(set) var loaded = false
-    /// Project folders the user opened; they start collapsed. Lives here, not in the
-    /// view, so it survives the rail switching tabs for as long as the app runs.
-    var expandedProjects: Set<String> = []
-    /// Docs the user opened inside a folder; they start collapsed too.
-    var expandedDocs: Set<String> = []
+    /// Keep a palette pick while its frames are loading.
+    var requestedPath: String?
+    private var lastShown: ShownDesignFrame?
     /// Any navigation clears it (`AppModel.beginNavigationChange`).
     var shown: ShownDesignFrame? {
         didSet {
             if oldValue?.path != shown?.path { selectedComment = nil }
-            if let path = shown?.path { markSeen(path) }
+            if let shown {
+                lastShown = shown
+                requestedPath = nil
+                markSeen(shown.path)
+            }
         }
     }
     private static let seenKey = "designs.seenMtimeMs"
@@ -101,6 +103,41 @@ final class DesignsStore {
     @ObservationIgnored private let session: URLSession
 
     init(session: URLSession = .shared) { self.session = session }
+
+    func openingFrame(project: String?) -> ShownDesignFrame? {
+        Self.openingFrame(project: project, path: requestedPath, last: lastShown,
+                          docs: docs, pages: pages, errors: docErrors)
+    }
+
+    static func openingFrame(project: String?, path: String?, last: ShownDesignFrame?,
+                             docs: [String: [DesignDoc]], pages: [String: [DesignPage]],
+                             errors: [String: String]) -> ShownDesignFrame? {
+        let candidates = docs.filter { project == nil || $0.key == project }
+            .flatMap { folder, docs in docs.map { (folder, $0) } }
+            .filter { path == nil || $0.1.path == path }
+            .sorted { lhs, rhs in
+                let left = lhs.1.path == last?.path ? Double.infinity : lhs.1.mtimeMs
+                let right = rhs.1.path == last?.path ? Double.infinity : rhs.1.mtimeMs
+                return left > right
+            }
+        for (folder, doc) in candidates {
+            // Wait for the preferred file before opening an older file from a faster fetch.
+            guard let pages = pages[doc.path] else {
+                if errors[doc.path] == nil { return nil }
+                continue
+            }
+            let screens = pages.flatMap { DesignScreen.group($0.frames) }
+            if let last, last.path == doc.path,
+               let screen = screens.first(where: { $0.states.contains { $0.id == last.frame.id } }),
+               let frame = screen.states.first(where: { $0.id == last.frame.id }) {
+                return ShownDesignFrame(project: folder, path: doc.path, docName: doc.name, frame: frame, screen: screen)
+            }
+            if let screen = screens.first, let frame = screen.states.first {
+                return ShownDesignFrame(project: folder, path: doc.path, docName: doc.name, frame: frame, screen: screen)
+            }
+        }
+        return nil
+    }
 
     func frameVersion(_ path: String, _ frame: String) -> Double {
         max(docStamps[path] ?? 0, frameStamps[path + "|" + frame] ?? 0)
@@ -444,7 +481,7 @@ struct DesignFrameViewer: View {
     var mapSessions: Set<String>? = nil
     var scope: Binding<Bool?> = .constant(nil)
     @AppStorage("designs.showList") private var viewerList = true
-    @AppStorage("agentMap.designs.showList") private var mapList = false
+    @AppStorage("agentMap.designs.showList") private var mapList = true
     @State private var overlayList = false
     @State private var component: DesignComponentFocus?
 

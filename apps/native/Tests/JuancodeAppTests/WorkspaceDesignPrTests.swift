@@ -8,6 +8,34 @@ import JuancodeWire
 @testable import JuancodeApp
 
 @MainActor @Suite(.serialized) struct WorkspaceDesignPrTests {
+    @Test func designOpeningRespectsScopeExplicitPicksAndPendingFrames() throws {
+        let decoder = JSONDecoder()
+        let docs = try decoder.decode([String: [DesignDoc]].self, from: Data(#"""
+        {"a":[{"path":"old","name":"Old","mtimeMs":1},{"path":"new","name":"New","mtimeMs":2}],
+         "b":[{"path":"other","name":"Other","mtimeMs":3}]}
+        """#.utf8))
+        let frames = try decoder.decode([DesignPage].self, from: Data(#"""
+        [{"id":"empty","name":"Empty","frames":[]},
+         {"id":"page","name":"Page","frames":[{"id":"one","name":"One","width":10,"height":10}]}]
+        """#.utf8))
+        var pages = ["old": frames, "other": frames]
+        func pick(_ project: String?, path: String? = nil, last: ShownDesignFrame? = nil) -> ShownDesignFrame? {
+            DesignsStore.openingFrame(project: project, path: path, last: last, docs: docs, pages: pages, errors: [:])
+        }
+        #expect(pick("empty") == nil)
+        #expect(pick("a") == nil)
+        pages["new"] = frames
+        let old = try #require(pick("a", path: "old"))
+        #expect(old.path == "old")
+        #expect(pick("a")?.path == "new")
+        #expect(pick(nil)?.path == "other")
+        #expect(pick(nil, last: old) == old)
+        #expect(pick("b", last: old)?.path == "other")
+        #expect(pick(nil, path: "new", last: old)?.path == "new")
+        pages["new"] = []
+        #expect(pick("a")?.path == "old")
+    }
+
     @Test func designLinkPublishesOnlyAfterDurableSaveAndKeepsPriorRecipientOnFailure() async {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [DesignLinkHTTPStub.self]

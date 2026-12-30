@@ -219,14 +219,11 @@ struct AgentMapView: View {
     @FocusState private var inboxFocused: Bool
     // The PRs panel (juancode-l4im.9).
     @AppStorage("agentMap.prsPanel.width") private var prsWidth = AgentMapPanelWidth.peekWidth
-    @AppStorage("agentMap.designsPanel.width") private var designsWidth = 320.0
     @State private var prScope: MapPrScope?
     @State private var selectedPr: String?
     // The Assistant (juancode-l4im.11): also in the session panel's place, at its snap widths.
     /// The Assistant panel's dragged width; it opens at 521.
     @State private var assistantWidth = AgentMapPanelWidth.peekWidth
-    // The design the Designs button reopens.
-    @State private var lastDesign: ShownDesignFrame?
     // The Designs tab (juancode-l4im.42): its scope chip and the chat pin shared with the canvas.
     @State private var designsAll: Bool?
     @State private var designPin: String?
@@ -292,8 +289,7 @@ struct AgentMapView: View {
             let singleColumn = toolRoom < AgentMapPanelWidth.singleColumnBelow
             let toolWidth: Double = switch tab {
             case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, toolRoom)), toolRoom)
-            case .tickets: toolRoom
-            case .designs: design != nil ? toolRoom : AgentMapPanelWidth.prsWidth(designsWidth, in: toolRoom, besideSession: true)
+            case .tickets, .designs: toolRoom
             case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: toolRoom, besideSession: !compact && pebble != nil)
             case nil: 0
             }
@@ -425,12 +421,6 @@ struct AgentMapView: View {
                                                      value: Binding(get: { toolWidth }, set: { assistantWidth = $0 }),
                                                      min: min(AgentMapPanelWidth.peekWidth, toolRoom), max: toolRoom, previewOnly: true)
                                         .offset(x: -7)
-                                } else if tab == .designs, design == nil {
-                                    let bounds = AgentMapPanelWidth.prsWidthBounds(in: toolRoom, besideSession: true)
-                                    DragResizeHandle(axis: .vertical,
-                                                     value: Binding(get: { toolWidth }, set: { designsWidth = $0 }),
-                                                     min: bounds.lowerBound, max: bounds.upperBound, previewOnly: true)
-                                        .offset(x: -7)
                                 } else if tab == .prs {
                                     let bounds = AgentMapPanelWidth.prsWidthBounds(in: toolRoom, besideSession: !compact && pebble != nil)
                                     DragResizeHandle(axis: .vertical,
@@ -492,7 +482,7 @@ struct AgentMapView: View {
                     inboxFocused = open
                     if !open && tab == nil, !model.shellFocusPending { model.focusTerminal() }
                 }
-                .onChange(of: panel) { _, tab in
+                .onChange(of: tab) { _, tab in
                     if drawerOpen { compactInboxOpen = false }
                     if tab == .assistant {
                         model.savedOutputId = nil
@@ -525,7 +515,7 @@ struct AgentMapView: View {
                         pickedTicket = nil
                     } else if selectedPr != nil {
                         selectedPr = nil
-                    } else if panel != nil {
+                    } else if tab != nil {
                         closePanel()
                     } else if selected != nil {
                         tuckSelected()
@@ -592,11 +582,10 @@ struct AgentMapView: View {
             stop()
         }
         .onChange(of: model.designs.shown == nil) { _, closed in
-            guard closed else { return }
-            if panel == .designs { panel = nil }
-            focused = true
+            // Once a frame is visible it owns the tab, so closing it uncovers the map.
+            if !closed, panel == .designs { panel = nil }
+            if closed { focused = true }
         }
-        .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
         .background {
             Button("Toggle output inbox") { toggleInbox() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
@@ -850,9 +839,7 @@ struct AgentMapView: View {
     private func tabs(_ active: MapPanelTab) -> AgentMapPanelTabs {
         AgentMapPanelTabs(active: active, prs: model.viewerPrs.rows.count, unseenDesigns: model.designs.unseenCount, pick: { t in
             if panel != t { LocalAnalytics.track("map.panel.\(t)") }
-            panel = t
-            // Designs reopens the last design over the map; the other tabs sit beside an open one.
-            if t == .designs, model.designs.shown == nil, let lastDesign { model.designs.shown = lastDesign }
+            if t == .designs { openDesigns() } else { panel = t }
         }, close: closePanel)
     }
 
@@ -1152,15 +1139,21 @@ struct AgentMapView: View {
             if panel != .prs || latest.toolRoom < 1080 { panel = nil }
             focused = false
         case .designs:
-            // Open: back to the map. Else the Designs tab, with the last design reopened over the
-            // map (juancode-l4im.24 draws it as one canvas); with none yet, the tab lists docs to pick.
-            if (panel ?? (model.designs.shown != nil ? .designs : nil)) == .designs {
-                closePanel()
-            } else {
-                panel = .designs
-                if model.designs.shown == nil, let lastDesign { model.designs.shown = lastDesign }
+            if panel == .designs || (panel == nil && model.designs.shown != nil) { closePanel() }
+            else { openDesigns() }
+        case let .design(project, path):
+            if let filter = model.agentMapProject, mainCheckoutFolder(filter) != project {
+                model.agentMapProject = project
             }
+            openDesigns(path: path)
         }
+    }
+
+    private func openDesigns(path: String? = nil) {
+        let store = model.designs
+        store.requestedPath = path
+        store.shown = store.openingFrame(project: model.agentMapProject.map(mainCheckoutFolder))
+        panel = store.shown == nil ? .designs : nil
     }
 
     private func showAssistant() {
@@ -1299,6 +1292,7 @@ struct AgentMapMinimap: View {
 /// What the View menu and routed shortcuts ask of the map's top bar (juancode-l4im.26).
 enum AgentMapCommand: Equatable {
     case find, needsYou, inbox, prs, designs, tickets, assistant, brief
+    case design(String, String)
     case ticket(WorkspaceTicketKey)
     /// A ⌘K palette pick, travelled to on the map (juancode-l4im.63).
     case go(MapFind.Hit)

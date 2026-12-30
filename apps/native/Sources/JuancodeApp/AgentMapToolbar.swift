@@ -24,6 +24,7 @@ struct AgentMapToolbar: View {
 /// Decoupled from `model.workspaceWidth` so width changes re-run `ViewThatFits`
 /// layout without rebuilding the toolbar rows.
 private struct AgentMapToolbarContent: View {
+    @Environment(Shortcuts.self) private var shortcuts: Shortcuts?
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -40,7 +41,7 @@ private struct AgentMapToolbarContent: View {
             AgentMapOpenSessionsBadge()
             let asks = WorkspaceNeedsYou(model, project: model.agentMapProject).count
             let open = model.agentMapInboxOpen == true
-            action(asks == 0 ? "Inbox" : "Inbox  \(asks)", key: "⌥⌘I", command: .inbox,
+            action("Inbox", icon: "tray", count: asks, key: "⌥⌘I", command: .inbox,
                    on: open, tint: asks > 0 ? WorkspaceTheme.accent : .white)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(asks > 0 ? WorkspaceTheme.accent : WorkspaceTheme.text).fixedSize()
@@ -50,27 +51,25 @@ private struct AgentMapToolbarContent: View {
     }
 
     private func row(compact: Bool) -> some View {
-        HStack(spacing: compact ? 6 : 8) {
+        let search = shortcuts?.binding(for: .jumpPalette) ?? ShortcutAction.jumpPalette.defaultBinding
+        let session = shortcuts?.binding(for: .newSessionSheet) ?? ShortcutAction.newSessionSheet.defaultBinding
+        let prs = model.viewerPrs.rows.count
+        let unseen = model.designs.unseenCount
+        return HStack(spacing: compact ? 4 : 8) {
             if !compact {
                 Button { model.showingJumpPalette = true } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                        Text("Search")
-                    }.frame(minWidth: 72).modifier(MapToolbarChip(on: false, tint: .white))
+                    Image(systemName: "magnifyingglass").modifier(MapToolbarChip(on: false, tint: .white))
                 }
-                .buttonStyle(.plain).fixedSize().clickCursor().help("Search sessions, chains, PRs and History (⌘K)")
+                .buttonStyle(.plain).fixedSize().clickCursor().help("Search (\(search.display))")
                 .accessibilityLabel("Search sessions, chains, PRs and History")
             }
             Button { model.workspaceEntry.open(.launcher) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                    Text("Session")
-                }.frame(minWidth: compact ? nil : 76).modifier(MapToolbarChip(on: false, tint: .white))
+                Image(systemName: "plus").modifier(MapToolbarChip(on: false, tint: .white))
             }
-            .buttonStyle(.plain).fixedSize().clickCursor().help("New session").accessibilityLabel("New session")
+            .buttonStyle(.plain).fixedSize().clickCursor().help("New session (\(session.display))").accessibilityLabel("New session")
             if compact {
                 Menu {
-                    Button("Search (⌘K)") { model.showingJumpPalette = true }
+                    Button("Search (\(search.display))") { model.showingJumpPalette = true }
                     Button("Pull requests (⌘P)") { model.agentMap(.prs) }
                     Button("Designs (⌘D)") { model.agentMap(.designs) }
                     Button("Tickets (⌘⇧T)") { model.agentMap(.tickets) }
@@ -79,25 +78,28 @@ private struct AgentMapToolbarContent: View {
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                 .fixedSize().clickCursor().help("Map panels").accessibilityLabel("Map panels")
-            } else {
-                action("PRs \(model.viewerPrs.rows.count)", key: "⌘P", command: .prs,
-                       on: model.agentMapActivePanel == .prs)
-                let unseen = model.designs.unseenCount
-                action(unseen > 0 ? "Designs \(unseen)" : "Designs", key: "⌘D", command: .designs,
-                       on: model.agentMapActivePanel == .designs || unseen > 0)
-                action("Tickets", key: "⌘⇧T", command: .tickets, on: model.agentMapActivePanel == .tickets)
+            }
+            action("Pull requests", icon: "arrow.triangle.branch", count: prs, key: "⌘P", command: .prs,
+                   on: model.agentMapActivePanel == .prs)
+            action("Designs", icon: "square.grid.2x2", count: unseen, key: "⌘D", command: .designs,
+                   on: model.agentMapActivePanel == .designs || unseen > 0)
+            if !compact {
+                action("Tickets", icon: "ticket", key: "⌘⇧T", command: .tickets, on: model.agentMapActivePanel == .tickets)
             }
         }
         .font(.system(size: 13, weight: .medium)).foregroundStyle(AgentMapStyle.label)
     }
 
-    /// The shortcut lives in the tooltip, not the label (juancode-jx9m.2).
-    private func action(_ title: String, key: String? = nil, command: AgentMapCommand,
-                        on: Bool = false, tint: Color = .white) -> some View {
+    private func action(_ title: String, icon: String, count: Int? = nil, key: String, command: AgentMapCommand,
+                        on: Bool, tint: Color = .white) -> some View {
         Button { model.agentMap(command) } label: {
-            Text(title).modifier(MapToolbarChip(on: on, tint: tint))
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                if let count, count > 0 || command == .prs { Text("\(count)").monospacedDigit() }
+            }.modifier(MapToolbarChip(on: on, tint: tint))
         }
-        .buttonStyle(.plain).clickCursor().help([title, key.map { "(\($0))" }].compactMap { $0 }.joined(separator: " "))
+        .buttonStyle(.plain).fixedSize().clickCursor().help("\(title) (\(key))")
+        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }

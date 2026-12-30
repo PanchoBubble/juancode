@@ -14,28 +14,44 @@ struct AgentMapDesignsPanel: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let store = model.designs
+        let project = model.agentMapProject.map(mainCheckoutFolder)
         Group {
-            if let shown = model.designs.shown {
+            if let shown = store.shown {
                 DesignFrameViewer(shown: shown, pin: $pin, mapSessions: Set(onMap.keys), scope: $allProjects)
                     .id(shown.path)
             } else {
                 VStack(spacing: 0) {
                     tabs
-                    DesignList(mapSessions: Set(onMap.keys), allProjects: $allProjects, hide: close)
+                    HStack(spacing: 0) {
+                        DesignList(mapSessions: Set(onMap.keys), allProjects: $allProjects, hide: close)
+                            .frame(width: 248)
+                        VStack(spacing: 12) {
+                            if let error = store.error {
+                                Text("Designs unavailable: \(error)")
+                            } else if !store.loaded {
+                                WorkspaceProgress(value: nil, label: "Loading designs")
+                            } else {
+                                Text("No design to display").font(.headline)
+                                Text("Choose a design or add a .fig file to your project’s designs folder.")
+                            }
+                            Button("Back to map", action: close)
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .onChange(of: store.openingFrame(project: project), initial: true) { _, frame in
+                    if let frame { store.shown = frame }
                 }
             }
         }
-        .onAppear(perform: reconcileProject)
-        .onChange(of: model.agentMapProject) { _, _ in reconcileProject() }
-    }
-
-    private func reconcileProject() {
-        let store = model.designs
-        guard let project = model.agentMapProject, let shown = store.shown,
-              mainCheckoutFolder(project) != shown.project else { return }
-        store.shown = nil
-        store.selectedComment = nil
-        pin = nil
+        .onChange(of: project) { _, project in
+            if let path = store.requestedPath, let project, store.docs[project]?.contains(where: { $0.path == path }) != true {
+                store.requestedPath = nil
+            }
+            guard let project, let shown = store.shown, shown.project != project else { return }
+            pin = nil
+            store.shown = store.openingFrame(project: project)
+        }
     }
 }
 

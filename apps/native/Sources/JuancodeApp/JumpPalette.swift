@@ -378,16 +378,7 @@ struct JumpPaletteView: View {
             case let .ticket(project, id):
                 model.agentMap(.ticket(WorkspaceTicketKey(project: project, ticket: id)))
             case let .design(project, path):
-                model.agentMap(.designs)
-                model.designs.expandedProjects.insert(project)
-                model.designs.expandedDocs.insert(path)
-                if let page = model.designs.pages[path]?.first,
-                   let screen = DesignScreen.group(page.frames).first,
-                   let frame = screen.states.first {
-                    model.designs.shown = ShownDesignFrame(project: project, path: path,
-                        docName: model.designs.doc(path)?.name ?? (path as NSString).lastPathComponent,
-                        frame: frame, screen: screen)
-                }
+                model.agentMap(.design(project, path))
             }
             return
         case let .hit(hit):
