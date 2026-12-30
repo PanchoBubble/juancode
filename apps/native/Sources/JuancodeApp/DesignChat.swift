@@ -224,7 +224,6 @@ struct DesignChatPanel: View {
     /// The agents map's Designs tab (juancode-l4im.56, frame 'Designs open'): the owner's turn
     /// as a bubble, pins as chips with their state, a plain message box. Elsewhere unchanged.
     var mapStyle = false
-    @State private var showAll = false
     @Binding var showingComments: Bool
     let threads: DesignThreads
     @State private var linking: String?
@@ -282,10 +281,6 @@ struct DesignChatPanel: View {
         .tint(WorkspaceTheme.accent)
         .foregroundStyle(WorkspaceTheme.text)
         .background(WorkspaceTheme.panel)
-        .onChange(of: selected) {
-            if let id = selected?.split(separator: "|").first.map(String.init),
-               entries.suffix(20).contains(where: { $0.id == id }) == false { showAll = true }
-        }
         .task(id: path + "|" + (model.designSessionId(path) ?? "")) {
             await store.loadChat(path)
             if let id = model.designSessionId(path) { _ = await model.reactivate(id) }
@@ -395,55 +390,89 @@ struct DesignChatPanel: View {
 
     private func messages(_ s: SessionMeta) -> some View {
         let shownEntries = entries.filter { $0.kind != "owner" || $0.state != "draft" }
-        let visible = showAll ? shownEntries : Array(shownEntries.suffix(20))
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    handoffArrival(s)
-                    if visible.count < shownEntries.count {
-                        Button { showAll = true } label: { Label("Earlier messages", systemImage: "chevron.right") }
-                            .buttonStyle(.borderless).font(.system(size: 10.5)).foregroundStyle(.secondary)
+        let picked = selected?.split(separator: "|").first.map(String.init)
+        let pin = shownEntries.firstIndex { $0.id == picked }
+        return Conversation(count: shownEntries.count, pin: pin, picked: pin == nil ? nil : picked) { $hidden in
+            handoffArrival(s)
+            if hidden > 0 {
+                Button { hidden = 0 } label: { Label("Earlier messages", systemImage: "chevron.right") }
+                    .buttonStyle(.borderless).font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+            if shownEntries.isEmpty {
+                Text("Click the frame to drop a pin, or drag to mark a region. Pins and your message go to \(s.title) as one turn.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(shownEntries.dropFirst(hidden)) { e in entry(e, s).id(e.id) }
+            if let note = silentNote(s) {
+                HStack(spacing: 4) {
+                    Text(note).foregroundStyle(.secondary)
+                    Button("Open session") { model.selectSidebarSession(s.id) }.buttonStyle(.link).clickCursor()
+                }
+                .font(.system(size: 10.5))
+            } else if let turn = pendingTurn(s) {
+                workingRow(turn, s).id("working")
+            } else if store.editing[path]?.sessionId == s.id {
+                HStack(spacing: 6) {
+                    Circle().fill(WorkspaceTheme.inProgress).frame(width: 6, height: 6)
+                    Text("\(s.title) is editing…").foregroundStyle(WorkspaceTheme.inProgress)
+                }
+                .font(.system(size: 11)).id("editing")
+            }
+            if let error = store.chatErrors[path] {
+                Text(error).font(.system(size: 10.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .id(path + "|" + s.id)
+    }
+
+    private struct Conversation<Rows: View>: View {
+        let count: Int
+        let pin: Int?
+        let picked: String?
+        @ViewBuilder let rows: (Binding<Int>) -> Rows
+        @State private var hidden: Int?
+        @State private var previous: Layout?
+
+        private struct Layout: Equatable {
+            let height: CGFloat
+            let viewport: CGFloat
+            let atEnd: Bool
+        }
+
+        var body: some View {
+            // Keep the first visible row stable when new messages arrive.
+            let limit = max(0, count - 20)
+            let start = min(hidden ?? limit, limit)
+            let offset = (pin ?? start) < start ? 0 : start
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        rows(Binding(get: { offset }, set: { hidden = $0 }))
                     }
-                    if shownEntries.isEmpty {
-                        Text("Click the frame to drop a pin, or drag to mark a region. Pins and your message go to \(s.title) as one turn.")
-                            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    ForEach(visible) { e in entry(e, s).id(e.id) }
-                    if let note = silentNote(s) {
-                        HStack(spacing: 4) {
-                            Text(note).foregroundStyle(.secondary)
-                            Button("Open session") { model.selectSidebarSession(s.id) }.buttonStyle(.link).clickCursor()
+                    .padding(10)
+                    .id("conversation")
+                    .onGeometryChange(for: Layout.self) { geo in
+                        let bounds = geo.bounds(of: .scrollView) ?? .zero
+                        return Layout(height: geo.size.height, viewport: bounds.height,
+                                      atEnd: geo.size.height <= bounds.maxY + 1)
+                    } action: { layout in
+                        // Check the old bottom before a growing reply or status row moves it.
+                        defer { previous = layout }
+                        if previous?.height != layout.height || previous?.viewport != layout.viewport,
+                           previous?.atEnd ?? (picked == nil) {
+                            proxy.scrollTo("conversation", anchor: .bottom)
                         }
-                        .font(.system(size: 10.5))
-                    } else if let turn = pendingTurn(s) {
-                        workingRow(turn, s).id("working")
-                    } else if store.editing[path]?.sessionId == s.id {
-                        HStack(spacing: 6) {
-                            Circle().fill(WorkspaceTheme.inProgress).frame(width: 6, height: 6)
-                            Text("\(s.title) is editing…").foregroundStyle(WorkspaceTheme.inProgress)
-                        }
-                        .font(.system(size: 11)).id("editing")
-                    }
-                    if let error = store.chatErrors[path] {
-                        Text(error).font(.system(size: 10.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(10)
-            }
-            .frame(maxHeight: .infinity)
-            .onChange(of: entries.last?.id) { _, last in
-                if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
-            }
-            .onChange(of: selected) { _, sel in
-                guard let entryId = sel?.split(separator: "|").first.map(String.init), entryId != "draft" else { return }
-                withAnimation { proxy.scrollTo(entryId, anchor: .center) }
-            }
-            .onAppear {
-                // Coming from the Comments tab for a pin picked on the canvas: land on it.
-                if let picked = selected?.split(separator: "|").first.map(String.init),
-                   entries.contains(where: { $0.id == picked }) {
+                .frame(maxHeight: .infinity)
+                .onChange(of: count, initial: true) {
+                    if count > 0 { hidden = offset }
+                }
+                .onChange(of: picked, initial: true) {
+                    guard let picked else { return }
+                    hidden = offset
                     proxy.scrollTo(picked, anchor: .center)
-                } else if let last = entries.last?.id { proxy.scrollTo(last, anchor: .bottom) }
+                }
             }
         }
     }
