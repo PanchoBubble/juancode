@@ -13,6 +13,22 @@ export type RoomMessage = {
   editsLost?: string;
   /** Why the doc could not be opened; the socket closes. */
   error?: string;
+  /** Every agent working on the doc now; it replaces the last list. Sent with the save state, which
+   *  is all an older canvas reads from it. */
+  cursors?: AgentCursor[];
+};
+
+/** An agent's presence on a doc (juancode-wq6i.22). Never part of the document. */
+export type AgentCursor = {
+  /** Its juancode session. */
+  id: string;
+  who: string;
+  /** Stays the same while the cursor lives, and differs from the other cursors'. */
+  color: number;
+  /** The layers its last call was on. */
+  at: string[];
+  /** The layers it last changed; `seq` is new for each change. */
+  edit?: { seq: number; ids: string[] };
 };
 
 /** Close code for "this room is over, connect again". */

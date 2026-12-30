@@ -13,6 +13,7 @@ import {
   listFrameComments,
   listFrames,
   renderFrame,
+  stopDesignAgent,
   updateFrameComment,
 } from "./design.ts";
 import {
@@ -35,6 +36,9 @@ import {
   linkDocSession,
 } from "./design-sessions.ts";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
+import { onSessionEvent, onSessionExit } from "./native-events.ts";
+import { sessionsSnapshot } from "./oracle.ts";
+import { parseSessionList } from "./telegram-format.ts";
 import { fail, ok, tool } from "./tool-result.ts";
 
 // Core has ~110 tools; registering each would put every schema in every oracle session's
@@ -115,7 +119,7 @@ export function registerDesignTools(server: McpServer, _notify?: OwnerNotify): v
           .string()
           .optional()
           .describe(
-            "Your own session id ($CLAUDE_CODE_SESSION_ID in a Claude Code shell, or a juancode session id). Pass it on every edit: the juancode Designs viewer links the doc to your session, and the owner's comments on it are sent to you.",
+            "Your own session id ($CLAUDE_CODE_SESSION_ID in a Claude Code shell, or a juancode session id). Pass it on every call: the juancode Designs viewer links the doc you edit to your session, sends you the owner's comments on it, and shows your cursor on the live canvas.",
           ),
         pins: z
           .array(z.string().min(1))
@@ -131,7 +135,8 @@ export function registerDesignTools(server: McpServer, _notify?: OwnerNotify): v
         const sessionId = fromSessionId?.trim()
           ? ((await resolveDispatchOrigin(fromSessionId).catch(() => null)) ?? undefined)
           : undefined;
-        result = await callDesignTool(path, name, args ?? {}, { sessionId, pins });
+        const who = sessionId ? await sessionTitle(sessionId) : undefined;
+        result = await callDesignTool(path, name, args ?? {}, { sessionId, who, pins });
         // Only an edit links the doc: an agent reading another doc for reference must not
         // become the one its comments go to.
         const edits = (await designTools()).find((t) => t.name === name)?.mutates;
@@ -159,6 +164,12 @@ export function registerDesignTools(server: McpServer, _notify?: OwnerNotify): v
       return ok(JSON.stringify(result ?? null));
     },
   );
+}
+
+/** The name on the agent's cursor, as juancode lists its session. */
+async function sessionTitle(id: string): Promise<string | undefined> {
+  const rows = await sessionsSnapshot().catch(() => []);
+  return parseSessionList(rows).find((s) => s.id === id)?.title;
 }
 
 /** Save the reply and question pins in Design, alongside design_call. */
@@ -281,6 +292,8 @@ export function registerDesignRoutes(app: Express): void {
   registerDesignEventRoute(app);
   registerCanvasRoutes(app);
   watchDesignEdits();
+  onSessionEvent((e) => e.state !== "busy" && stopDesignAgent(e.sessionId));
+  onSessionExit((e) => stopDesignAgent(e.sessionId));
   // The design chat (juancode-r9e3.4).
   app.get("/api/designs/chat", async (req, res) => {
     const path = q(req, "path");

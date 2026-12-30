@@ -13,11 +13,21 @@ import {
   type RoomEditor,
 } from "@open-pencil/collab";
 import type { SceneGraph, Touched } from "./design.ts";
-import { decodeFrame, encodeFrame, ROOM_RESTARTED, type RoomMessage } from "./design-room-frame.ts";
+import {
+  decodeFrame,
+  encodeFrame,
+  ROOM_RESTARTED,
+  type AgentCursor,
+  type RoomMessage,
+} from "./design-room-frame.ts";
 
 const SAVE_DELAY_MS = 250;
 const SAVE_RETRY_MS = 5_000;
 const DISK_CHECK_MS = 2_000;
+/** An agent's cursor goes this long after its last call, if nothing says it stopped sooner. */
+const CURSOR_IDLE_MS = 30_000;
+/** How long it stays once its session stopped: long enough to see where it ended. */
+const CURSOR_LINGER_MS = 3_000;
 
 const DOCUMENT_CHANNELS = new Set<string>([
   COLLAB_ACTIONS.yjsUpdate,
@@ -58,6 +68,8 @@ export class DocRoom {
   private saveError: string | undefined;
   private saveTimer: NodeJS.Timeout | null = null;
   private diskTimer: NodeJS.Timeout;
+  private cursors = new Map<string, AgentCursor & { timer?: NodeJS.Timeout }>();
+  private edits = 0;
   private closed = false;
 
   constructor(
@@ -132,6 +144,48 @@ export class DocRoom {
     for (const h of this.documentHandlers) h();
   }
 
+  /** An agent's call: its cursor moves to `at`, or stays where it is when the call named no layer. */
+  agentAt(id: string, who: string, at: string[], edited: boolean): void {
+    if (this.closed) return;
+    let cursor = this.cursors.get(id);
+    if (!cursor) {
+      if (!at.length) return;
+      const taken = new Set([...this.cursors.values()].map((c) => c.color));
+      let color = 0;
+      while (taken.has(color)) color++;
+      this.cursors.set(id, (cursor = { id, who, color, at }));
+    }
+    cursor.who = who;
+    if (at.length) cursor.at = at;
+    if (at.length && edited) cursor.edit = { seq: ++this.edits, ids: at };
+    this.expire(id, CURSOR_IDLE_MS);
+    this.tellCursors();
+  }
+
+  /** The agent's session stopped working or ended. */
+  agentStopped(id: string): void {
+    if (this.cursors.has(id)) this.expire(id, CURSOR_LINGER_MS);
+  }
+
+  private expire(id: string, ms: number): void {
+    const cursor = this.cursors.get(id)!;
+    clearTimeout(cursor.timer);
+    cursor.timer = setTimeout(() => {
+      this.cursors.delete(id);
+      this.tellCursors();
+    }, ms).unref();
+  }
+
+  private cursorState(): RoomMessage {
+    const cursors = [...this.cursors.values()].map(({ timer: _, ...c }) => c);
+    return { ...this.state(), cursors };
+  }
+
+  private tellCursors(): void {
+    for (const { ws, joined } of this.clients.values())
+      if (joined) this.tell(ws, this.cursorState());
+  }
+
   /** What canvases changed since the last call. */
   takeEdits(): Pick<Touched, "ids" | "deleted"> & { edited: boolean } {
     const taken = { ...this.touched, edited: this.edited };
@@ -166,6 +220,7 @@ export class DocRoom {
     const lost = this.dirty || this.inbox > 0;
     this.closed = true;
     clearInterval(this.diskTimer);
+    for (const { timer } of this.cursors.values()) clearTimeout(timer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     this.room.dispose();
@@ -188,6 +243,7 @@ export class DocRoom {
     if (join !== this.epoch) return client.ws.close(ROOM_RESTARTED, "another room's history");
     client.joined = true; // now, not in the queue: its first sync request is right behind
     this.run(() => this.peerJoined(id));
+    if (this.cursors.size) this.tell(client.ws, this.cursorState());
   }
 
   private receive(id: string, client: Client, raw: Uint8Array): void {

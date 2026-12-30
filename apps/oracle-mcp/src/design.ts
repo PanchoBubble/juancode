@@ -421,7 +421,7 @@ export async function designToolSchema(name: string): Promise<unknown> {
 }
 
 /** Who made a call, carried on its change event (juancode-r9e3.1, .6). */
-export type CallMeta = { sessionId?: string; pins?: string[] };
+export type CallMeta = { sessionId?: string; who?: string; pins?: string[] };
 /** When each doc last published an activity event: at most one a second. */
 const lastActivity = new Map<string, number>();
 
@@ -447,6 +447,10 @@ export async function callDesignTool(
     }
     const { result, mutates } = ran;
     const failed = (result as { error?: unknown } | null)?.error;
+    if (meta.sessionId) {
+      const at = cursorLayers(d.graph, mutates ? touched : null, args);
+      rooms.get(abs)?.agentAt(meta.sessionId, meta.who || "Agent", at, mutates);
+    }
     if (mutates) {
       const change = changeOf(d, touched);
       invalidateRenders(d, touched, change.frames);
@@ -487,6 +491,36 @@ export async function callDesignTool(
     }
     return result;
   });
+}
+
+/** A session stopped working or ended: its cursors leave the open canvases shortly. */
+export function stopDesignAgent(sessionId: string): void {
+  for (const room of rooms.values()) room.agentStopped(sessionId);
+}
+
+const MAX_CURSOR_LAYERS = 12;
+
+/** Where a call puts its agent's cursor: the layers it changed (a parent of a deleted one, when that
+ *  is all), else the ones it asked about. Only the outermost of nested ones. */
+function cursorLayers(
+  g: SceneGraph,
+  touched: Pick<Touched, "ids" | "deleted"> | null,
+  args: Record<string, unknown>,
+): string[] {
+  let ids = touched
+    ? [...touched.ids]
+    : [args.id, ...(Array.isArray(args.ids) ? args.ids : [])].filter((v) => typeof v === "string");
+  if (touched && !ids.length) ids = [...touched.deleted.values()].filter((v) => v !== null);
+  const set = new Set(ids);
+  const outermost = (id: string): boolean => {
+    const node = g.getNode(id);
+    if (!node || node.type === "CANVAS") return false;
+    for (let p = node.parentId; p; p = g.getNode(p)?.parentId ?? null) {
+      if (set.has(p) && g.getNode(p)?.type !== "CANVAS") return false;
+    }
+    return true;
+  };
+  return [...set].filter(outermost).slice(0, MAX_CURSOR_LAYERS);
 }
 
 /** What the frame list shows (ids, names, sizes): equal before and after means no relist. */

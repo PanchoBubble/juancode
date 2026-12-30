@@ -13,6 +13,7 @@ import {
   decodeFrame,
   encodeFrame,
   ROOM_RESTARTED,
+  type AgentCursor,
   type RoomMessage,
 } from "../../oracle-mcp/src/design-room-frame.ts";
 
@@ -52,6 +53,8 @@ export function joinRoom(editor: Editor, path: string, onDocument: () => void) {
   const problem = ref("");
   /** Edits that did not reach the file, and why; stays until the owner dismisses it. */
   const lost = ref("");
+  /** The agents at work; undefined with a sidecar too old to say. */
+  const cursors = shallowRef<AgentCursor[]>();
   let room: CollabRoom | null = null;
   let epoch: string | null = null;
   let socket: WebSocket | null = null;
@@ -95,6 +98,7 @@ export function joinRoom(editor: Editor, path: string, onDocument: () => void) {
   }
 
   function hear(m: RoomMessage) {
+    if (m.cursors) cursors.value = m.cursors;
     if (m.editsLost) lost.value = m.editsLost;
     if (m.error) {
       problem.value = m.error;
@@ -135,6 +139,7 @@ export function joinRoom(editor: Editor, path: string, onDocument: () => void) {
         unsavedAtDrop = true;
       peer.leave(RELAY_SERVER_PEER);
       editor.setReadOnly(true);
+      if (cursors.value) cursors.value = [];
       if (!failed && code !== ROOM_RESTARTED) status.value = "offline";
       retry = setTimeout(
         connect,
@@ -148,6 +153,7 @@ export function joinRoom(editor: Editor, path: string, onDocument: () => void) {
     status,
     problem,
     lost,
+    cursors,
     async leave() {
       editor.setReadOnly(true); // ends a text edit or a drag, which sends it
       await new Promise((r) => setTimeout(r)); // the room sends after the current task

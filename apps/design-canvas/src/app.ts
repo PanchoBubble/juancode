@@ -18,8 +18,10 @@ import { useEditorKeyboard } from "@open-pencil/vue/editor/keyboard";
 import { joinRoom } from "./room.ts";
 import { useMarks, type MarkMessage, type Marks } from "./marks.ts";
 import { useMinimap } from "./minimap.ts";
+import { useCursors } from "./cursors.ts";
 
-/** What an agent's last call changed: its layers, outlined under its name for a few seconds. */
+/** What an agent's last call changed: its layers, outlined under its name for a few seconds. Only
+ *  drawn with a sidecar too old to send cursors (cursors.ts draws both). */
 type Touch = { ids: string[]; who: string };
 type Camera = { page: string; zoom: number; panX: number; panY: number };
 
@@ -117,6 +119,8 @@ export const App = defineComponent({
       send({ ready: true }); // the app sends the marks it has
     });
 
+    const cursors = useCursors(editor, live.cursors);
+
     let cameraTimer: ReturnType<typeof setTimeout> | undefined;
     watch(
       () => [state.currentPageId, state.zoom, state.panX, state.panY],
@@ -161,20 +165,22 @@ export const App = defineComponent({
     const outlines = computed(() => {
       void state.sceneVersion;
       void state.renderVersion;
-      return (touch.value?.ids ?? []).slice(0, MAX_OUTLINES).flatMap((id) => {
-        const n = editor.graph.getNode(id);
-        if (!n) return [];
-        const p = editor.graph.getAbsolutePosition(id);
-        return {
-          id,
-          style: {
-            left: `${p.x * state.zoom + state.panX}px`,
-            top: `${p.y * state.zoom + state.panY}px`,
-            width: `${n.width * state.zoom}px`,
-            height: `${n.height * state.zoom}px`,
-          },
-        };
-      });
+      return ((!live.cursors.value && touch.value?.ids) || [])
+        .slice(0, MAX_OUTLINES)
+        .flatMap((id) => {
+          const n = editor.graph.getNode(id);
+          if (!n) return [];
+          const p = editor.graph.getAbsolutePosition(id);
+          return {
+            id,
+            style: {
+              left: `${p.x * state.zoom + state.panX}px`,
+              top: `${p.y * state.zoom + state.panY}px`,
+              width: `${n.width * state.zoom}px`,
+              height: `${n.height * state.zoom}px`,
+            },
+          };
+        });
     });
 
     onUnmounted(() => live.stop());
@@ -199,6 +205,7 @@ export const App = defineComponent({
             i ? [] : [h("b", touch.value?.who)],
           ),
         ),
+        cursors(),
         marks.view(),
         nav(),
         live.lost.value &&

@@ -23,6 +23,7 @@ import {
   closeDesignRooms,
   listFrameComments,
   listFrames,
+  stopDesignAgent,
 } from "./design.ts";
 
 const FIXTURE = fileURLToPath(new URL("../fixtures/design-card.fig", import.meta.url));
@@ -216,6 +217,55 @@ describe("live design rooms", { timeout: 60_000 }, () => {
     expect(edits().some((e) => e.sessionId)).toBe(false);
     const theirs = events.find((e) => e.sessionId === "s1")!;
     expect(theirs.nodes.map((n) => n.id)).not.toContain(text);
+  });
+
+  it("shows a cursor per working agent, on its layers, and never in the file", async () => {
+    const a = await canvas();
+    const text = a.text()!.id;
+    const card = a.text()!.parentId!;
+    const cursors = () => a.messages.findLast((m) => m.cursors)?.cursors ?? [];
+    const one = { sessionId: "s1", who: "Fable" };
+
+    // A call that names no layer has nowhere to put a cursor.
+    await callDesignTool(fig, "get_page_tree", {}, one);
+    await callDesignTool(fig, "set_text", { id: text, text: "Hello" }, one);
+    await until(() => cursors().length === 1);
+    expect(cursors()[0]).toMatchObject({
+      id: "s1",
+      who: "Fable",
+      at: [text],
+      edit: { ids: [text] },
+    });
+    // Sent with the save state, which is all a canvas one version older reads from the message.
+    expect(a.messages.findLast((m) => m.cursors)!.saved).toBe(true);
+
+    // A second agent, only reading: its own cursor and colour, and nothing outlined as changed.
+    await callDesignTool(fig, "get_node", { id: card }, { sessionId: "s2", who: "Astra" });
+    await until(() => cursors().length === 2);
+    const [first, second] = cursors();
+    expect(second).toMatchObject({ id: "s2", at: [card] });
+    expect(second!.edit).toBeUndefined();
+    expect(second!.color).not.toBe(first!.color);
+    // One that joins late sees who is already there.
+    const late = await canvas();
+    await until(() => late.messages.find((m) => m.cursors)?.cursors?.length === 2);
+
+    // A new layer is what the cursor goes to, not the frame it went into.
+    const made = (await callDesignTool(
+      fig,
+      "create_shape",
+      { type: "RECTANGLE", x: 4, y: 4, width: 10, height: 10, parent_id: card },
+      one,
+    )) as { id: string };
+    await until(() => cursors()[0]?.at[0] === made.id);
+    expect(cursors()[0]!.at).toEqual([made.id]);
+
+    stopDesignAgent("s1");
+    await until(() => cursors().length === 1);
+    expect(cursors()[0]!.id).toBe("s2");
+    expect((await readFile(fig)).includes("Astra")).toBe(false);
+    expect(await onDisk(card)).not.toHaveProperty("cursor");
+    expect(edits()).toEqual([]);
   });
 
   it("a canvas rejoins after a sidecar restart without doubling layers", async () => {

@@ -43,6 +43,54 @@ main,
   font-weight: 600;
   white-space: nowrap;
 }
+/* Agents' cursors and what they just changed (cursors.ts). Black text reads on every colour. */
+.agent,
+.changed {
+  --agent: #ffd866;
+  position: absolute;
+  pointer-events: none;
+}
+.color1 {
+  --agent: #78dce8;
+}
+.color2 {
+  --agent: #ff8ac0;
+}
+.color3 {
+  --agent: #a9dc76;
+}
+.color4 {
+  --agent: #c3adff;
+}
+.changed {
+  border: 2px solid var(--agent);
+  animation: gone 0s 3s forwards;
+}
+@keyframes gone {
+  to {
+    visibility: hidden;
+  }
+}
+.agent svg {
+  position: absolute;
+  fill: var(--agent);
+  stroke: #1e1e1e;
+  overflow: visible;
+}
+.agent b {
+  position: absolute;
+  left: 10px;
+  top: 16px;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--agent);
+  color: #000;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .status,
 .lost {
   position: absolute;
@@ -243,7 +291,7 @@ main,
   }
 }
 /* A narrow canvas keeps only the zoom pill. */
-@media (max-width: 560px) {
+@media (max-width: 500px) {
   .minimap {
     display: none;
   }
