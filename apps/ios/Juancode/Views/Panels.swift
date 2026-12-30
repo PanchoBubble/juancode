@@ -43,7 +43,7 @@ struct ActiveList: View {
     }
 }
 
-/// ☰: every project that has sessions, search focused on open.
+/// All projects: every project that has sessions, search focused on open.
 struct ProjectsView: View {
     let core: RemoteCore
     let open: (String) -> Void
@@ -92,7 +92,7 @@ struct ProjectsView: View {
     }
 }
 
-/// One project's sessions; + starts a new one here.
+/// One project's sessions and new chat action.
 struct ProjectSessionsView: View {
     let core: RemoteCore
     let path: String
@@ -104,17 +104,40 @@ struct ProjectSessionsView: View {
         ProjectGroup.group(core.sessions, recentOnly: !showOld).first { $0.path == path }?.sessions ?? []
     }
 
+    private var name: String { (path as NSString).lastPathComponent }
+
     var body: some View {
-        ScrollView { SessionRows(core: core, sessions: sessions, open: open).padding() }
-            .background(Tok.bg)
-            .navigationTitle((path as NSString).lastPathComponent)
-            .toolbar {
-                Button { newSession = true } label: { Image(systemName: "plus") }.accessibilityLabel("New session here")
+        let sessions = self.sessions
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Text(name.prefix(2).uppercased()).font(.headline.bold()).foregroundStyle(Tok.blue)
+                        .frame(width: 48, height: 48).background(Tok.blue.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).font(.title2.bold()).foregroundStyle(Tok.text)
+                        let live = sessions.filter { $0.status != .exited && !$0.dormant }.count
+                        Text("\(sessions.count) chats · \(live) live").font(.subheadline).foregroundStyle(Tok.secondary)
+                    }
+                }
+                if sessions.isEmpty { Text("No recent chats here.").foregroundStyle(Tok.secondary) }
+                SessionRows(core: core, sessions: sessions, open: open)
             }
-            .sheet(isPresented: $newSession) {
-                NewSessionCard(core: core, cwd: path, open: open, openOracle: { core.openAssistant(open) })
-                    .padding().presentationDetents([.height(340)]).preferredColorScheme(.dark)
+            .padding()
+        }
+        .background(Tok.bg)
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            Button { newSession = true } label: {
+                Label("New chat in \(name)", systemImage: "plus").font(.headline).lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 52).foregroundStyle(.white)
+                    .background(Tok.blue, in: RoundedRectangle(cornerRadius: 14))
             }
+            .padding(.horizontal).padding(.bottom, 8)
+        }
+        .sheet(isPresented: $newSession) {
+            NewSessionCard(core: core, cwd: path, open: open, openOracle: { core.openAssistant(open) })
+                .padding().presentationDetents([.height(340)]).preferredColorScheme(.dark)
+        }
     }
 }
 

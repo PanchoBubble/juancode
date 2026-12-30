@@ -3,11 +3,12 @@ import SwiftUI
 
 /// The selected session full-screen, with the action dock floating bottom-right
 /// (juancode-3aq8.10). + and Active open as popovers that spring from their button;
-/// projects, search and chains slide up as sheets.
+/// ☰ opens the chat drawer.
 struct RootView: View {
     let core: RemoteCore
     @Binding var selected: String?
     let manageDevices: () -> Void
+    @State private var drawer = false
     @State private var panel: Panel?
     @State private var popover: Popover?
     @AppStorage("dockHidden") private var dockCollapsed = true
@@ -18,7 +19,10 @@ struct RootView: View {
     @State private var lifted = false
     @State private var keyboardUp = false
 
-    enum Panel: String, Identifiable { case projects, search, chains, prs, needsYou; var id: String { rawValue } }
+    enum Panel: Hashable, Identifiable {
+        case projects, project(String), search, chains, prs, needsYou
+        var id: Self { self }
+    }
     enum Popover { case new, active, keys }
 
 
@@ -82,9 +86,35 @@ struct RootView: View {
                 .transition(.opacity)
             }
         }
+        .accessibilityHidden(drawer)
+        .overlay(alignment: .leading) {
+            if drawer {
+                Color.black.opacity(0.45).ignoresSafeArea()
+                    .onTapGesture { closeDrawer() }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                SessionDrawer(core: core, selected: selected, open: open,
+                              newAssistant: { closeDrawer(); core.openAssistant(open) },
+                              openProject: { closeDrawer(); panel = .project($0) },
+                              newChat: { closeDrawer(); tap(.new) },
+                              allProjects: { closeDrawer(); panel = .projects })
+                    .containerRelativeFrame(.horizontal) { width, _ in min(330, width * 0.85) }
+                    .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
+                        if value.translation.width < -40 { closeDrawer() }
+                    })
+                    .accessibilityAction(.escape) { closeDrawer() }
+                    .transition(.move(edge: .leading))
+            } else if popover == nil {
+                Color.clear.frame(width: 16).contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 12).onEnded { value in
+                        if value.translation.width > 40 { tap(.projects) }
+                    })
+            }
+        }
         .sheet(item: $panel) { p in
             Group {
                 switch p {
+                case .project(let path): NavigationStack { ProjectSessionsView(core: core, path: path, open: open) }
                 case .projects: ProjectsView(core: core, open: open)
                 case .search: SearchView(core: core, open: open)
                 case .chains: ChainsView(core: core, open: open)
@@ -158,7 +188,7 @@ struct RootView: View {
             case .new: popover = popover == .new ? nil : .new
             case .active: popover = popover == .active ? nil : .active
             case .keys: popover = popover == .keys ? nil : .keys
-            case .projects: popover = nil; panel = .projects
+            case .projects: popover = nil; drawer = true
             case .search: popover = nil; panel = .search
             case .chains: popover = nil; panel = .chains
             case .prs: popover = nil; panel = .prs
@@ -167,7 +197,12 @@ struct RootView: View {
         }
     }
 
+    private func closeDrawer() {
+        withAnimation(.snappy) { drawer = false }
+    }
+
     private func open(_ id: String) {
+        closeDrawer()
         withAnimation(.spring(duration: 0.3)) { popover = nil }
         panel = nil
         if selected == id { core.take(id) }
@@ -243,7 +278,7 @@ struct ActionDock: View {
                     }
                     .animation(.spring, value: waiting)
                     .emerge(expanded, order: n - 3, travel: 44)
-                button(.projects, "line.3.horizontal", "Projects").emerge(expanded, order: n - 4, travel: 44)
+                button(.projects, "line.3.horizontal", "Chats and projects").emerge(expanded, order: n - 4, travel: 44)
                 if hasSession {
                     button(.keys, "command", "Keys", selected: popover == .keys).emerge(expanded, order: 1, travel: 44)
                 }
