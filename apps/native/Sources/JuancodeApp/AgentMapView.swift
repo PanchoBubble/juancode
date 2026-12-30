@@ -222,8 +222,8 @@ struct AgentMapView: View {
     @State private var prScope: MapPrScope?
     @State private var selectedPr: String?
     // The Assistant (juancode-l4im.11): also in the session panel's place, at its snap widths.
-    /// The Assistant panel's dragged width; it opens at 521.
-    @State private var assistantWidth = AgentMapPanelWidth.peekWidth
+    @AppStorage(AssistantLayout.showChatsKey) private var showChats = true
+    @State private var assistantWidth: Double?
     // The Designs tab (juancode-l4im.42): its scope chip and the chat pin shared with the canvas.
     @State private var designsAll: Bool?
     @State private var designPin: String?
@@ -288,7 +288,7 @@ struct AgentMapView: View {
             let compact = toolRoom < 1080
             let singleColumn = toolRoom < AgentMapPanelWidth.singleColumnBelow
             let toolWidth: Double = switch tab {
-            case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, toolRoom)), toolRoom)
+            case .assistant: min(assistantWidth ?? (AgentMapPanelWidth.peekWidth + (showChats ? AssistantLayout.sidebarWidth : 0)), toolRoom)
             case .tickets, .designs: toolRoom
             case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: toolRoom, besideSession: !compact && pebble != nil)
             case nil: 0
@@ -419,7 +419,7 @@ struct AgentMapView: View {
                                 if tab == .assistant {
                                     DragResizeHandle(axis: .vertical,
                                                      value: Binding(get: { toolWidth }, set: { assistantWidth = $0 }),
-                                                     min: min(AgentMapPanelWidth.peekWidth, toolRoom), max: toolRoom, previewOnly: true)
+                                                     min: min(AssistantLayout.minimumChatWidth, toolRoom), max: toolRoom, previewOnly: true)
                                         .offset(x: -7)
                                 } else if tab == .prs {
                                     let bounds = AgentMapPanelWidth.prsWidthBounds(in: toolRoom, besideSession: !compact && pebble != nil)
@@ -525,6 +525,9 @@ struct AgentMapView: View {
         }
         .sheet(isPresented: Binding(get: { ticketDetail != nil }, set: { if !$0 { ticketDetail = nil } })) {
             if let ticketDetail { WorkspaceTicketDetail(key: ticketDetail) }
+        }
+        .onChange(of: showChats) { _, show in
+            if let width = assistantWidth { assistantWidth = AssistantLayout.changingSidebar(width, show: show) }
         }
         .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .work } }
         // Archived or removed sessions leave the edge.

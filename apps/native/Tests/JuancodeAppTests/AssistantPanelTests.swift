@@ -86,7 +86,9 @@ import os
         #expect(window.canBecomeKey && !window.canBecomeMain)
         #expect(window.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]))
         func composer(_ window: NSWindow) -> NSTextField? {
-            Self.all(NSTextField.self, in: window.contentView!).last { $0.isEditable }
+            // The history search field is editable too.
+            Self.all(NSTextField.self, in: window.contentView!).filter(\.isEditable)
+                .max { $0.bounds.width < $1.bounds.width }
         }
         try #require(await until { composer(window) != nil })
         let field = try #require(composer(window))
@@ -119,7 +121,17 @@ import os
         #expect(place(saved, [screen]) == CGRect(x: 370, y: 50, width: 700, height: 800))
         // Header above the screen: unreachable, so it moves.
         #expect(screen.contains(place(CGRect(x: 100, y: 600, width: 521, height: 620), [screen])))
-        #expect(place(nil, [screen]).size == AssistantWindow.defaultSize)
+        #expect(place(nil, [screen]).width == 689)
+        let narrow = CGRect(x: 865, y: 100, width: 575, height: 700)
+        let grown = place(narrow, [screen])
+        #expect(grown.width == 743 && grown.maxX == screen.maxX && grown.maxY == narrow.maxY)
+        #expect(place(grown, [screen]) == grown)
+        #expect(AssistantWindow.placement(saved: grown, screens: [screen], fallback: screen,
+                                          showChats: false, savedShowChats: true).width == 575)
+        #expect(AssistantWindow.placement(saved: narrow, screens: [screen], fallback: screen,
+                                          savedShowChats: true) == narrow)
+        let small = CGRect(x: 0, y: 0, width: 580, height: 800)
+        #expect(AssistantWindow.placement(saved: nil, screens: [small], fallback: small).width == 580)
     }
 
     @Test func floatingWindowStartsAChatOnCommandNAndKeepsItsSize() async throws {
@@ -502,6 +514,19 @@ import os
             .frame(width: 521, height: 522)), "conversations")
         let defaults = try #require(UserDefaults(suiteName: "juancode.tests.assistantCaptures"))
         defer { defaults.removePersistentDomain(forName: "juancode.tests.assistantCaptures") }
+        switching.app.openAgentMap()
+        let map = hosted(switching, AgentMapView().frame(width: 1440, height: 760))
+        await Nap.ms(300)
+        switching.app.agentMap(.showAssistant)
+        await Nap.ms(400)
+        try await capture(map, "docked-default")
+        let screen = CGRect(x: -12000, y: -10000, width: 1440, height: 900)
+        let saved = CGRect(x: screen.maxX - 575, y: screen.minY + 100, width: 575, height: 700)
+        for frame in [nil, saved] {
+            let window = floating(switching, defaults: defaults)
+            window.setFrame(AssistantWindow.placement(saved: frame, screens: [screen], fallback: screen), display: true)
+            try await capture(window, frame == nil ? "window-default" : "window-saved-575")
+        }
         for width in [440, 610] {
             let window = floating(switching, defaults: defaults)
             window.setContentSize(NSSize(width: CGFloat(width), height: 620))

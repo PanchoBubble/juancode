@@ -1,6 +1,18 @@
 import SwiftUI
 import JuancodeCore
 
+enum AssistantLayout {
+    static let showChatsKey = "juancode.assistantShowChats"
+    static let sidebarWidth = 168.0
+    static let minimumChatWidth = 440.0
+    static let sidebarThreshold = minimumChatWidth + sidebarWidth
+
+    static func changingSidebar(_ width: CGFloat, show: Bool) -> CGFloat {
+        if show { return width + sidebarWidth }
+        return width >= sidebarThreshold ? width - sidebarWidth : width
+    }
+}
+
 /// The docked and floating Assistant panel (designs/assistant-window.fig): the conversation, with the
 /// daily brief, inbox and activity beside it. A section stays mounted once opened, so its
 /// scroll position survives switching.
@@ -9,8 +21,7 @@ struct BriefChatView: View {
     var visible = true
     var keepOnTop: Binding<Bool>? = nil
     @Environment(\.showJuancode) private var showJuancode
-    @AppStorage("juancode.assistantShowChats") private var showChats = true
-    private static let sidebarWidth: CGFloat = 168
+    @AppStorage(AssistantLayout.showChatsKey) private var showChats = true
     @State private var fitsSidebar = false
     var close: (() -> Void)? = nil
     @Environment(AppModel.self) private var model
@@ -24,10 +35,9 @@ struct BriefChatView: View {
         let chat = oracle.conversation
         let compact = showJuancode != nil && !listing && section == .chat
             && chat.sessionId == nil && chat.pending.isEmpty && chat.state != .waking
-        let minimumWidth = Self.sidebarWidth + AssistantWindow.minimumSize.width
         let sidebar = fitsSidebar && showChats && section == .chat
         VStack(spacing: 0) {
-            AssistantPanelHeader(listing: $listing, showChats: fitsSidebar && section == .chat && !listing ? $showChats : nil,
+            AssistantPanelHeader(listing: $listing, showChats: (fitsSidebar || !showChats) && section == .chat && !listing ? $showChats : nil,
                                  keepOnTop: keepOnTop) { if let close { close() } else { model.openAgentMap() } }
             Rectangle().fill(WorkspaceTheme.raised).frame(height: 1)
             if listing {
@@ -50,10 +60,10 @@ struct BriefChatView: View {
                     }
                 }
                 // The list takes the composer's height in compact mode, never dictates it.
-                .padding(.leading, sidebar ? Self.sidebarWidth : 0)
+                .padding(.leading, sidebar ? AssistantLayout.sidebarWidth : 0)
                 .overlay(alignment: .leading) {
                     if sidebar {
-                        conversations(sidebar: true).frame(width: Self.sidebarWidth)
+                        conversations(sidebar: true).frame(width: AssistantLayout.sidebarWidth)
                             .overlay(alignment: .trailing) { Rectangle().fill(WorkspaceTheme.border).frame(width: 1) }
                     }
                 }
@@ -61,8 +71,9 @@ struct BriefChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity)
         .fixedSize(horizontal: false, vertical: compact)
-        .onGeometryChange(for: Bool.self) { $0.size.width >= minimumWidth } action: { fitsSidebar = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= AssistantLayout.sidebarThreshold } action: { fitsSidebar = $0 }
         .onGeometryChange(for: CGFloat?.self) { compact ? $0.size.height : nil } action: { showJuancode?.panel?.fit(compactHeight: $0) }
+        .onChange(of: showChats) { _, show in showJuancode?.panel?.resizeSidebar(show: show) }
         .onReceive(NotificationCenter.default.publisher(for: AssistantWindow.newChat)) { note in
             guard let panel = showJuancode?.panel, note.object as? AssistantWindow === panel else { return }
             oracle.startNewConversation()

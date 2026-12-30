@@ -49,8 +49,9 @@ final class AssistantWindow: NSPanel {
     static let newChat = Notification.Name("juancode.assistantWindow.newChat")
     static let frameKey = "juancode.assistantWindowFrame"
     static let keepOnTopKey = "juancode.assistantWindowKeepOnTop"
-    static let defaultSize = NSSize(width: 521, height: 620)
-    static let minimumSize = NSSize(width: 440, height: 400)
+    private static let frameShowChatsKey = "juancode.assistantWindowFrameShowChats"
+    static let defaultSize = NSSize(width: AgentMapPanelWidth.peekWidth + AssistantLayout.sidebarWidth, height: 620)
+    static let minimumSize = NSSize(width: AssistantLayout.minimumChatWidth, height: 400)
 
     private let defaults: UserDefaults
     /// The size the owner chose; the compact state shows less of its height.
@@ -71,7 +72,7 @@ final class AssistantWindow: NSPanel {
         backgroundColor = .clear
         hasShadow = true
         let host = NSHostingView(rootView: FloatingAssistant(panel: self)
-            .environment(model).environment(oracle)
+            .environment(model).environment(oracle).defaultAppStorage(defaults)
             .environment(\.showJuancode, ShowJuancode(panel: self, model: model)))
         host.sizingOptions = []
         contentView = host
@@ -94,29 +95,52 @@ final class AssistantWindow: NSPanel {
         level = keepOnTop ? .floating : .normal
     }
 
+    private var showChats: Bool { defaults.object(forKey: AssistantLayout.showChatsKey) as? Bool ?? true }
+
     /// Persists the full-size frame, keeping the chosen height while compact.
     @objc private func remember() {
         guard isVisible else { return }
         if compactHeight == nil { chosen = frame.size } else { chosen.width = frame.width }
+        // A deliberate narrow resize must survive reopening, unlike a pre-sidebar frame.
+        defaults.set(showChats, forKey: Self.frameShowChatsKey)
         defaults.set(NSStringFromRect(CGRect(x: frame.minX, y: frame.maxY - chosen.height,
                                              width: chosen.width, height: chosen.height)), forKey: Self.frameKey)
     }
 
-    /// The saved frame while its header can still be reached on some screen, else the same size
-    /// centred on `fallback`.
-    static func placement(saved: CGRect?, screens: [CGRect], fallback: CGRect) -> CGRect {
+    /// Legacy frames below the threshold had no room for history. Grow those once.
+    static func placement(saved: CGRect?, screens: [CGRect], fallback: CGRect,
+                          showChats: Bool = true, savedShowChats: Bool? = nil) -> CGRect {
         var size = saved?.size ?? defaultSize
-        size = NSSize(width: max(size.width, minimumSize.width), height: max(size.height, minimumSize.height))
+        size.width = max(size.width, minimumSize.width)
+        size.height = max(size.height, minimumSize.height)
+        let hadSidebar = savedShowChats ?? (saved == nil || size.width >= AssistantLayout.sidebarThreshold)
+        if showChats != hadSidebar {
+            size.width = AssistantLayout.changingSidebar(size.width, show: showChats)
+        }
         if let saved {
-            let kept = CGRect(x: saved.minX, y: saved.maxY - size.height, width: size.width, height: size.height)
-            let header = CGRect(x: kept.minX, y: kept.maxY - 55, width: kept.width, height: 55)
-            if screens.contains(where: { let seen = $0.intersection(header); return seen.width >= 100 && seen.height >= 20 }) {
-                return kept
+            let header = CGRect(x: saved.minX, y: saved.maxY - 55, width: saved.width, height: 55)
+            if let area = screens.first(where: {
+                let seen = $0.intersection(header)
+                return seen.width >= 100 && seen.height >= 20
+            }) {
+                size.width = min(size.width, area.width)
+                size.height = min(size.height, area.height)
+                return CGRect(x: min(max(saved.minX, area.minX), area.maxX - size.width),
+                              y: min(max(saved.maxY - size.height, area.minY), area.maxY - size.height),
+                              width: size.width, height: size.height)
             }
         }
         size = NSSize(width: min(size.width, fallback.width), height: min(size.height, fallback.height))
         return CGRect(x: fallback.midX - size.width / 2, y: fallback.midY - size.height / 2,
                       width: size.width, height: size.height)
+    }
+
+    func resizeSidebar(show: Bool) {
+        guard isVisible, let area = screen?.visibleFrame else { return }
+        let width = min(AssistantLayout.changingSidebar(frame.width, show: show), area.width)
+        let x = min(max(frame.minX, area.minX), area.maxX - width)
+        setFrame(CGRect(x: x, y: frame.minY, width: width, height: frame.height), display: true)
+        remember()
     }
 
     /// The compact state takes its content's height, any other the chosen one; the top edge stays.
@@ -141,7 +165,8 @@ final class AssistantWindow: NSPanel {
     func open() {
         if !isVisible, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
             var target = Self.placement(saved: defaults.string(forKey: Self.frameKey).map(NSRectFromString),
-                                        screens: NSScreen.screens.map(\.visibleFrame), fallback: screen.visibleFrame)
+                                        screens: NSScreen.screens.map(\.visibleFrame), fallback: screen.visibleFrame,
+                                        showChats: showChats, savedShowChats: defaults.object(forKey: Self.frameShowChatsKey) as? Bool)
             chosen = target.size
             if let compactHeight {
                 target = CGRect(x: target.minX, y: target.maxY - compactHeight, width: target.width, height: compactHeight)
