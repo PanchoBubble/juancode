@@ -14,12 +14,14 @@ use juancoded_cordis::services::terminal::TerminalService;
 use juancoded_cordis::{Entry, EntryList, Loader};
 use juancoded_persistence::analytics_store::AnalyticsStore;
 use juancoded_persistence::chain_store::ChainStore;
+use juancoded_persistence::note_store::NoteStore;
 use juancoded_persistence::review_store::ReviewStore;
 use juancoded_persistence::{SessionStore, SqliteStore};
 
 use crate::registry::{RegistryConfig, SessionRegistry};
 use crate::service::{
-    AnalyticsStoreService, ChainStoreService, ReviewStoreService, SessionsService, StoreService,
+    AnalyticsStoreService, ChainStoreService, NoteStoreService, ReviewStoreService,
+    SessionsService, StoreService,
 };
 
 /// Claims the `store` key with a real SQLite file. `config.path` overrides where it
@@ -45,7 +47,8 @@ impl Plugin for SqliteStorePlugin {
         ctx.provide::<StoreService>(Arc::clone(&sqlite) as Arc<dyn SessionStore>)?;
         ctx.provide::<ReviewStoreService>(Arc::clone(&sqlite) as Arc<dyn ReviewStore>)?;
         ctx.provide::<ChainStoreService>(Arc::clone(&sqlite) as Arc<dyn ChainStore>)?;
-        ctx.provide::<AnalyticsStoreService>(sqlite as Arc<dyn AnalyticsStore>)?;
+        ctx.provide::<AnalyticsStoreService>(Arc::clone(&sqlite) as Arc<dyn AnalyticsStore>)?;
+        ctx.provide::<NoteStoreService>(sqlite as Arc<dyn NoteStore>)?;
         Ok(())
     }
 }

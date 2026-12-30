@@ -53,7 +53,7 @@ struct ChainLinkedWorkView: View {
             case .session: !sessions.contains(m.ref) && m.role != "orchestrator"
             case .trackedPr: !prs.contains(m.ref)
             case .beads: !tickets.contains(m.ref) && m.ref != chain.epic
-            case .linear: true
+            case .linear, .note: true
             }
         }
     }

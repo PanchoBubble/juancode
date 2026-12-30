@@ -12,6 +12,7 @@ public enum ChainDetailGroup: String, CaseIterable, Sendable {
     case oracles
     case prs
     case tickets
+    case notes
 
     public var title: String {
         switch self {
@@ -19,6 +20,7 @@ public enum ChainDetailGroup: String, CaseIterable, Sendable {
         case .oracles: return "Oracles"
         case .prs: return "Pull Requests"
         case .tickets: return "Tickets"
+        case .notes: return "Notes"
         }
     }
 
@@ -28,6 +30,7 @@ public enum ChainDetailGroup: String, CaseIterable, Sendable {
         case .session: return isOracle(member.ref) ? .oracles : .sessions
         case .trackedPr: return .prs
         case .beads, .linear: return .tickets
+        case .note: return .notes
         }
     }
 }

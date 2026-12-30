@@ -355,7 +355,7 @@ final class RemoteCore {
         lastError = nil
         Task { await refreshSessions() }
         send(["type": "subscribeTrackedPrs"])
-        send(["type": "subscribeChains"])
+        send(["type": "subscribeChains", "noteMembers": true])
         // Preview: open chains' handoffs only, summaries cut. An older core ignores it.
         send(["type": "subscribeHandoffs", "preview": true])
         // A new connection is a new client id; the core re-sends `gridChange` for every owned grid.

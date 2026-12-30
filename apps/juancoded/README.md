@@ -408,7 +408,7 @@ the session bus), so a chain never lists a session nothing can draw.
 
 | Client → core | |
 | --- | --- |
-| `subscribeChains` | the book now, then its changes, until the socket closes |
+| `subscribeChains {noteMembers?}` | the book now, then its changes, until the socket closes; members of kind `note` are left out unless `noteMembers: true` (see [Notes](#notes)) |
 | `createChain {slug}` / `closeChain {slug}` / `reopenChain {slug}` / `deleteChain {slug}` | lifecycle |
 | `setChainMember {kind, ref, slug?, title?, url?, done?}` | tag (moving it out of any other chain), or untag when `slug` is absent/null; `done` is gated by `chainAutoClose` |
 
@@ -531,6 +531,31 @@ driven by `spawn_session_sweep` and `spawn_pr_watch`; the rule itself is
 `Chain::all_finished` in `juancoded-core`. Conformance:
 `spec/v1/scenarios/48-chain-auto-close.json` (tickets; sessions and PRs are covered by
 `chains::tests`, since a socket cannot merge a PR).
+
+## Notes
+
+Standalone notes (juancode-29s.2): global records with a title, a body and a revision,
+shared by every client and by agents. Not a chain's notes log, which `chain_note`
+appends to in a file the oracle sidecar keeps.
+
+**Storage** (migration 29, `juancoded-persistence/src/note_store.rs`, service key
+`note-store`). `notes` holds everything but the chain: a note's `chainId` is derived from
+its `chain_members` row (`kind = 'note'`), written in the same transaction as the note.
+`note_session_links` is reserved for launching sessions from notes (juancode-29s.4);
+nothing writes it yet.
+
+**Rules** (`juancoded-server/src/notes.rs`). An update replaces every mutable field at the
+revision it was based on; a stale one changes nothing and gets the current note back.
+Moving a note with `setChainMember`, or deleting its chain, is a change to the note too,
+so its revision goes up. A note is never deleted, only `archived` or `trashed`, and a note
+member never counts as finished, so its chain does not auto-close. `projectCwd` is
+metadata: it authorizes no launch and no file access.
+
+**Wire** (capability `notes`): `subscribeNotes`, `getNote`, `searchNotes`, `createNote`,
+`updateNote`, answered by `noteResult` and followed by a whole `note` to subscribers. The
+fields and error codes are in `apps/wire-conformance/spec/v1/protocol.json`. A chain is
+sent without its note members to a client that did not ask for them, because older
+clients drop a whole chain over a member kind they do not know.
 
 ## Notifications: the daemon fires one webhook, the Node sidecar keeps Telegram
 

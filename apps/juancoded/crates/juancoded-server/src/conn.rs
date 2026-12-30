@@ -25,7 +25,7 @@ use juancoded_cordis::contribution::ContributionRegistry;
 use juancoded_cordis::plugins::QueueChanged;
 use juancoded_cordis::services::queue::{Content, QueueApi, QueueError, QueueSnapshot};
 use juancoded_cordis::services::transcripts::{TranscriptAppended, TranscriptBatch};
-use juancoded_core::chain::{ChainMemberKind, ChainState, Handoff, HandoffDelivery};
+use juancoded_core::chain::{Chain, ChainMemberKind, ChainState, Handoff, HandoffDelivery};
 use juancoded_core::heavy::HeavyQueueSnapshot;
 use juancoded_core::model::{now_ms, PromptDelivery, PromptDeliveryState, ProviderId, SessionMeta};
 use juancoded_persistence::review_store::ReviewStore;
@@ -38,6 +38,7 @@ use crate::ephemeral::EphemeralPtys;
 use crate::global_pause::GlobalPause;
 use crate::heavy_watch::HeavyWatch;
 use crate::named_key;
+use crate::notes::{NoteFailure, Notes};
 use crate::screen::ScreenStreamer;
 use crate::seed::{deliver_seed, log_outcome, SeedTiming};
 use crate::serve::CoreHandles;
@@ -45,6 +46,8 @@ use crate::tracked_prs::{TrackRequest, TrackedPrChange, TrackedPrs};
 use crate::transcript_pump::TranscriptPlane;
 use crate::utf8::Utf8Stream;
 use crate::wire::{ClientMessage, ServerMessage, TrackedPrWire};
+use juancoded_core::note::Note;
+use juancoded_persistence::note_store::NoteSearchResult;
 
 /// Per-connection state the event fan-out reads: which sessions this client is
 /// attached to, whose steering queue it is watching, and the UTF-8 carry per session
@@ -93,6 +96,10 @@ struct Fanout {
     /// tracked-PR receiver is: one created at subscribe time could miss a change
     /// published between the snapshot and its first `recv`.
     chains: bool,
+    /// It asked for note members in those chains.
+    note_members: bool,
+    /// Standalone notes, not a chain's notes log.
+    notes: bool,
     handoffs: bool,
     /// The handoff subscription asked for a preview snapshot (juancode-vyae.1).
     handoff_preview: bool,
@@ -186,6 +193,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         tracked_prs,
         reviews,
         chains,
+        notes,
         global_pause,
         heavy,
         bus,
@@ -313,6 +321,14 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         }
     };
     let mut chains_bus_live = true;
+    let (_notes_idle, mut notes_rx) = match notes.as_ref() {
+        Some(engine) => (None, engine.subscribe()),
+        None => {
+            let (tx, rx) = tokio::sync::broadcast::channel::<Note>(1);
+            (Some(tx), rx)
+        }
+    };
+    let mut notes_bus_live = true;
 
     let (oob_tx, mut oob_rx) = tokio::sync::mpsc::unbounded_channel::<ServerMessage>();
     let (lifecycle_tx, mut lifecycle_rx) = tokio::sync::mpsc::unbounded_channel::<LifecycleDone>();
@@ -327,6 +343,8 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         attention: None,
         attention_revision: None,
         chains: false,
+        note_members: false,
+        notes: false,
         handoffs: false,
         handoff_preview: false,
         carries: HashMap::new(),
@@ -368,6 +386,25 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
                     // immediately every time it is polled — an unreachable case that
                     // spins a core is worse than one that disables an arm.
                     Err(RecvError::Closed) => tracked_bus_live = false,
+                }
+            }
+
+            note = notes_rx.recv(), if notes_bus_live => {
+                match note {
+                    Ok(note) if fanout.notes => outbound.push(ServerMessage::Note { note }),
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(n)) => {
+                        debug!(dropped = n, "connection lagged behind the note bus");
+                        if fanout.notes {
+                            if let Some(engine) = notes.as_ref() {
+                                match engine.list() {
+                                    Ok(notes) => outbound.push(ServerMessage::Notes { notes }),
+                                    Err(error) => outbound.push(note_result("subscribe", None, Err(error))),
+                                }
+                            }
+                        }
+                    }
+                    Err(RecvError::Closed) => notes_bus_live = false,
                 }
             }
 
@@ -417,6 +454,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
                                     reviews: reviews.as_ref(),
                                     attention: attention.as_ref(),
                                     chains: chains.as_ref(),
+                                    notes: notes.as_ref(),
                                     global_pause: &global_pause,
                                     heavy: &heavy,
                                 },
@@ -673,9 +711,9 @@ fn push_tracked(change: TrackedPrChange, fanout: &mut Fanout, outbound: &mut Vec
 /// and the chain whole (or its removal) after.
 fn push_chain(change: ChainChange, fanout: &Fanout, outbound: &mut Vec<ServerMessage>) {
     match change {
-        ChainChange::Upsert(chain) if fanout.chains => {
-            outbound.push(ServerMessage::Chain { chain })
-        }
+        ChainChange::Upsert(chain) if fanout.chains => outbound.push(ServerMessage::Chain {
+            chain: chain_for(chain, fanout),
+        }),
         ChainChange::Removed(slug) if fanout.chains => {
             outbound.push(ServerMessage::ChainRemoved { slug })
         }
@@ -683,6 +721,52 @@ fn push_chain(change: ChainChange, fanout: &Fanout, outbound: &mut Vec<ServerMes
             outbound.push(ServerMessage::Handoff { handoff })
         }
         _ => {}
+    }
+}
+
+/// A chain as this connection asked for it: with its note members only when it said it
+/// can read them (`subscribeChains.noteMembers`).
+fn chain_for(chain: Chain, fanout: &Fanout) -> Chain {
+    if fanout.note_members {
+        chain
+    } else {
+        chain.without_notes()
+    }
+}
+
+/// What a note operation that worked answers with.
+enum NoteReply {
+    Note(Note),
+    Found(NoteSearchResult),
+}
+
+/// The answer to one note operation, to the client that asked.
+fn note_result(
+    op: &'static str,
+    request_id: Option<String>,
+    outcome: Result<NoteReply, NoteFailure>,
+) -> ServerMessage {
+    let (mut note, mut notes, mut total, mut failure) = (None, None, None, None);
+    match outcome {
+        Ok(NoteReply::Note(one)) => note = Some(one),
+        Ok(NoteReply::Found(found)) => {
+            notes = Some(found.notes);
+            total = Some(found.total);
+        }
+        Err(e) => failure = Some(e),
+    }
+    let (error, field, current_note) = failure.map_or((None, None, None), |e| {
+        (Some(e.code), e.field, e.current_note)
+    });
+    ServerMessage::NoteResult {
+        request_id,
+        op,
+        note,
+        notes,
+        total,
+        error,
+        field,
+        current_note,
     }
 }
 
@@ -699,6 +783,10 @@ fn chain_result(
         slug,
         error: outcome.err().map(str::to_string),
     }
+}
+
+fn notes_unavailable() -> NoteFailure {
+    NoteFailure::new("notes-unavailable")
 }
 
 fn tracked_unavailable() -> ServerMessage {
@@ -1336,6 +1424,7 @@ struct Tree<'a> {
     /// The chains book. `None` when the tree mounted no store for it, and the chain
     /// frames then answer `chain-unavailable`.
     chains: Option<&'a Arc<Chains>>,
+    notes: Option<&'a Arc<Notes>>,
     /// The paused set. Not optional: a pause needs only the registry, and the store is
     /// what it survives a restart on rather than what it needs to work.
     global_pause: &'a Arc<GlobalPause>,
@@ -1410,6 +1499,7 @@ fn handle_client_message(
         tracked_prs,
         reviews,
         chains,
+        notes,
         global_pause,
         heavy,
     } = *tree;
@@ -2644,7 +2734,7 @@ fn handle_client_message(
             });
         }
         // ── Chains (juancode-dbo.1) ───────────────────────────────────────────────
-        ClientMessage::SubscribeChains => {
+        ClientMessage::SubscribeChains { note_members } => {
             let Some(engine) = chains else {
                 outbound.push(chain_result(
                     "subscribe",
@@ -2659,8 +2749,13 @@ fn handle_client_message(
                 return;
             }
             fanout.chains = true;
+            fanout.note_members = note_members;
             outbound.push(ServerMessage::Chains {
-                chains: engine.list(),
+                chains: engine
+                    .list()
+                    .into_iter()
+                    .map(|chain| chain_for(chain, fanout))
+                    .collect(),
             });
         }
 
@@ -2687,7 +2782,11 @@ fn handle_client_message(
         }
 
         ClientMessage::DeleteChain { slug, request_id } => {
-            let outcome = chains.map_or(Err("chain-unavailable"), |c| c.delete(&slug));
+            let outcome = match (notes, chains) {
+                (Some(n), _) => n.delete_chain(&slug),
+                (None, Some(c)) => c.delete(&slug),
+                (None, None) => Err("chain-unavailable"),
+            };
             outbound.push(chain_result("delete", Some(slug), request_id, outcome));
         }
 
@@ -2759,10 +2858,81 @@ fn handle_client_message(
             ticket,
             request_id,
         } => {
-            let outcome = chains.map_or(Err("chain-unavailable"), |c| {
-                c.set_member_reporting(kind, &ref_id, slug.as_deref(), title, url, done, ticket)
-            });
+            // A note's chain is part of the note, so its revision has to count the move.
+            let outcome = if kind == ChainMemberKind::Note {
+                notes.map_or(Err("chain-unavailable"), |n| {
+                    n.set_chain(&ref_id, slug.as_deref())
+                })
+            } else {
+                chains.map_or(Err("chain-unavailable"), |c| {
+                    c.set_member_reporting(kind, &ref_id, slug.as_deref(), title, url, done, ticket)
+                })
+            };
             outbound.push(chain_result("setMember", slug, request_id, outcome));
+        }
+
+        ClientMessage::SubscribeNotes => {
+            // Idempotent: a second subscribe is not a second snapshot.
+            if fanout.notes {
+                return;
+            }
+            match notes.ok_or_else(notes_unavailable).and_then(|n| n.list()) {
+                Ok(notes) => {
+                    fanout.notes = true;
+                    outbound.push(ServerMessage::Notes { notes });
+                }
+                Err(error) => outbound.push(note_result("subscribe", None, Err(error))),
+            }
+        }
+        ClientMessage::GetNote { id, request_id } => {
+            let outcome = notes.ok_or_else(notes_unavailable).and_then(|n| n.get(&id));
+            outbound.push(note_result("get", request_id, outcome.map(NoteReply::Note)));
+        }
+        ClientMessage::SearchNotes { search, request_id } => {
+            let outcome = notes
+                .ok_or_else(notes_unavailable)
+                .and_then(|n| n.search(&search));
+            outbound.push(note_result(
+                "search",
+                request_id,
+                outcome.map(NoteReply::Found),
+            ));
+        }
+        ClientMessage::CreateNote { fields, request_id } => {
+            let outcome = notes
+                .ok_or_else(notes_unavailable)
+                .and_then(|n| n.create(&fields));
+            outbound.push(note_result(
+                "create",
+                request_id,
+                outcome.map(NoteReply::Note),
+            ));
+        }
+        ClientMessage::UpdateNote {
+            id,
+            revision,
+            fields,
+            request_id,
+        } => {
+            let outcome = notes
+                .ok_or_else(notes_unavailable)
+                .and_then(|n| n.update(&id, revision, &fields));
+            outbound.push(note_result(
+                "update",
+                request_id,
+                outcome.map(NoteReply::Note),
+            ));
+        }
+        ClientMessage::InvalidNote {
+            op,
+            field,
+            request_id,
+        } => {
+            let failure = NoteFailure {
+                field: Some(field.into()),
+                ..NoteFailure::new("note-invalid")
+            };
+            outbound.push(note_result(op, request_id, Err(failure)));
         }
 
         ClientMessage::SubscribeHandoffs { preview } => {
@@ -2997,6 +3167,8 @@ mod tests {
             attention: None,
             attention_revision: None,
             chains: false,
+            note_members: false,
+            notes: false,
             handoffs: false,
             handoff_preview: false,
             carries: HashMap::new(),
@@ -3034,6 +3206,7 @@ mod tests {
                 reviews: handles.reviews.as_ref(),
                 attention: handles.attention.as_ref(),
                 chains: handles.chains.as_ref(),
+                notes: handles.notes.as_ref(),
                 global_pause: &handles.global_pause,
                 heavy: &handles.heavy,
             },
@@ -3099,6 +3272,7 @@ mod tests {
                 reviews: handles.reviews.as_ref(),
                 attention: handles.attention.as_ref(),
                 chains: handles.chains.as_ref(),
+                notes: handles.notes.as_ref(),
                 global_pause: &handles.global_pause,
                 heavy,
             },
@@ -3567,6 +3741,7 @@ mod tests {
         /// Off-task creates report here; `step` waits for them like the loop's arm.
         lifecycle_tx: tokio::sync::mpsc::UnboundedSender<LifecycleDone>,
         lifecycle: tokio::sync::mpsc::UnboundedReceiver<LifecycleDone>,
+        notes: tokio::sync::broadcast::Receiver<Note>,
         _listener: juancoded_cordis::Effect,
     }
 
@@ -3592,6 +3767,11 @@ mod tests {
                 .as_ref()
                 .expect("the test tree mounts a store, so it has a chains book")
                 .subscribe();
+            let notes = handles
+                .notes
+                .as_ref()
+                .expect("the test tree mounts a store, so it has a notes book")
+                .subscribe();
             Self {
                 ephemeral: EphemeralPtys::with_commands(
                     handles.pty.clone(),
@@ -3607,6 +3787,7 @@ mod tests {
                 chains,
                 lifecycle_tx,
                 lifecycle,
+                notes,
                 _listener: listener,
             }
         }
@@ -3723,6 +3904,7 @@ mod tests {
                     reviews: self.handles.reviews.as_ref(),
                     attention: self.handles.attention.as_ref(),
                     chains: self.handles.chains.as_ref(),
+                    notes: self.handles.notes.as_ref(),
                     global_pause: &self.handles.global_pause,
                     heavy: &self.handles.heavy,
                 },
@@ -3756,6 +3938,11 @@ mod tests {
             // published while the handler ran, and the arm runs on the next pass.
             while let Ok(change) = self.chains.try_recv() {
                 push_chain(change, fanout, &mut ahead);
+            }
+            while let Ok(note) = self.notes.try_recv() {
+                if fanout.notes {
+                    ahead.push(ServerMessage::Note { note });
+                }
             }
             // Last, and it goes to the FRONT: the same rule the loop applies at its
             // flush, so a test sees the set ahead of the exits it caused.
@@ -5327,6 +5514,183 @@ mod tests {
         assert_eq!(result[0].to_value()["error"], "attention-unavailable");
     }
 
+    fn note_fields(title: &str) -> juancoded_core::note::NoteFields {
+        juancoded_core::note::NoteFields {
+            title: title.into(),
+            body: "agent-visible body".into(),
+            target_date: Some("2026-11-02".into()),
+            project_cwd: Some("/a/checkout/that/does/not/exist".into()),
+            beads_issue_id: Some("juancode-29s.2".into()),
+            chain_id: None,
+            state: juancoded_core::note::NoteState::Active,
+        }
+    }
+
+    #[tokio::test]
+    async fn notes_survive_replay_refuse_stale_writes_and_never_authorize_a_launch() {
+        let mut wire = Wire::new();
+        let mut fanout = fanout();
+        let sessions_before = wire.sessions().ids().len();
+        assert!(
+            matches!(wire.step(ClientMessage::SubscribeNotes, &mut fanout).as_slice(), [ServerMessage::Notes { notes }] if notes.is_empty())
+        );
+        let created = wire.step(
+            ClientMessage::CreateNote {
+                fields: note_fields("Original"),
+                request_id: Some("create-1".into()),
+            },
+            &mut fanout,
+        );
+        assert!(matches!(created[0], ServerMessage::NoteResult { .. }));
+        assert!(
+            matches!(created[1], ServerMessage::Note { .. }),
+            "the durable result precedes its event"
+        );
+        let note = match &created[0] {
+            ServerMessage::NoteResult {
+                note: Some(note), ..
+            } => note.clone(),
+            other => panic!("create failed: {other:?}"),
+        };
+        assert_eq!(
+            wire.sessions().ids().len(),
+            sessions_before,
+            "projectCwd is metadata, not launch authorization"
+        );
+
+        let current_fields = note_fields("User edit");
+        let current = wire.step(
+            ClientMessage::UpdateNote {
+                id: note.id.clone(),
+                revision: 1,
+                fields: current_fields.clone(),
+                request_id: None,
+            },
+            &mut fanout,
+        );
+        assert_eq!(current[0].to_value()["note"]["revision"], 2);
+        let conflict = wire.step(
+            ClientMessage::UpdateNote {
+                id: note.id.clone(),
+                revision: 1,
+                fields: note_fields("Stale agent edit"),
+                request_id: Some("stale".into()),
+            },
+            &mut fanout,
+        );
+        assert_eq!(conflict.len(), 1, "a refused write emits no change event");
+        assert_eq!(conflict[0].to_value()["error"], "note-conflict");
+        assert_eq!(conflict[0].to_value()["currentNote"]["title"], "User edit");
+        let noop = wire.step(
+            ClientMessage::UpdateNote {
+                id: note.id.clone(),
+                revision: 2,
+                fields: current_fields,
+                request_id: None,
+            },
+            &mut fanout,
+        );
+        assert_eq!(noop.len(), 1);
+        assert_eq!(noop[0].to_value()["note"]["revision"], 2);
+
+        let mut reconnect = self::fanout();
+        let replay = wire.step(ClientMessage::SubscribeNotes, &mut reconnect);
+        assert!(
+            matches!(replay.as_slice(), [ServerMessage::Notes { notes }] if notes.len() == 1 && notes[0].title == "User edit")
+        );
+        let search = wire.step(
+            ClientMessage::SearchNotes {
+                search: juancoded_persistence::note_store::NoteSearch {
+                    query: Some("USER".into()),
+                    state: None,
+                    ..Default::default()
+                },
+                request_id: None,
+            },
+            &mut reconnect,
+        );
+        assert_eq!(search[0].to_value()["total"], 1);
+        wire.handles.notes = None;
+        let unavailable = wire.step(
+            ClientMessage::GetNote {
+                id: note.id,
+                request_id: None,
+            },
+            &mut reconnect,
+        );
+        assert_eq!(unavailable[0].to_value()["error"], "notes-unavailable");
+    }
+
+    /// A client that predates notes reads chain members strictly, so one note would cost
+    /// it the whole chain. It never asked for them, so it is never sent one.
+    #[tokio::test]
+    async fn a_client_without_notes_never_sees_a_note_frame_or_a_note_member() {
+        let mut wire = Wire::new();
+        let (mut legacy, mut current) = (fanout(), fanout());
+        let subscribe = |text: &str| ClientMessage::decode(text).unwrap();
+        wire.step(subscribe(r#"{"type":"subscribeChains"}"#), &mut legacy);
+        wire.step(
+            subscribe(r#"{"type":"subscribeChains","noteMembers":true}"#),
+            &mut current,
+        );
+        wire.step(
+            ClientMessage::CreateChain {
+                name: None,
+                slug: "a".into(),
+                request_id: None,
+            },
+            &mut current,
+        );
+        let created = wire.step(
+            ClientMessage::CreateNote {
+                fields: note_fields("One"),
+                request_id: None,
+            },
+            &mut current,
+        );
+        let id = created[0].to_value()["note"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let tag = |slug: Option<&str>| ClientMessage::SetChainMember {
+            kind: ChainMemberKind::Note,
+            ref_id: id.clone(),
+            slug: slug.map(str::to_string),
+            title: None,
+            url: None,
+            done: None,
+            ticket: None,
+            request_id: None,
+        };
+        assert_eq!(
+            chain_frames(&wire.step(tag(Some("a")), &mut current)),
+            ["result:setMember:ok", "chain:a:active:1"]
+        );
+        wire.step(tag(None), &mut current);
+        let seen = wire.step(tag(Some("a")), &mut legacy);
+        assert_eq!(
+            chain_frames(&seen),
+            ["result:setMember:ok", "chain:a:active:0"]
+        );
+        assert!(!seen.iter().any(|f| f.to_value()["type"] == "note"));
+        let mut reconnect = fanout();
+        let book = wire.step(subscribe(r#"{"type":"subscribeChains"}"#), &mut reconnect);
+        assert_eq!(
+            book[0].to_value()["chains"][0]["members"],
+            serde_json::json!([])
+        );
+
+        let invalid = wire.step(
+            subscribe(r#"{"type":"createNote","requestId":"c","title":"t"}"#),
+            &mut legacy,
+        );
+        assert_eq!(
+            invalid[0].to_value(),
+            serde_json::json!({"type":"noteResult","requestId":"c","op":"create","ok":false,
+                   "error":"note-invalid","field":"body"})
+        );
+    }
+
     fn chain_frames(frames: &[ServerMessage]) -> Vec<String> {
         frames
             .iter()
@@ -5369,9 +5733,16 @@ mod tests {
         );
         assert_eq!(chain_frames(&early), ["result:create:ok"]);
 
-        let subscribed = wire.step(ClientMessage::SubscribeChains, &mut fanout);
+        let subscribed = wire.step(
+            ClientMessage::SubscribeChains { note_members: true },
+            &mut fanout,
+        );
         assert_eq!(chain_frames(&subscribed), ["chains[early]"]);
-        assert!(chain_frames(&wire.step(ClientMessage::SubscribeChains, &mut fanout)).is_empty());
+        assert!(chain_frames(&wire.step(
+            ClientMessage::SubscribeChains { note_members: true },
+            &mut fanout
+        ))
+        .is_empty());
 
         let created = wire.step(
             ClientMessage::CreateChain {
@@ -5661,7 +6032,10 @@ mod tests {
                 None,
             )
             .unwrap();
-        wire.step(ClientMessage::SubscribeChains, &mut fanout);
+        wire.step(
+            ClientMessage::SubscribeChains { note_members: true },
+            &mut fanout,
+        );
 
         let dispatch = |from: Option<String>, role: Option<&str>| ClientMessage::Create {
             provider: "claude".into(),
@@ -5792,7 +6166,10 @@ mod tests {
     async fn dispatches_without_a_known_source_get_their_own_chain() {
         let mut wire = Wire::new();
         let mut fanout = fanout();
-        wire.step(ClientMessage::SubscribeChains, &mut fanout);
+        wire.step(
+            ClientMessage::SubscribeChains { note_members: true },
+            &mut fanout,
+        );
         let mut ids = Vec::new();
         for from in [None, Some("missing-source".to_string())] {
             let sent = wire.step(
@@ -6002,7 +6379,10 @@ mod tests {
     async fn the_last_ticket_reported_done_closes_its_chain_after_the_report_is_published() {
         let mut wire = Wire::new();
         let mut fanout = fanout();
-        wire.step(ClientMessage::SubscribeChains, &mut fanout);
+        wire.step(
+            ClientMessage::SubscribeChains { note_members: true },
+            &mut fanout,
+        );
         wire.step(
             ClientMessage::CreateChain {
                 name: None,

@@ -104,6 +104,7 @@ private enum WebState: Hashable {
             case .session: sessionId = ref.ref
             case .trackedPr: self = .other(kindIcon: "arrow.triangle.pull"); return
             case .beads, .linear: self = .other(kindIcon: "ticket"); return
+            case .note: self = .other(kindIcon: "note.text"); return
             }
         }
         guard let meta = model.sessions.first(where: { $0.id == sessionId }) else { self = .dead; return }

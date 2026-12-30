@@ -12,6 +12,7 @@ use std::sync::Arc;
 use juancoded_cordis::Service;
 use juancoded_persistence::analytics_store::AnalyticsStore;
 use juancoded_persistence::chain_store::ChainStore;
+use juancoded_persistence::note_store::NoteStore;
 use juancoded_persistence::review_store::ReviewStore;
 use juancoded_persistence::{QueuedMessage, SearchHit, SessionStore};
 use juancoded_transcripts::TranscriptRecord;
@@ -341,6 +342,13 @@ pub struct AnalyticsStoreService;
 impl Service for AnalyticsStoreService {
     const KEY: &'static str = "analytics-store";
     type Api = dyn AnalyticsStore;
+}
+
+pub struct NoteStoreService;
+
+impl Service for NoteStoreService {
+    const KEY: &'static str = "note-store";
+    type Api = dyn NoteStore;
 }
 
 impl SessionsApi for SessionRegistry {

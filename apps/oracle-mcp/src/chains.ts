@@ -92,15 +92,16 @@ export const KIND_LABELS: Record<ChainMemberKind, string> = {
   tracked_pr: "PRs",
   beads: "Beads issues",
   linear: "Linear tickets",
+  note: "Notes",
 };
 
-const KIND_ORDER: readonly ChainMemberKind[] = ["session", "tracked_pr", "beads", "linear"];
+const KIND_ORDER: readonly ChainMemberKind[] = ["session", "tracked_pr", "beads", "linear", "note"];
 
 /** What a refusal means, in words a person can act on. */
 const ERROR_TEXT: Record<string, string> = {
   "chain-exists": "a chain with that slug already exists",
   "chain-not-found": "no chain with that slug",
-  "chain-member-not-found": "the core has no session with that id",
+  "chain-member-not-found": "the core has no session or note with that id",
   "chain-member-invalid": "that is not a valid member",
   "chain-slug-empty": "the slug is empty",
   "chain-slug-invalid":

@@ -787,10 +787,16 @@ function emitHeavyQueue(queue: HeavyQueue): void {
 
 export type ChainState = "active" | "inactive";
 /** `ref` is the id the kind already has: a session id, a tracked PR's key
- *  (`<cwd>#<number>`), a beads issue id, or a Linear identifier. */
-export type ChainMemberKind = "session" | "tracked_pr" | "beads" | "linear";
+ *  (`<cwd>#<number>`), a beads issue id, a Linear identifier, or a note id. */
+export type ChainMemberKind = "session" | "tracked_pr" | "beads" | "linear" | "note";
 
-const CHAIN_MEMBER_KINDS: readonly ChainMemberKind[] = ["session", "tracked_pr", "beads", "linear"];
+const CHAIN_MEMBER_KINDS: readonly ChainMemberKind[] = [
+  "session",
+  "tracked_pr",
+  "beads",
+  "linear",
+  "note",
+];
 
 export interface ChainMember {
   kind: ChainMemberKind;
@@ -913,7 +919,7 @@ export function subscribeChains(): boolean {
   if (!supportsChains()) return false;
   if (chainsSubscribed) return true;
   chainsSubscribed = true;
-  sendToNative({ type: "subscribeChains" });
+  sendToNative({ type: "subscribeChains", noteMembers: true });
   // The handoffs ride along: whoever reads a chain reads its handoffs (juancode-043.3).
   if (supportsHandoffs()) sendToNative({ type: "subscribeHandoffs" });
   return true;
@@ -994,6 +1000,140 @@ function chainWrite(frame: Record<string, unknown>): Promise<ChainResult> {
     });
     sendToNative({ ...frame, requestId });
   });
+}
+
+// ── Notes (capability `notes`, juancode-29s.2) ───────────────────────────────────
+// The daemon's standalone note store: global records with a revision. NOT a chain's
+// notes log (chain-notes.ts), which is a file this sidecar keeps. Mirrors the note
+// frames in JuancodeWire/WireProtocol.swift. Requests only: nothing here watches the
+// `notes` / `note` stream, so it is not subscribed to.
+
+export type NoteState = "active" | "archived" | "trashed";
+
+/** The mutable fields, all of them: an update replaces every one, null clearing it. */
+export interface NoteFields {
+  title: string;
+  body: string;
+  /** YYYY-MM-DD. */
+  targetDate: string | null;
+  projectCwd: string | null;
+  beadsIssueId: string | null;
+  chainId: string | null;
+  state: NoteState;
+}
+
+export interface Note extends NoteFields {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  revision: number;
+}
+
+export interface NoteSearch {
+  query?: string;
+  state?: NoteState | "all";
+  chainId?: string;
+  targetDateFrom?: string;
+  targetDateTo?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** The answer to one note request. `error` is the core's code (`note-not-found`,
+ *  `note-conflict` with `currentNote`, `note-invalid` with `field`,
+ *  `note-chain-not-found`, `note-store-failed`, `notes-unavailable`), or this module's
+ *  `note-timeout` / `note-connection-lost` for a request the core never answered. */
+export interface NoteResult {
+  ok: boolean;
+  note?: Note;
+  notes?: Note[];
+  total?: number;
+  error?: string;
+  field?: string;
+  currentNote?: Note;
+}
+
+const noteRequests = new Map<string, (result: NoteResult) => void>();
+let nextNoteRequest = 1;
+const NOTE_REQUEST_TIMEOUT_MS = 10_000;
+
+export function getNote(id: string): Promise<NoteResult> {
+  return noteRequest({ type: "getNote", id });
+}
+
+export function searchNotes(search: NoteSearch): Promise<NoteResult> {
+  return noteRequest({ type: "searchNotes", ...search });
+}
+
+export function createNote(fields: Omit<NoteFields, "state">): Promise<NoteResult> {
+  return noteRequest({ type: "createNote", ...fields });
+}
+
+/** Replace every mutable field of note `id`, if `revision` is still its current one. */
+export function updateNote(id: string, revision: number, fields: NoteFields): Promise<NoteResult> {
+  return noteRequest({ type: "updateNote", id, revision, ...fields });
+}
+
+/** One request, correlated. Silence is a failure, never a success. */
+function noteRequest(frame: Record<string, unknown>): Promise<NoteResult> {
+  if (!nativeCapabilities.includes("notes") || ws?.readyState !== WebSocket.OPEN) {
+    return Promise.resolve({ ok: false, error: "notes-unavailable" });
+  }
+  const requestId = `note-${nextNoteRequest++}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      noteRequests.delete(requestId);
+      resolve({ ok: false, error: "note-timeout" });
+    }, NOTE_REQUEST_TIMEOUT_MS);
+    noteRequests.set(requestId, (result) => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+    sendToNative({ ...frame, requestId });
+  });
+}
+
+/** One note off the wire, or null when it lacks what an update must send back. */
+export function parseNote(raw: unknown): Note | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  const { id, title, body, state, revision } = row;
+  if (typeof id !== "string" || typeof title !== "string" || typeof body !== "string") return null;
+  if (typeof revision !== "number") return null;
+  if (state !== "active" && state !== "archived" && state !== "trashed") return null;
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  return {
+    id,
+    title,
+    body,
+    targetDate: text(row.targetDate),
+    projectCwd: text(row.projectCwd),
+    beadsIssueId: text(row.beadsIssueId),
+    chainId: text(row.chainId),
+    state,
+    createdAt: typeof row.createdAt === "number" ? row.createdAt : 0,
+    updatedAt: typeof row.updatedAt === "number" ? row.updatedAt : 0,
+    revision,
+  };
+}
+
+function settleNoteRequest(msg: Record<string, unknown>): void {
+  if (typeof msg.requestId !== "string") return;
+  const settle = noteRequests.get(msg.requestId);
+  if (!settle) return;
+  noteRequests.delete(msg.requestId);
+  const result: NoteResult = { ok: msg.ok === true };
+  const note = parseNote(msg.note);
+  const currentNote = parseNote(msg.currentNote);
+  if (note) result.note = note;
+  if (currentNote) result.currentNote = currentNote;
+  if (Array.isArray(msg.notes)) {
+    result.notes = msg.notes.map(parseNote).filter((n): n is Note => n !== null);
+  }
+  if (typeof msg.total === "number") result.total = msg.total;
+  if (typeof msg.error === "string") result.error = msg.error;
+  if (typeof msg.field === "string") result.field = msg.field;
+  settle(result);
 }
 
 // ── Chain handoffs + sleeping one session (juancode-u5q) ─────────────────────────
@@ -1392,6 +1532,10 @@ function connect(): void {
     for (const settle of handoffWrites.values()) {
       settle({ ok: false, op: "create", error: "handoff-connection-lost" });
     }
+    for (const settle of noteRequests.values()) {
+      settle({ ok: false, error: "note-connection-lost" });
+    }
+    noteRequests.clear();
     handoffWrites.clear();
     chainWrites.clear();
     scheduleReconnect();
@@ -1436,6 +1580,10 @@ function handleMessage(raw: string): void {
   }
   if (msg.type === "chainResult") {
     settleChainWrite(msg);
+    return;
+  }
+  if (msg.type === "noteResult") {
+    settleNoteRequest(msg);
     return;
   }
   if (msg.type === "handoffResult") {

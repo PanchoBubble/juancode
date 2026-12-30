@@ -339,7 +339,7 @@ describe("chain MCP tools", () => {
     });
     expect(await call("chain_add", { slug: "billing", kind: "session", ref: "zzzz" })).toEqual({
       isError: true,
-      text: 'Could not add session zzzz to "billing": the core has no session with that id.',
+      text: 'Could not add session zzzz to "billing": the core has no session or note with that id.',
     });
     expect(await call("chain_close", { slug: "nope" })).toEqual({
       isError: true,

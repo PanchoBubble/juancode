@@ -31,6 +31,7 @@ public enum CoreCapability: String, Sendable, CaseIterable {
     case github
     case attention
     case chains
+    case notes
     case chainHandoffs
     case chainWorkspace
 
@@ -59,6 +60,7 @@ public enum CoreCapability: String, Sendable, CaseIterable {
         case .github: return "GitHub data layer"
         case .attention: return "Attention inbox"
         case .chains: return "Chains"
+        case .notes: return "Notes"
         case .chainHandoffs: return "Chain handoffs"
         case .chainWorkspace: return "Chain pin, brief and rename"
         }
@@ -109,6 +111,8 @@ public enum CoreCapability: String, Sendable, CaseIterable {
         case .attention: return "The connected daemon does not support the attention inbox."
         case .chains:
             return "Chains are unavailable: this core keeps no book of them, so nothing can be tagged into one, no chain badge is drawn, and the Chains panel stays empty. The sessions, PRs and tickets themselves are untouched."
+        case .notes:
+            return "Notes are unavailable: this core has no shared note store, so the Notes board and agent note tools are disabled."
         case .chainHandoffs:
             return "Handoff history is unavailable: this core records no handoffs, so a chain's graph draws only the links its tracked PRs and tickets name, and says it cannot show handoffs rather than showing none."
         case .chainWorkspace:

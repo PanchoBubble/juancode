@@ -582,6 +582,10 @@ private struct ChainGraphCardFace {
                 kicker = "Linear · \(ref.ref)"
                 accent = .indigo
                 footer = row?.project ?? ""
+            case .note:
+                kicker = "Note"
+                accent = .orange
+                footer = row?.project ?? ""
             }
             // The loop role a dispatch gave it (juancode-8oa5.7) leads the kicker.
             if let role = row?.member.role { kicker = role.capitalized + " · " + kicker }

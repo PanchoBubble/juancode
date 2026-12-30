@@ -20,7 +20,7 @@ extension RustCoreClient {
             chainSubscribed = true
             return true
         }
-        if send { connection.send(["type": "subscribeChains"]) }
+        if send { connection.send(["type": "subscribeChains", "noteMembers": true]) }
     }
 
     public func subscribeChains(

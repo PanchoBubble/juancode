@@ -26,6 +26,7 @@ public enum ChainMemberKind: String, Codable, Sendable, CaseIterable {
     case trackedPr = "tracked_pr"
     case beads
     case linear
+    case note
 }
 
 /// One item in a chain. `title`/`url` are the snapshot taken when it was tagged, for

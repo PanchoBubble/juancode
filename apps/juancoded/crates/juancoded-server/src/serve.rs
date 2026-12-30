@@ -19,8 +19,8 @@ use juancoded_cordis::services::transcripts::TranscriptsService;
 use juancoded_cordis::{Bus, ContributionRegistry, Loader};
 use juancoded_persistence::review_store::ReviewStore;
 use juancoded_state::{
-    AnalyticsStoreService, ChainStoreService, ReaperConfig, ReaperProbes, ReviewStoreService,
-    SessionReaper, SessionsApi, StallPolicy, StoreService, StuckWatch,
+    AnalyticsStoreService, ChainStoreService, NoteStoreService, ReaperConfig, ReaperProbes,
+    ReviewStoreService, SessionReaper, SessionsApi, StallPolicy, StoreService, StuckWatch,
 };
 
 use crate::chains::Chains;
@@ -99,6 +99,9 @@ pub struct CoreHandles {
     /// frames then refuse with `chain-unavailable`: a chain that is forgotten on
     /// restart is not a chain anyone could build a view on.
     pub chains: Option<Arc<Chains>>,
+    /// The standalone notes, not a chain's notes log. `None` without a store, and the
+    /// note frames then refuse with `notes-unavailable`.
+    pub notes: Option<Arc<crate::notes::Notes>>,
     pub bus: Bus,
     /// Captured once, here, and handed to every connection unchanged. A daemon that
     /// recomputed its identity per connection could not be caught being stale.
@@ -147,6 +150,12 @@ impl CoreHandles {
             .resolve::<ChainStoreService>()
             .ok()
             .map(|store| Chains::new(Arc::clone(&sessions), store));
+        let notes = loader
+            .services()
+            .resolve::<NoteStoreService>()
+            .ok()
+            .zip(chains.clone())
+            .map(|(store, chains)| crate::notes::Notes::new(store, chains));
         let pty = loader.services().resolve::<PtySpawnService>().ok();
         // The reaper reads the transcripts hub directly for its size probe: the hub
         // already holds every binding it has resolved, so one call per sweep replaces a
@@ -214,6 +223,7 @@ impl CoreHandles {
             tracked_prs,
             reviews,
             chains,
+            notes,
             global_pause,
             // Its root and its config come from the environment, so a conformance run
             // (or a test) points `JUANCODE_HEAVY_ROOT` at a directory of its own rather
@@ -619,6 +629,50 @@ mod tests {
         // A rebound name matches its own Host, and is still not this machine's.
         let rebound = handshake(Some("http://evil.example".into()), Some("evil.example"));
         assert_eq!(rebound.await, 403);
+        server.abort();
+    }
+
+    /// Notes are written over the socket alone, so its handshake is what guards them.
+    #[tokio::test]
+    async fn a_note_can_be_written_over_the_socket_but_not_by_a_foreign_page() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+        let handles = crate::testing::handles();
+        let notes = handles.notes.clone().expect("a store is mounted");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router(handles)).await });
+
+        let mut foreign = url.as_str().into_client_request().unwrap();
+        foreign
+            .headers_mut()
+            .insert("origin", "https://evil.example".parse().unwrap());
+        assert!(tokio_tungstenite::connect_async(foreign).await.is_err());
+        assert!(notes.list().unwrap().is_empty());
+
+        let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        // A body at the 1 MiB limit has to fit the frame that carries it.
+        let body = "b".repeat(juancoded_core::note::MAX_NOTE_BODY_BYTES);
+        let frame = serde_json::json!({
+            "type": "createNote", "requestId": "n", "title": "T", "body": body,
+        });
+        socket
+            .send(Message::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+        let reply = loop {
+            let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if value["type"] == "noteResult" {
+                break value;
+            }
+        };
+        assert_eq!(
+            (&reply["ok"], &reply["requestId"]),
+            (&true.into(), &"n".into())
+        );
+        assert_eq!(notes.list().unwrap().len(), 1);
         server.abort();
     }
 

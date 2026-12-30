@@ -138,6 +138,7 @@ pub enum ChainMemberKind {
     TrackedPr,
     Beads,
     Linear,
+    Note,
 }
 
 impl ChainMemberKind {
@@ -147,6 +148,7 @@ impl ChainMemberKind {
             Self::TrackedPr => "tracked_pr",
             Self::Beads => "beads",
             Self::Linear => "linear",
+            Self::Note => "note",
         }
     }
 
@@ -156,6 +158,7 @@ impl ChainMemberKind {
             "tracked_pr" => Some(Self::TrackedPr),
             "beads" => Some(Self::Beads),
             "linear" => Some(Self::Linear),
+            "note" => Some(Self::Note),
             _ => None,
         }
     }
@@ -220,6 +223,14 @@ pub enum MemberStatus {
 }
 
 impl Chain {
+    /// This chain as a client that predates notes can read it: those decode a member
+    /// kind strictly and would drop the whole chain over one note.
+    pub fn without_notes(&self) -> Self {
+        let mut chain = self.clone();
+        chain.members.retain(|m| m.kind != ChainMemberKind::Note);
+        chain
+    }
+
     /// Whether this chain is one auto-close should close: active, not empty, and every
     /// member finished. An empty chain never qualifies, so a chain that was just
     /// created (or emptied) stays open until somebody closes it.

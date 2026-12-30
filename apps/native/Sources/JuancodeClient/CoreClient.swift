@@ -305,6 +305,18 @@ public protocol CoreClient: AnyObject, Sendable {
     /// Rename a chain; its slug stays (wire `renameChain`).
     func renameChain(_ slug: String, name: String) async throws
 
+    // MARK: - Notes (wire: subscribeNotes, getNote, searchNotes, createNote, updateNote)
+    //
+    // The standalone notes, not a chain's notes log.
+
+    /// Every note now, then the whole book again after each change. Returns a cancel handle.
+    func subscribeNotes(_ onBook: @escaping @Sendable (NoteBook) -> Void) -> @Sendable () -> Void
+    func getNote(_ id: String) async throws -> Note
+    func searchNotes(_ search: NoteSearch) async throws -> NoteSearchResult
+    func createNote(_ fields: NoteFields) async throws -> Note
+    /// Full replacement at the base revision. `NoteError.currentNote` carries conflicts.
+    func updateNote(_ id: String, revision: Int, fields: NoteFields) async throws -> Note
+
     /// Watch the chains' handoff history (wire `subscribeHandoffs`, capability
     /// `chainHandoffs`). Each call is the whole history. Returns a cancel handle.
     func subscribeHandoffs(
@@ -503,6 +515,17 @@ public extension CoreClient {
     func setChainPinned(_ slug: String, pinnedAt: Int?) async throws { throw ChainError("chain-unavailable") }
     func setChainBrief(_ slug: String, brief: String?) async throws { throw ChainError("chain-unavailable") }
     func renameChain(_ slug: String, name: String) async throws { throw ChainError("chain-unavailable") }
+
+    func subscribeNotes(_ onBook: @escaping @Sendable (NoteBook) -> Void) -> @Sendable () -> Void {
+        onBook(NoteBook())
+        return {}
+    }
+    func getNote(_ id: String) async throws -> Note { throw NoteError("notes-unavailable") }
+    func searchNotes(_ search: NoteSearch) async throws -> NoteSearchResult { throw NoteError("notes-unavailable") }
+    func createNote(_ fields: NoteFields) async throws -> Note { throw NoteError("notes-unavailable") }
+    func updateNote(_ id: String, revision: Int, fields: NoteFields) async throws -> Note {
+        throw NoteError("notes-unavailable")
+    }
 
     /// A core with no `chainHandoffs` capability has no history to hand over.
     func subscribeHandoffs(

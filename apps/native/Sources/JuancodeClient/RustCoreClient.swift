@@ -166,6 +166,14 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     /// Chain writes waiting on their `chainResult`, keyed by `requestId`.
     var chainWaiters: [String: ChangesWaiter] = [:]
     var nextChainId = 1
+    /// The standalone notes as the daemon last sent them, or nil while this connection
+    /// has not been sent them (capability `notes`).
+    var noteBook: NoteBook?
+    var noteListeners: [Int: @Sendable (NoteBook) -> Void] = [:]
+    var noteSubscribed = false
+    /// Note requests waiting on their `noteResult`, keyed by `requestId`.
+    var noteWaiters: [String: ChangesWaiter] = [:]
+    var nextNoteId = 1
     /// The handoff history as the daemon last sent it, or nil while this connection has
     /// not been sent it (capability `chainHandoffs`).
     var handoffBook: ChainHandoffBook?
@@ -1885,6 +1893,9 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         case "chains", "chain", "chainRemoved", "chainResult":
             handleChainFrame(frame.type, body)
 
+        case "notes", "note", "noteResult":
+            handleNoteFrame(frame.type, body)
+
         case "handoffs", "handoff", "handoffResult":
             handleHandoffFrame(frame.type, body)
 
@@ -1971,6 +1982,13 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
                 return true
             }
             if chainsAgain { ensureChainSubscription() }
+            let notesAgain: Bool = lock.withLock {
+                guard noteSubscribed || !noteListeners.isEmpty else { return false }
+                noteSubscribed = false
+                noteBook = nil
+                return true
+            }
+            if notesAgain { ensureNoteSubscription() }
             lock.withLock { attentionSubscribed = false; attentionItems = nil }
             ensureAttentionSubscription()
             // Handoffs likewise: history may have moved on another surface meanwhile.
@@ -2027,6 +2045,12 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
                 return waiting
             }
             for write in chainWrites { write.fail("chain-connection-lost") }
+            let noteRequests = lock.withLock { () -> [ChangesWaiter] in
+                let waiting = Array(noteWaiters.values)
+                noteWaiters.removeAll()
+                return waiting
+            }
+            for request in noteRequests { request.fail("note-connection-lost") }
         }
         for l in listeners { l(up, reason) }
     }

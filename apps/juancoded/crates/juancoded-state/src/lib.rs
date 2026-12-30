@@ -23,8 +23,8 @@ pub use registry::{
     SessionEvent, SessionRegistry, StateError, UNRESUMABLE_REASON,
 };
 pub use service::{
-    AnalyticsStoreService, ChainStoreService, ReviewStoreService, SessionsApi, SessionsService,
-    StoreService,
+    AnalyticsStoreService, ChainStoreService, NoteStoreService, ReviewStoreService, SessionsApi,
+    SessionsService, StoreService,
 };
 pub use stuck::{StallPolicy, StuckAlert, StuckKind, StuckWatch};
 

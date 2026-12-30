@@ -140,6 +140,26 @@ impl Chains {
             .map(|c| c.slug.clone())
     }
 
+    /// Re-read the book after a note's membership was written beside the note, and
+    /// publish the chain it left and the one it joined.
+    pub fn refresh_membership(&self, previous: Option<&str>, current: Option<&str>) {
+        let affected: BTreeSet<String> = [previous, current]
+            .into_iter()
+            .flatten()
+            .map(str::to_string)
+            .collect();
+        let mut book = self.lock();
+        match self.store.chains() {
+            Ok(fresh) => {
+                *book = fresh;
+                for chain in book.iter().filter(|chain| affected.contains(&chain.slug)) {
+                    let _ = self.changes.send(ChainChange::Upsert(chain.clone()));
+                }
+            }
+            Err(error) => warn!("could not refresh note chain membership: {error:#}"),
+        }
+    }
+
     pub fn handoffs(&self) -> Result<Vec<Handoff>, ChainRefusal> {
         self.store.handoffs().map_err(store_failed)
     }
@@ -1066,6 +1086,7 @@ impl Chains {
                 .as_ref()
                 .is_some_and(|watched| !watched.contains(&member.ref_id)),
             ChainMemberKind::Beads | ChainMemberKind::Linear => member.done,
+            ChainMemberKind::Note => false,
         };
         if finished {
             MemberStatus::Finished

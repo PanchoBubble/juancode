@@ -159,9 +159,9 @@ public enum CoreProxyServer {
         case failed(String)
     }
 
-    /// Largest relayed frame. Same ceiling `JuancodeServer` reads with, so a frame
-    /// that fits one path fits the other.
-    static let maxFrameSize = 1 << 20
+    /// Largest frame relayed to the daemon. A note's body alone may be 1 MiB, and JSON
+    /// escaping can take six bytes for one; a frame over this ends the whole connection.
+    static let maxFrameSize = 8 << 20
 
     /// Serve until shutdown. `handleSignals: false` for the GUI, which owns its own
     /// lifecycle, matching `JuancodeServer.run`.

@@ -25,6 +25,7 @@ pub mod analytics_store;
 pub mod chain_store;
 pub mod discovery;
 pub mod import_swift;
+pub mod note_store;
 pub mod review_store;
 pub mod schema;
 pub mod search;
@@ -326,6 +327,10 @@ impl SqliteStore {
 
     /// The same connection again, for the chains in their own module. Same reason.
     pub(crate) fn conn_for_chains(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn()
+    }
+
+    pub(crate) fn conn_for_notes(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn()
     }
 }

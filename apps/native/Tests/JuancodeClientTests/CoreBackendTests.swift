@@ -138,7 +138,7 @@ final class CoreBackendTests: XCTestCase {
         XCTAssertEqual(core.missingCapabilities,
                        [.queue, .programStatus, .trackedPrs, .trackPrInSession, .prWebhook, .editor,
                         .terminal, .restartFresh, .spawnModel, .spawnPreset, .heavyQueue,
-                        .changes, .github, .attention, .chains, .chainHandoffs, .chainWorkspace])
+                        .changes, .github, .attention, .chains, .notes, .chainHandoffs, .chainWorkspace])
         for capability in core.missingCapabilities {
             XCTAssertNotNil(core.unavailableReason(capability), capability.rawValue)
             XCTAssertFalse(core.supports(capability), capability.rawValue)
@@ -158,7 +158,7 @@ final class CoreBackendTests: XCTestCase {
                        [.queue, .programStatus, .trackedPrs, .trackPrInSession, .prWebhook, .editor,
                         .terminal, .adoptExternal, .sessionMeta, .gridOwner,
                         .restartFresh, .spawnModel, .spawnPreset, .isolateWorktree,
-                        .heavyQueue, .changes, .github, .attention, .chains, .chainHandoffs,
+                        .heavyQueue, .changes, .github, .attention, .chains, .notes, .chainHandoffs,
                         .chainWorkspace])
     }
 

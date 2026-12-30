@@ -420,6 +420,35 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0;
     UPDATE sessions SET last_activity_at = updated_at;
     "#,
+    // 29: global freeform notes and immutable launch provenance. Chain membership
+    // stays in chain_members as kind='note', so there is no second chain column.
+    r#"
+    CREATE TABLE notes (
+        id             TEXT PRIMARY KEY,
+        title          TEXT NOT NULL,
+        body           TEXT NOT NULL,
+        target_date    TEXT,
+        project_cwd    TEXT,
+        beads_issue_id TEXT,
+        state          TEXT NOT NULL,
+        created_at     INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL,
+        revision       INTEGER NOT NULL
+    );
+    CREATE INDEX notes_by_updated ON notes(updated_at DESC, id ASC);
+    CREATE INDEX notes_by_target ON notes(target_date);
+
+    CREATE TABLE note_session_links (
+        id            TEXT PRIMARY KEY,
+        note_id       TEXT NOT NULL,
+        note_revision INTEGER NOT NULL,
+        note_snapshot TEXT NOT NULL,
+        dispatch_id   TEXT NOT NULL UNIQUE,
+        session_id    TEXT,
+        created_at    INTEGER NOT NULL
+    );
+    CREATE INDEX note_session_links_by_note ON note_session_links(note_id, created_at, id);
+    "#,
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -483,6 +512,93 @@ mod tests {
         assert_eq!(events, 1);
         let indexes: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('usage_events_by_ts','usage_events_by_kind_name')", [], |r| r.get(0)).unwrap();
         assert_eq!(indexes, 2);
+    }
+
+    /// The upgrade every existing install takes, on a real file: rows already there are
+    /// untouched, a note can then join an old chain, and both are there after a reopen.
+    #[test]
+    fn the_notes_migration_upgrades_a_populated_file_and_survives_a_reopen() {
+        use crate::chain_store::ChainStore;
+        use crate::note_store::NoteStore;
+        use crate::SqliteStore;
+        use juancoded_core::note::{NoteFields, NoteState};
+
+        let dir = std::env::temp_dir().join(format!("jcd-notes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.db");
+        const TABLES: [&str; 5] = ["sessions", "chains", "chain_members", "handoffs", "queue"];
+        let dump = |conn: &Connection| -> Vec<Vec<String>> {
+            TABLES
+                .iter()
+                .map(|table| {
+                    let mut stmt = conn
+                        .prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))
+                        .unwrap();
+                    let columns = stmt.column_count();
+                    let rows = stmt
+                        .query_map([], |row| {
+                            (0..columns)
+                                .map(|i| row.get_ref(i).map(|v| format!("{v:?}")))
+                                .collect::<rusqlite::Result<Vec<_>>>()
+                                .map(|cells| cells.join("|"))
+                        })
+                        .unwrap();
+                    rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+                })
+                .collect()
+        };
+        let before = {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..28] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "PRAGMA user_version = 28;
+                INSERT INTO sessions(id,provider,cwd,title,status,created_at,updated_at,last_activity_at)
+                VALUES('s1','claude','/p','Kept','exited',1,2,3);
+                INSERT INTO chains(slug,state,created_at,id,name,brief)
+                VALUES('old','active',1,'11111111-1111-4111-a111-111111111111','Old','Brief');
+                INSERT INTO chain_members(kind,ref,chain_slug,title,added_at,role)
+                VALUES('session','s1','old','Agent',1,'implementer');
+                INSERT INTO handoffs(id,chain_slug,source_kind,target_kind,summary,created_at,updated_at,state)
+                VALUES('h1','old','human','human','Review',1,1,'pending');",
+            )
+            .unwrap();
+            dump(&conn)
+        };
+        assert_eq!(before[0].len(), 1);
+
+        let id = {
+            let store = SqliteStore::open(&path).unwrap();
+            assert_eq!(dump(&store.conn_for_notes()), before);
+            let fields = NoteFields {
+                title: "New".into(),
+                body: String::new(),
+                target_date: None,
+                project_cwd: None,
+                beads_issue_id: None,
+                chain_id: Some("old".into()),
+                state: NoteState::Active,
+            };
+            store.create_note(&fields, 5).unwrap().note.id
+        };
+        let store = SqliteStore::open(&path).unwrap();
+        let note = store.note(&id).unwrap().unwrap();
+        assert_eq!(
+            note.chain_id.as_deref(),
+            Some("11111111-1111-4111-a111-111111111111")
+        );
+        assert_eq!(store.chains().unwrap()[0].members.len(), 2);
+        let after = dump(&store.conn_for_notes());
+        for (table, rows) in before.iter().enumerate() {
+            assert!(
+                rows.iter().all(|row| after[table].contains(row)),
+                "{} lost a row",
+                TABLES[table]
+            );
+        }
+        drop(store);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

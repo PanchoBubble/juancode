@@ -6496,7 +6496,7 @@ final class AppModel {
             case .linear:
                 sessionId = trackedIssues.values.first { $0.identifier == member.ref }?.sessionId
                 kind = .tracksTicket
-            case .session, .beads:
+            case .session, .beads, .note:
                 return nil
             }
             guard let sessionId, !sessionId.isEmpty else { return nil }

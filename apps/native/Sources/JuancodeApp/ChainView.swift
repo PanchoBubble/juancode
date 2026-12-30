@@ -414,6 +414,11 @@ struct ChainTabLabel {
             title = member.ref
             detail = nil
             help = member.title ?? member.ref
+        case .note:
+            icon = "note.text"
+            title = member.title ?? "Note"
+            detail = nil
+            help = member.title ?? member.ref
         }
         // The loop role a dispatch gave it (juancode-8oa5.7) leads the detail.
         if let role = member.role {
@@ -458,6 +463,9 @@ struct ChainMemberCard: View {
                     }
                 case .trackedPr: ChainPrCard(member: member)
                 case .beads, .linear: ChainTicketCard(member: member)
+                case .note:
+                    CardHeader(icon: "note.text", kicker: "Note", title: member.title ?? "Note")
+                    CardRow(label: "ID") { Text(member.ref) }
                 }
             }
             .padding(20)

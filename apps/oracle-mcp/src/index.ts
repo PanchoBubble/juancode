@@ -148,6 +148,7 @@ import { registerWorkspaceRoutes, registerWorkspaceTools } from "./workspace-rou
 import { ackHandoff, closeChainHandoff, handOff } from "./chain-handoff.ts";
 import { isRole, ROLES } from "./roles.ts";
 import { registerChainTools } from "./chain-tools.ts";
+import { registerNoteTools } from "./note-tools.ts";
 import { autoHandoffPercent, compactionStates, startAutoHandoff } from "./auto-handoff.ts";
 import { HandoffRefused, handoffReady, handOffSession, handoffSummary } from "./session-handoff.ts";
 import { fail, ok, tool } from "./tool-result.ts";
@@ -786,6 +787,7 @@ function buildServer(): McpServer {
   );
 
   registerChainTools(server);
+  registerNoteTools(server);
   registerWorkspaceTools(server);
   registerAttentionTools(server);
   registerReviewTools(server);

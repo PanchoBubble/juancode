@@ -13,6 +13,7 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use juancoded_core::chain::{Chain, ChainMember, ChainMemberKind, ChainState};
 use juancoded_core::chain::{Handoff, HandoffDelivery, HandoffOwner, HandoffState};
+use juancoded_core::model::now_ms;
 
 use crate::SqliteStore;
 
@@ -305,9 +306,16 @@ impl ChainStore for SqliteStore {
     }
 
     fn delete_chain(&self, slug: &str) -> Result<bool> {
-        let deleted = self
-            .conn_for_chains()
-            .execute("DELETE FROM chains WHERE slug = ?1", params![slug])?;
+        let mut conn = self.conn_for_chains();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The cascade takes its notes out of the chain, which is a change to each note.
+        tx.execute(
+            "UPDATE notes SET revision = revision + 1, updated_at = ?2 WHERE id IN \
+             (SELECT ref FROM chain_members WHERE kind = 'note' AND chain_slug = ?1)",
+            params![slug, now_ms()],
+        )?;
+        let deleted = tx.execute("DELETE FROM chains WHERE slug = ?1", params![slug])?;
+        tx.commit()?;
         Ok(deleted > 0)
     }
 

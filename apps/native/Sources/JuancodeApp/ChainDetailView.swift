@@ -292,6 +292,9 @@ extension AppModel {
                     project: issue.map { ($0.cwd as NSString).lastPathComponent },
                     status: issue.flatMap { $0.lastStateName.isEmpty ? nil : $0.lastStateName },
                     lastActivity: issue?.lastPolledAt, keywords: ["linear"])
+            case .note:
+                return ChainDetailRow(member: member, group: group,
+                                      title: member.title ?? "Note", keywords: ["note"])
             }
         }
     }

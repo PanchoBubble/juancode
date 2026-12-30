@@ -1,0 +1,214 @@
+{
+  "id": "notes",
+  "title": "write standalone notes at a revision, refusing a stale edit",
+  "asserts": "a core that advertises `notes` answers every note request with a `noteResult` to the asker and then sends the whole note to subscribers. An update names the revision it is based on: a stale one changes nothing and hands back the current note, a no-op makes no revision, and a missing nullable field is refused rather than read as a clear. The note is left in the trash, since nothing deletes one. Restart recovery and the one-transaction chain membership are the core's own tests.",
+  "capabilities": ["notes"],
+  "ignore": [
+    "activity",
+    "output",
+    "gridChange",
+    "sessionMeta",
+    "exit",
+    "queue",
+    "pauseState",
+    "screen"
+  ],
+  "steps": [
+    {
+      "send": {
+        "type": "subscribeNotes"
+      }
+    },
+    {
+      "expect": {
+        "type": "notes",
+        "notes": {
+          "$type": "array"
+        }
+      },
+      "timeoutMs": 10000
+    },
+    {
+      "send": {
+        "type": "createNote",
+        "title": "Conformance note",
+        "body": "first",
+        "requestId": "$requestId"
+      }
+    },
+    {
+      "expect": {
+        "type": "noteResult",
+        "op": "create",
+        "ok": true,
+        "requestId": "$requestId",
+        "note": {
+          "revision": 1,
+          "state": "active",
+          "chainId": null
+        }
+      },
+      "bind": {
+        "note": "note.id"
+      }
+    },
+    {
+      "expect": {
+        "type": "note",
+        "note": {
+          "id": "$note",
+          "revision": 1
+        }
+      }
+    },
+    {
+      "send": {
+        "type": "updateNote",
+        "id": "$note",
+        "revision": 1,
+        "title": "Conformance note",
+        "body": "second",
+        "targetDate": null,
+        "projectCwd": null,
+        "beadsIssueId": null,
+        "chainId": null,
+        "state": "active"
+      }
+    },
+    {
+      "expect": {
+        "type": "noteResult",
+        "op": "update",
+        "ok": true,
+        "note": {
+          "revision": 2,
+          "body": "second"
+        }
+      }
+    },
+    {
+      "expect": {
+        "type": "note",
+        "note": {
+          "id": "$note",
+          "revision": 2
+        }
+      }
+    },
+    {
+      "send": {
+        "type": "updateNote",
+        "id": "$note",
+        "revision": 1,
+        "title": "Conformance note",
+        "body": "stale",
+        "targetDate": null,
+        "projectCwd": null,
+        "beadsIssueId": null,
+        "chainId": null,
+        "state": "active"
+      }
+    },
+    {
+      "expect": {
+        "type": "noteResult",
+        "op": "update",
+        "ok": false,
+        "error": "note-conflict",
+        "currentNote": {
+          "revision": 2,
+          "body": "second"
+        }
+      },
+      "note": "and no `note` frame, because nothing changed"
+    },
+    {
+      "send": {
+        "type": "getNote",
+        "id": "$note"
+      }
+    },
+    {
+      "expect": {
+        "type": "noteResult",
+        "op": "get",
+        "ok": true,
+        "note": {
+          "revision": 2,
+          "body": "second"
+        }
+      }
+    },
+    {
+      "send": {
+        "type": "searchNotes",
+        "query": "SECOND",
+        "limit": 1
+      }
+    },
+    {
+      "expect": {
+        "type": "noteResult",
+        "op": "search",
+        "ok": true,
+        "notes": {
+          "$type": "array"
+        },
+        "total": {
+          "$gte": 1
+        }
+      }
+    },
+    {
+      "send": {
+        "type": "createNote",
+        "title": "x",
+        "body": "",
+        "targetDate": "2026-02-30"
+      }
+    },
+    {
+      "expect": {
+        "type": "noteResult",
+        "op": "create",
+        "ok": false,
+        "error": "note-invalid",
+        "field": "targetDate"
+      }
+    },
+    {
+      "send": {
+        "type": "updateNote",
+        "id": "$note",
+        "revision": 2,
+        "title": "Conformance note",
+        "body": "second",
+        "targetDate": null,
+        "projectCwd": null,
+        "beadsIssueId": null,
+        "chainId": null,
+        "state": "trashed"
+      }
+    },
+    {
+      "expect": {
+        "type": "noteResult",
+        "op": "update",
+        "ok": true,
+        "note": {
+          "revision": 3,
+          "state": "trashed"
+        }
+      }
+    },
+    {
+      "expect": {
+        "type": "note",
+        "note": {
+          "id": "$note",
+          "state": "trashed"
+        }
+      }
+    }
+  ]
+}

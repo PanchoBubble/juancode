@@ -18,8 +18,10 @@ use juancoded_core::chain::{Chain, ChainMemberKind, Handoff};
 use juancoded_core::changes::ChangeStat;
 use juancoded_core::heavy::HeavyQueueSnapshot;
 use juancoded_core::model::{SessionActivity, SessionMeta};
+use juancoded_core::note::{valid_date, Note, NoteFields, NoteState};
 use juancoded_core::pr::{TrackNotification, TrackedPr};
 use juancoded_core::review::{DiffComment, ReviewResult};
+use juancoded_persistence::note_store::NoteSearch;
 use juancoded_persistence::SearchHit;
 use juancoded_state::{ClientId, StuckAlert};
 use juancoded_vt::wire::RowUpdate;
@@ -279,6 +281,10 @@ pub const CAPABILITIES: &[&str] = &[
     // `hostInfo` (juancode-5gf0.6): which provider CLIs resolve on this Mac and its home,
     // so a client driving it from another Mac offers this Mac's choices, not its own.
     "hostInfo",
+    // The standalone note store: `subscribeNotes`, `getNote`, `searchNotes`, `createNote`,
+    // `updateNote`, chain members of kind `note`, and `subscribeChains.noteMembers`.
+    // Not a chain's notes log, which the sidecar keeps.
+    "notes",
 ];
 
 /// One queued occurrence on the wire.
@@ -723,7 +729,39 @@ pub enum ClientMessage {
     /// Watch the chains: the whole book now (`chains`), then each chain whole again
     /// (`chain`) or its slug (`chainRemoved`) whenever it moves, until the socket
     /// closes. One subscribe per connection, like `subscribeTrackedPrs`.
-    SubscribeChains,
+    /// `note_members`: this client can read a chain member of kind `note`.
+    SubscribeChains {
+        note_members: bool,
+    },
+    /// The standalone notes (capability `notes`), not a chain's notes log: every note
+    /// now (`notes`), then each one whole (`note`) as it changes.
+    SubscribeNotes,
+    GetNote {
+        id: String,
+        request_id: Option<String>,
+    },
+    SearchNotes {
+        search: NoteSearch,
+        request_id: Option<String>,
+    },
+    CreateNote {
+        fields: NoteFields,
+        request_id: Option<String>,
+    },
+    /// Full replacement of the mutable fields at base `revision`.
+    UpdateNote {
+        id: String,
+        revision: i64,
+        fields: NoteFields,
+        request_id: Option<String>,
+    },
+    /// A note frame with a bad or missing `field`. Kept rather than failed, so the
+    /// refusal reaches the asker as its own `noteResult`.
+    InvalidNote {
+        op: &'static str,
+        field: &'static str,
+        request_id: Option<String>,
+    },
     /// Create an empty active chain. Every chain mutation is answered by a
     /// `chainResult` to the asker (with `requestId` echoed when one was sent), and by
     /// the `chain` frames on the change stream to every subscriber.
@@ -1157,6 +1195,27 @@ struct RawClient {
     pinned_at: Option<i64>,
     #[serde(default)]
     brief: Option<String>,
+    /// Notes (capability `notes`), and `subscribeChains.noteMembers`.
+    #[serde(rename = "noteMembers", default)]
+    note_members: bool,
+    #[serde(rename = "targetDate", default)]
+    target_date: Option<String>,
+    #[serde(rename = "projectCwd", default)]
+    project_cwd: Option<String>,
+    #[serde(rename = "beadsIssueId", default)]
+    beads_issue_id: Option<String>,
+    #[serde(rename = "chainId", default)]
+    chain_id: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    revision: Option<i64>,
+    #[serde(default)]
+    offset: Option<usize>,
+    #[serde(rename = "targetDateFrom", default)]
+    target_date_from: Option<String>,
+    #[serde(rename = "targetDateTo", default)]
+    target_date_to: Option<String>,
     #[serde(default)]
     kind: Option<String>,
     #[serde(rename = "ref", default)]
@@ -1199,6 +1258,25 @@ struct RawClient {
     closure_reason: Option<String>,
     #[serde(default)]
     preview: bool,
+}
+
+/// The mutable fields of a `createNote` / `updateNote`, or the field that is missing or
+/// unreadable. The limits are `validate_note`'s, checked where the note is written.
+fn note_fields(raw: RawClient, state_required: bool) -> Result<NoteFields, &'static str> {
+    let state = match raw.state.as_deref() {
+        None if state_required => return Err("state"),
+        None => NoteState::Active,
+        Some(value) => NoteState::parse(value).ok_or("state")?,
+    };
+    Ok(NoteFields {
+        title: raw.title.ok_or("title")?,
+        body: raw.body.ok_or("body")?,
+        target_date: raw.target_date,
+        project_cwd: raw.project_cwd,
+        beads_issue_id: raw.beads_issue_id,
+        chain_id: raw.chain_id,
+        state,
+    })
 }
 
 /// How much of a summary a preview handoff snapshot carries, in chars (juancode-vyae.1).
@@ -1502,7 +1580,94 @@ impl ClientMessage {
                 id: raw.id.ok_or("missing id")?,
                 request_id: raw.request_id,
             }),
-            "subscribeChains" => Ok(Self::SubscribeChains),
+            "subscribeChains" => Ok(Self::SubscribeChains {
+                note_members: raw.note_members,
+            }),
+            "subscribeNotes" => Ok(Self::SubscribeNotes),
+            "getNote" => Ok(Self::GetNote {
+                id: raw.id.ok_or("missing id")?,
+                request_id: raw.request_id,
+            }),
+            "searchNotes" => {
+                let bad = |field| {
+                    Ok(Self::InvalidNote {
+                        op: "search",
+                        field,
+                        request_id: raw.request_id.clone(),
+                    })
+                };
+                let state = match raw.state.as_deref() {
+                    None => Some(NoteState::Active),
+                    Some("all") => None,
+                    Some(value) => match NoteState::parse(value) {
+                        Some(state) => Some(state),
+                        None => return bad("state"),
+                    },
+                };
+                let limit = raw.limit.unwrap_or(50);
+                if !(1..=100).contains(&limit) {
+                    return bad("limit");
+                }
+                let dated = |d: &Option<String>| d.as_deref().is_none_or(valid_date);
+                if !dated(&raw.target_date_from) {
+                    return bad("targetDateFrom");
+                }
+                if !dated(&raw.target_date_to) {
+                    return bad("targetDateTo");
+                }
+                Ok(Self::SearchNotes {
+                    search: NoteSearch {
+                        query: raw.query,
+                        state,
+                        chain_id: raw.chain_id,
+                        target_date_from: raw.target_date_from,
+                        target_date_to: raw.target_date_to,
+                        limit,
+                        offset: raw.offset.unwrap_or(0),
+                    },
+                    request_id: raw.request_id,
+                })
+            }
+            "createNote" => {
+                let request_id = raw.request_id.clone();
+                Ok(match note_fields(raw, false) {
+                    Ok(fields) => Self::CreateNote { fields, request_id },
+                    Err(field) => Self::InvalidNote {
+                        op: "create",
+                        field,
+                        request_id,
+                    },
+                })
+            }
+            "updateNote" => {
+                let request_id = raw.request_id.clone();
+                let id = raw.id.clone().ok_or("missing id")?;
+                let revision = raw.revision;
+                // A full replacement, so a nullable field has to be written out: an
+                // absent one is a client that forgot it, not one clearing it.
+                let sent: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+                let absent = ["targetDate", "projectCwd", "beadsIssueId", "chainId"]
+                    .into_iter()
+                    .find(|field| sent.get(field).is_none());
+                let checked = match (revision, absent) {
+                    (None, _) => Err("revision"),
+                    (_, Some(field)) => Err(field),
+                    (Some(revision), None) => note_fields(raw, true).map(|f| (revision, f)),
+                };
+                Ok(match checked {
+                    Ok((revision, fields)) => Self::UpdateNote {
+                        id,
+                        revision,
+                        fields,
+                        request_id,
+                    },
+                    Err(field) => Self::InvalidNote {
+                        op: "update",
+                        field,
+                        request_id,
+                    },
+                })
+            }
             "createChain" => Ok(Self::CreateChain {
                 name: raw.name,
                 slug: raw.slug.ok_or("missing slug")?,
@@ -1924,6 +2089,22 @@ pub enum ServerMessage {
     Chains {
         chains: Vec<Chain>,
     },
+    Notes {
+        notes: Vec<Note>,
+    },
+    Note {
+        note: Note,
+    },
+    NoteResult {
+        request_id: Option<String>,
+        op: &'static str,
+        note: Option<Note>,
+        notes: Option<Vec<Note>>,
+        total: Option<usize>,
+        error: Option<String>,
+        field: Option<String>,
+        current_note: Option<Box<Note>>,
+    },
     /// One chain, whole, after it moved: created, closed, reopened, or a member joined
     /// or left. Replace that slug's entry; never a patch on its members.
     Chain {
@@ -2339,6 +2520,42 @@ impl ServerMessage {
             Self::Unresumable { session_id, reason } => json!({
                 "type": "unresumable", "sessionId": session_id, "reason": reason,
             }),
+            Self::Notes { notes } => json!({ "type": "notes", "notes": notes }),
+            Self::Note { note } => json!({ "type": "note", "note": note }),
+            Self::NoteResult {
+                request_id,
+                op,
+                note,
+                notes,
+                total,
+                error,
+                field,
+                current_note,
+            } => {
+                let mut v = json!({ "type": "noteResult", "op": op, "ok": error.is_none() });
+                if let Some(request_id) = request_id {
+                    v["requestId"] = json!(request_id);
+                }
+                if let Some(note) = note {
+                    v["note"] = json!(note);
+                }
+                if let Some(notes) = notes {
+                    v["notes"] = json!(notes);
+                }
+                if let Some(total) = total {
+                    v["total"] = json!(total);
+                }
+                if let Some(error) = error {
+                    v["error"] = json!(error);
+                }
+                if let Some(field) = field {
+                    v["field"] = json!(field);
+                }
+                if let Some(current_note) = current_note {
+                    v["currentNote"] = json!(current_note);
+                }
+                v
+            }
             Self::Chains { chains } => json!({
                 "type": "chains", "chains": chains,
             }),
@@ -2969,6 +3186,7 @@ mod tests {
                     "chainEpicSet",
                     "workspaceCheckout",
                     "hostInfo",
+                    "notes",
                 ]
                 .contains(advertised),
                 "unimplemented capability advertised: {advertised}"
@@ -3090,6 +3308,91 @@ mod tests {
         };
         assert_eq!(done, Some(true));
         assert_eq!(ticket.as_deref(), Some("juancode-irrp"));
+    }
+
+    #[test]
+    fn notes_decode_validate_and_encode_the_revision_contract() {
+        assert!(CAPABILITIES.contains(&"notes"));
+        let created = ClientMessage::decode(r#"{"type":"createNote","requestId":"c1","title":"Title","body":"Body","targetDate":"2024-02-29","projectCwd":"/gone","beadsIssueId":null,"chainId":null}"#).unwrap();
+        assert!(matches!(
+            created,
+            ClientMessage::CreateNote {
+                fields: NoteFields {
+                    state: NoteState::Active,
+                    ..
+                },
+                ..
+            }
+        ));
+        let searched = ClientMessage::decode(r#"{"type":"searchNotes","query":" title ","state":"all","targetDateFrom":"2024-01-01","targetDateTo":"2024-12-31","limit":100,"offset":2}"#).unwrap();
+        assert!(
+            matches!(searched, ClientMessage::SearchNotes { search, .. } if search.state.is_none() && search.limit == 100 && search.offset == 2)
+        );
+        for (frame, bad) in [
+            (
+                r#"{"type":"searchNotes","targetDateFrom":"2023-02-29"}"#,
+                "targetDateFrom",
+            ),
+            (r#"{"type":"searchNotes","limit":0}"#, "limit"),
+            (r#"{"type":"searchNotes","state":"gone"}"#, "state"),
+            (r#"{"type":"createNote","title":"t"}"#, "body"),
+            (
+                r#"{"type":"updateNote","id":"n1","title":"t","body":"b","state":"active"}"#,
+                "revision",
+            ),
+            (
+                r#"{"type":"updateNote","id":"n1","revision":1,"title":"t","body":"b","state":"active","targetDate":null,"projectCwd":null,"beadsIssueId":null}"#,
+                "chainId",
+            ),
+        ] {
+            assert!(
+                matches!(ClientMessage::decode(frame).unwrap(), ClientMessage::InvalidNote { field, .. } if field == bad),
+                "{frame}"
+            );
+        }
+        let cleared = ClientMessage::decode(r#"{"type":"updateNote","id":"n1","revision":1,"title":"t","body":"b","state":"archived","targetDate":null,"projectCwd":null,"beadsIssueId":null,"chainId":null}"#).unwrap();
+        assert!(matches!(
+            cleared,
+            ClientMessage::UpdateNote {
+                revision: 1,
+                fields: NoteFields {
+                    state: NoteState::Archived,
+                    chain_id: None,
+                    ..
+                },
+                ..
+            }
+        ));
+        let note = Note {
+            id: "n1".into(),
+            title: "User".into(),
+            body: "current".into(),
+            target_date: None,
+            project_cwd: None,
+            beads_issue_id: None,
+            chain_id: None,
+            state: NoteState::Active,
+            created_at: 1,
+            updated_at: 2,
+            revision: 2,
+        };
+        assert_eq!(
+            ServerMessage::NoteResult {
+                request_id: Some("u1".into()),
+                op: "update",
+                note: None,
+                notes: None,
+                total: None,
+                error: Some("note-conflict".into()),
+                field: None,
+                current_note: Some(Box::new(note.clone())),
+            }
+            .to_value(),
+            json!({
+                "type":"noteResult", "requestId":"u1", "op":"update", "ok":false,
+                "error":"note-conflict", "currentNote":note,
+            })
+        );
     }
 
     #[test]

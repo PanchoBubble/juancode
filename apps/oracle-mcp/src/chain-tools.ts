@@ -33,15 +33,15 @@ const slug = z.string().min(1).describe("The chain UUID (or a legacy slug)");
 
 const member = {
   kind: z
-    .enum(["session", "tracked_pr", "beads", "linear"])
+    .enum(["session", "tracked_pr", "beads", "linear", "note"])
     .describe(
-      "What the item is: an agent or Oracle session, a tracked PR, a beads issue, or a Linear ticket",
+      "What the item is: an agent or Oracle session, a tracked PR, a beads issue, a Linear ticket, or a standalone note (note_create), not an entry in the chain's own notes log",
     ),
   ref: z
     .string()
     .min(1)
     .describe(
-      "The item's id: a session id (or unique prefix, from oracle_list_sessions), a PR's tracked key '<absolute repo path>#<number>' (or just the number with prCwd), a beads id like 'juancode-dbo.10', or a Linear identifier like 'ENG-123'",
+      "The item's id: a session id (or unique prefix, from oracle_list_sessions), a PR's tracked key '<absolute repo path>#<number>' (or just the number with prCwd), a beads id like 'juancode-dbo.10', a Linear identifier like 'ENG-123', or an exact note id from note_search",
     ),
   prCwd: z
     .string()
@@ -159,7 +159,7 @@ export function registerChainTools(
     {
       title: "Add a note to a chain",
       description:
-        "Append to a chain's notes, the running log the user reads beside the chain graph. kind 'note' (default) records a request, decision or finding so it is not lost while the swarm works; kind 'summary' replaces the chain's headline status — keep it short and current; kind 'context' is shared context every new member reads first; kind 'handoff' is what you leave the next session. attachments point at files, tickets, PRs, URLs or images. asHuman marks it as written by the user (for relaying their words).",
+        "Append to a chain's notes (not the standalone notes of note_create), the running log the user reads beside the chain graph. kind 'note' (default) records a request, decision or finding so it is not lost while the swarm works; kind 'summary' replaces the chain's headline status — keep it short and current; kind 'context' is shared context every new member reads first; kind 'handoff' is what you leave the next session. attachments point at files, tickets, PRs, URLs or images. asHuman marks it as written by the user (for relaying their words).",
       inputSchema: {
         ...noteTarget,
         text: z.string().trim().min(1).max(8000),
@@ -204,7 +204,9 @@ export function registerChainTools(
           .string()
           .trim()
           .min(1)
-          .describe("Your session id: juancode id, unique prefix, or CLI session id (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID)"),
+          .describe(
+            "Your session id: juancode id, unique prefix, or CLI session id (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID)",
+          ),
       },
     },
     answer((args) =>

@@ -158,7 +158,8 @@ public enum ClientMessage: Sendable {
     // ── Chains (juancode-dbo.1) ──────────────────────────────────────────────────
     /// Watch the chains: the whole book (`chains`), then each chain whole (`chain`)
     /// or its removal (`chainRemoved`) as it moves.
-    case subscribeChains
+    /// `noteMembers`: this client can read a chain member of kind `note`.
+    case subscribeChains(noteMembers: Bool = false)
     /// The four chain lifecycle writes, each answered by a `chainResult` to the
     /// asker (echoing `requestId`) and by the change stream to every subscriber.
     case createChain(slug: String, name: String? = nil, requestId: String?)
@@ -175,6 +176,17 @@ public enum ClientMessage: Sendable {
     /// chain when `slug` is nil.
     case setChainMember(kind: ChainMemberKind, ref: String, slug: String?, title: String?,
                         url: String?, ticket: String? = nil, requestId: String?)
+    // ── Notes (capability `notes`, juancode-29s.2) ───────────────────────────────
+    // The standalone note store, not a chain's notes log. Mirrors native-events.ts.
+    /// Every note (`notes`), then each one whole (`note`) as it changes.
+    case subscribeNotes
+    /// The four requests, each answered by a `noteResult`.
+    case getNote(id: String, requestId: String?)
+    case searchNotes(query: String?, state: String?, chainId: String?, targetDateFrom: String?,
+                     targetDateTo: String?, limit: Int?, offset: Int?, requestId: String?)
+    case createNote(fields: NoteFields, requestId: String?)
+    /// Full replacement at base `revision`; a stale one is refused with `currentNote`.
+    case updateNote(id: String, revision: Int, fields: NoteFields, requestId: String?)
     // ── Session handoff (juancode-u5q) ───────────────────────────────────────────
     /// Put one session to sleep: its pty ends, its row stays `dormant` and resumable.
     /// No reply of its own — the effect is the `sessionMeta` with `dormant: true`.
@@ -216,6 +228,9 @@ extension ClientMessage: Decodable {
         case slug, kind, ref, title, url, name, ticket
         // Chains as a workspace (juancode-lrb3.1).
         case pinnedAt, brief
+        // Notes (juancode-29s.2).
+        case noteMembers, id, body, targetDate, projectCwd, beadsIssueId, chainId, state, revision
+        case query, targetDateFrom, targetDateTo, limit, offset
         // Chain handoffs (juancode-u5q).
         case handoff, handoffId, closureReason
     }
@@ -330,7 +345,7 @@ extension ClientMessage: Decodable {
             self = .resolveTrackNotification(trackedId: try c.decode(String.self, forKey: .trackedId),
                                              notificationId: try c.decode(String.self, forKey: .notificationId))
         case "subscribeChains":
-            self = .subscribeChains
+            self = .subscribeChains(noteMembers: try c.decodeIfPresent(Bool.self, forKey: .noteMembers) ?? false)
         case "createChain":
             self = .createChain(slug: try c.decode(String.self, forKey: .slug),
                                 name: try c.decodeIfPresent(String.self, forKey: .name),
@@ -367,6 +382,32 @@ extension ClientMessage: Decodable {
                                    url: try c.decodeIfPresent(String.self, forKey: .url),
                                    ticket: try c.decodeIfPresent(String.self, forKey: .ticket),
                                    requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
+        case "subscribeNotes":
+            self = .subscribeNotes
+        case "getNote":
+            self = .getNote(id: try c.decode(String.self, forKey: .id),
+                            requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
+        case "searchNotes":
+            self = .searchNotes(query: try c.decodeIfPresent(String.self, forKey: .query),
+                                state: try c.decodeIfPresent(String.self, forKey: .state),
+                                chainId: try c.decodeIfPresent(String.self, forKey: .chainId),
+                                targetDateFrom: try c.decodeIfPresent(String.self, forKey: .targetDateFrom),
+                                targetDateTo: try c.decodeIfPresent(String.self, forKey: .targetDateTo),
+                                limit: try c.decodeIfPresent(Int.self, forKey: .limit),
+                                offset: try c.decodeIfPresent(Int.self, forKey: .offset),
+                                requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
+        case "createNote":
+            self = .createNote(fields: try NoteFields(from: decoder),
+                               requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
+        case "updateNote":
+            // A full replacement: every mutable field is written out, null included.
+            for key in [K.state, .targetDate, .projectCwd, .beadsIssueId, .chainId] where !c.contains(key) {
+                throw DecodingError.keyNotFound(key, .init(codingPath: c.codingPath, debugDescription: "updateNote"))
+            }
+            self = .updateNote(id: try c.decode(String.self, forKey: .id),
+                               revision: try c.decode(Int.self, forKey: .revision),
+                               fields: try NoteFields(from: decoder),
+                               requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
         case "sleepSession":
             self = .sleepSession(sessionId: try c.decode(String.self, forKey: .sessionId))
         case "createHandoff":
@@ -410,7 +451,7 @@ public enum WireProtocol {
                                       "inputAck", "resizeAck", "screen", "sessionMeta", "gridOwner",
                                       "restartFresh", "spawnModel", "spawnPreset",
                                       "isolateWorktree", "globalPause", "trackPrInSession",
-                                      "prWebhook", "namedKeys", "chains"]
+                                      "prWebhook", "namedKeys", "chains", "notes"]
 
     /// Capabilities that describe what this ENDPOINT serves a remote client, not
     /// what the app can ask a core for.
@@ -533,6 +574,15 @@ public enum ServerMessage: Sendable {
     /// The answer to one chain write, to the client that sent it. `error` (a code such
     /// as `chain-exists`) is present exactly when the write did not happen.
     case chainResult(requestId: String?, op: String, slug: String?, error: String?)
+    /// Every standalone note, in answer to `subscribeNotes`. Replace wholesale.
+    case notes(notes: [Note])
+    /// One note, whole, after it changed.
+    case note(note: Note)
+    /// The answer to one note request. `error` is present exactly when it was refused;
+    /// `field` names a `note-invalid` one and `currentNote` comes with `note-conflict`.
+    case noteResult(requestId: String?, op: String, note: Note? = nil, notes: [Note]? = nil,
+                    total: Int? = nil, error: String? = nil, field: String? = nil,
+                    currentNote: Note? = nil)
 }
 
 /// Wire shape of a tracked PR (juancode-bt2). A hand-built mirror of `TrackedPr`
@@ -602,6 +652,8 @@ extension ServerMessage: Encodable {
         case changes, dispatchId
         // Chains (juancode-dbo.1).
         case chains, chain, slug, op, ok, error
+        // Notes (juancode-29s.2).
+        case notes, note, total, field, currentNote
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -722,6 +774,23 @@ extension ServerMessage: Encodable {
             try c.encodeIfPresent(slug, forKey: .slug)
             try c.encode(error == nil, forKey: .ok)
             try c.encodeIfPresent(error, forKey: .error)
+        case let .notes(notes):
+            try c.encode("notes", forKey: .type)
+            try c.encode(notes, forKey: .notes)
+        case let .note(note):
+            try c.encode("note", forKey: .type)
+            try c.encode(note, forKey: .note)
+        case let .noteResult(requestId, op, note, notes, total, error, field, currentNote):
+            try c.encode("noteResult", forKey: .type)
+            try c.encodeIfPresent(requestId, forKey: .requestId)
+            try c.encode(op, forKey: .op)
+            try c.encode(error == nil, forKey: .ok)
+            try c.encodeIfPresent(note, forKey: .note)
+            try c.encodeIfPresent(notes, forKey: .notes)
+            try c.encodeIfPresent(total, forKey: .total)
+            try c.encodeIfPresent(error, forKey: .error)
+            try c.encodeIfPresent(field, forKey: .field)
+            try c.encodeIfPresent(currentNote, forKey: .currentNote)
         }
     }
 

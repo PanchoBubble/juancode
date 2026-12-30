@@ -521,6 +521,21 @@ on the wire only once that socket's `serverInfo` advertises `chainInherit`, and 
 `fromSessionId` the same way and infers nothing; the dispatch-ticket skill passes its own
 `$CLAUDE_CODE_SESSION_ID`.
 
+## Notes (`note_*` tools)
+
+The daemon's standalone notes (see [apps/juancoded/README.md](../juancoded/README.md#notes)),
+not a chain's notes log (`chain_note` / `chain_notes`).
+
+| Tool          | What it does                                                                         |
+| ------------- | ------------------------------------------------------------------------------------ |
+| `note_search` | compact hits (id, revision, metadata, excerpt) and the total; run it before creating |
+| `note_get`    | one whole note by exact id                                                           |
+| `note_create` | a new note; titles are not deduplicated                                              |
+| `note_update` | edit by exact id at the revision read; omitted fields stay, null clears              |
+
+A `note_update` at an old revision writes nothing and returns `currentNote` for the agent
+to reconcile, so an agent never overwrites the user's edit.
+
 ## Agent-requested reviews (`oracle_review_*` tools; juancode-geyo)
 
 An agent asks the owner to review something inline in the app's review panel.

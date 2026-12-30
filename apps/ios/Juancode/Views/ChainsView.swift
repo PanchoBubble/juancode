@@ -315,6 +315,7 @@ struct ChainDetailView: View {
         case .trackedPr: "arrow.triangle.pull"
         case .beads: "circle.grid.2x2"
         case .linear: "checkmark.circle"
+        case .note: "note.text"
         }
     }
 
@@ -324,6 +325,7 @@ struct ChainDetailView: View {
         case .trackedPr: "tracked PR"
         case .beads: "beads"
         case .linear: "linear"
+        case .note: "note"
         }
     }
 }

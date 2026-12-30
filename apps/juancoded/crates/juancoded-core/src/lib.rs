@@ -19,6 +19,7 @@ pub mod gh_convo;
 pub mod git;
 pub mod heavy;
 pub mod model;
+pub mod note;
 pub mod notify;
 pub mod pr;
 pub mod pr_timeline;

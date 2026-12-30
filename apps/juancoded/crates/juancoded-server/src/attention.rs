@@ -406,7 +406,8 @@ impl Attention {
                 }),
                 epic: chain.as_ref().and_then(|c| c.epic.clone()),
                 chain_parent: chain.as_ref().and_then(|c| c.parent.clone()),
-                chain_members: chain.as_ref().map(|c| c.members.clone()),
+                // Clients older than notes cannot read a member of kind `note`.
+                chain_members: chain.as_ref().map(|c| c.without_notes().members),
                 role,
                 messages: messages
                     .iter()
