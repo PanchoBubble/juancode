@@ -25,7 +25,7 @@ struct AgentMapDesignsPanel: View {
                     tabs
                     HStack(spacing: 0) {
                         DesignList(mapSessions: Set(onMap.keys), allProjects: $allProjects, hide: close)
-                            .frame(width: 248)
+                            .frame(width: DesignList.width)
                         VStack(spacing: 12) {
                             if let error = store.error {
                                 Text("Designs unavailable: \(error)")
@@ -53,6 +53,7 @@ struct AgentMapDesignsPanel: View {
 }
 
 struct DesignList: View {
+    static let width: CGFloat = 184
     let mapSessions: Set<String>?
     @Binding var allProjects: Bool?
     var selectedComponent: String?
@@ -69,49 +70,33 @@ struct DesignList: View {
     private var store: DesignsStore { model.designs }
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 8) {
-                tab("Projects", "folder", false)
-                tab("Components", "square.grid.2x2.fill", true)
-                    .disabled(select == nil)
-            }
-            .padding(.top, 8).frame(width: 64).frame(maxHeight: .infinity, alignment: .top)
-            .background(WorkspaceTheme.field)
-            .overlay(alignment: .trailing) { Divider() }
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text(components ? "Components" : "Designs").font(.system(size: 14, weight: .semibold))
-                    Spacer()
-                    Button(action: hide) { Image(systemName: "sidebar.left") }
-                        .buttonStyle(.plain).help("Hide designs").accessibilityLabel("Hide designs")
-                }.frame(height: 46).padding(.horizontal, 12)
-                TextField(components ? "Search components" : "Search designs and states", text: components ? $filter : $search)
-                    .textFieldStyle(.roundedBorder).controlSize(.small)
-                    .accessibilityLabel(components ? "Search components" : "Search designs, pages and states")
-                    .padding(.horizontal, 9).padding(.bottom, 8)
-                if components, let shown = store.shown {
-                    componentList(shown)
-                } else {
-                    projectList
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Designs").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button(action: hide) { Image(systemName: "sidebar.left") }
+                    .buttonStyle(.plain).help("Hide designs").accessibilityLabel("Hide designs")
+            }.frame(height: 46).padding(.horizontal, 12)
+            if select != nil {
+                Picker("Design browser", selection: $components) {
+                    Text("Projects").tag(false)
+                    Text("Components").tag(true)
                 }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                .padding(.horizontal, 9).padding(.bottom, 8)
+            }
+            TextField(components ? "Search components" : "Search designs and states", text: components ? $filter : $search)
+                .textFieldStyle(.roundedBorder).controlSize(.small)
+                .accessibilityLabel(components ? "Search components" : "Search designs, pages and states")
+                .padding(.horizontal, 9).padding(.bottom, 8)
+            if components, let shown = store.shown {
+                componentList(shown)
+            } else {
+                projectList
             }
         }
         .background(WorkspaceTheme.panel)
         .overlay(alignment: .trailing) { Rectangle().fill(WorkspaceTheme.border).frame(width: 1) }
-    }
-
-    private func tab(_ name: String, _ icon: String, _ isComponents: Bool) -> some View {
-        let active = components == isComponents
-        return Button { components = isComponents } label: {
-            VStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 17, weight: .semibold))
-                Text(name).font(.system(size: 9, weight: .medium))
-            }
-            .frame(width: 60, height: 52).contentShape(Rectangle())
-            .foregroundStyle(active ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
-            .background(RoundedRectangle(cornerRadius: 7).fill(active ? WorkspaceTheme.selection : .clear))
-        }
-        .buttonStyle(.plain).clickCursor().accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func componentList(_ shown: ShownDesignFrame) -> some View {

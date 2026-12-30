@@ -547,7 +547,7 @@ struct DesignFrameViewer: View {
         let f = shown.frame
         let frames = live || showingComments ? docFrames : [f]
         GeometryReader { outer in
-            let listWidth: CGFloat = 64 + 184
+            let listWidth = DesignList.width
             let chatWidth: CGFloat = 320
             let canvasMinimum: CGFloat = 480
             let minimum = canvasMinimum + chatWidth
