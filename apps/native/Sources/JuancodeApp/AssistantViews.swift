@@ -302,9 +302,13 @@ extension AssistantViews {
 /// One assistant item's details: `perform(.open)` / `.reviewDispatch` or a notification click
 /// set the id; BriefChatView hosts the sheet.
 extension View {
-    func assistantItemSheet(_ assistant: AssistantModel) -> some View {
-        sheet(isPresented: Binding(get: { assistant.reviewingItemId != nil || assistant.openedItemId != nil },
-            set: { if !$0 { assistant.reviewingItemId = nil; assistant.openedItemId = nil } })) {
+    func assistantItemSheet(_ assistant: AssistantModel, floating: Bool) -> some View {
+        sheet(isPresented: Binding(get: {
+            guard assistant.reviewingItemId != nil || assistant.openedItemId != nil else { return false }
+            // Both panels observe the same item. Only the requesting window presents it.
+            let window = NSApp.keyWindow
+            return ((window?.sheetParent ?? window) is AssistantWindow) == floating
+        }, set: { if !$0 { assistant.reviewingItemId = nil; assistant.openedItemId = nil } })) {
             let item = assistant.snapshot?.items.first(where: { $0.id == (assistant.reviewingItemId ?? assistant.openedItemId) })
             VStack(alignment: .leading, spacing: 16) {
                 Text(assistant.reviewingItemId != nil ? "Review agent task" : item.map { AssistantViews.kindLabel($0.kind) } ?? "Item")

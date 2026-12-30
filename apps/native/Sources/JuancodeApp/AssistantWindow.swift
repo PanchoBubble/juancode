@@ -202,9 +202,8 @@ private struct FloatingAssistant: View {
     weak var panel: AssistantWindow?
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
-    @Environment(\.showJuancode) private var showJuancode
-    @State private var listing = false
     @State private var keepOnTop: Bool
+    @State private var visible = false
 
     init(panel: AssistantWindow) {
         self.panel = panel
@@ -212,44 +211,15 @@ private struct FloatingAssistant: View {
     }
 
     var body: some View {
-        let chat = oracle.conversation
-        let compact = !listing && chat.sessionId == nil && chat.pending.isEmpty && chat.state != .waking
-        VStack(spacing: 0) {
-            AssistantPanelHeader(listing: $listing, keepOnTop: Binding(
-                get: { keepOnTop }, set: { keepOnTop = $0; panel?.keepOnTop = $0 })) { panel?.cancelOperation(nil) }
-            Rectangle().fill(WorkspaceTheme.raised).frame(height: 1)
-            if listing {
-                AssistantConversationList(assistant: oracle.assistant) { listing = false } onBrief: {
-                    listing = false
-                    showJuancode?(); oracle.showAssistant(.brief)
-                }
-            } else if compact {
-                Text("What can I help with?").font(.system(size: 20, weight: .semibold))
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 20)
-            } else {
-                AssistantMessages().frame(maxWidth: .infinity, maxHeight: .infinity)
+        BriefChatView(assistant: oracle.assistant, visible: visible, keepOnTop: Binding(
+            get: { keepOnTop }, set: { keepOnTop = $0; panel?.keepOnTop = $0 }),
+            close: { panel?.cancelOperation(nil) })
+            .onAppear { visible = panel?.occlusionState.contains(.visible) == true }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: panel)) { _ in
+                visible = panel?.occlusionState.contains(.visible) == true
             }
-            if !listing { AssistantFooter() }
-            if compact {
-                HStack {
-                    Button("Daily brief  ›") { showJuancode?(); oracle.showAssistant(.brief) }
-                        .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.focus).clickCursor()
-                    Spacer()
-                    Text("Esc to hide").foregroundStyle(WorkspaceTheme.secondary)
-                }.font(.system(size: 13)).padding(.horizontal, 22).padding(.bottom, 18)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity)
-        .fixedSize(horizontal: false, vertical: compact)
-        .background(WorkspaceTheme.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(WorkspaceTheme.border))
-        .preferredColorScheme(model.themePreference.colorScheme)
-        .onGeometryChange(for: CGFloat?.self) { compact ? $0.size.height : nil } action: { panel?.fit(compactHeight: $0) }
-        .onReceive(NotificationCenter.default.publisher(for: AssistantWindow.newChat)) { note in
-            guard let panel, note.object as? AssistantWindow === panel else { return }
-            oracle.startNewConversation()
-            listing = false
-        }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(WorkspaceTheme.border))
+            .preferredColorScheme(model.themePreference.colorScheme)
     }
 }

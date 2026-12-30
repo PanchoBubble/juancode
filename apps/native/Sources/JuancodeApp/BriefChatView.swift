@@ -1,11 +1,17 @@
 import SwiftUI
 import JuancodeCore
 
-/// The docked Assistant panel (designs/assistant-window.fig): the conversation, with the
+/// The docked and floating Assistant panel (designs/assistant-window.fig): the conversation, with the
 /// daily brief, inbox and activity beside it. A section stays mounted once opened, so its
 /// scroll position survives switching.
 struct BriefChatView: View {
     @Bindable var assistant: AssistantModel
+    var visible = true
+    var keepOnTop: Binding<Bool>? = nil
+    @Environment(\.showJuancode) private var showJuancode
+    @AppStorage("juancode.assistantShowChats") private var showChats = true
+    private static let sidebarWidth: CGFloat = 168
+    @State private var fitsSidebar = false
     var close: (() -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -15,34 +21,53 @@ struct BriefChatView: View {
 
     var body: some View {
         let section = assistant.briefSection
+        let chat = oracle.conversation
+        let compact = showJuancode != nil && !listing && section == .chat
+            && chat.sessionId == nil && chat.pending.isEmpty && chat.state != .waking
+        let minimumWidth = Self.sidebarWidth + AssistantWindow.minimumSize.width
+        let sidebar = fitsSidebar && showChats && section == .chat
         VStack(spacing: 0) {
-            AssistantPanelHeader(listing: $listing) { if let close { close() } else { model.openAgentMap() } }
+            AssistantPanelHeader(listing: $listing, showChats: fitsSidebar && section == .chat && !listing ? $showChats : nil,
+                                 keepOnTop: keepOnTop) { if let close { close() } else { model.openAgentMap() } }
             Rectangle().fill(WorkspaceTheme.raised).frame(height: 1)
             if listing {
-                AssistantConversationList(assistant: assistant) { listing = false } onBrief: {
-                    listing = false
-                    assistant.briefSection = .brief
-                }
+                conversations(sidebar: false)
             } else {
-            AssistantSectionBar(assistant: assistant)
-            ZStack {
-                page(.chat, section) { AssistantMessages() }
-                page(.brief, section) { AssistantBriefSection(assistant: assistant) }
-                page(.inbox, section) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            AssistantErrorLine(assistant: assistant)
-                            AssistantInboxView(assistant: assistant) { assistant.briefSection = .brief }
-                        }.assistantColumn()
+                AssistantSectionBar(assistant: assistant)
+                VStack(spacing: 0) {
+                    if compact {
+                        Text("What can I help with?").font(.system(size: 20, weight: .semibold))
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 20)
+                    } else {
+                        pages(section)
+                    }
+                    if section == .chat || section == .brief {
+                        AssistantFooter { assistant.briefSection = .chat }
+                    }
+                    if compact {
+                        Text("Esc to hide").font(.system(size: 13)).foregroundStyle(WorkspaceTheme.secondary)
+                            .frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 22).padding(.bottom, 18)
                     }
                 }
-                page(.activity, section) { AssistantActivitySection(assistant: assistant, active: section == .activity) }
+                // The list takes the composer's height in compact mode, never dictates it.
+                .padding(.leading, sidebar ? Self.sidebarWidth : 0)
+                .overlay(alignment: .leading) {
+                    if sidebar {
+                        conversations(sidebar: true).frame(width: Self.sidebarWidth)
+                            .overlay(alignment: .trailing) { Rectangle().fill(WorkspaceTheme.border).frame(width: 1) }
+                    }
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if section == .chat || section == .brief {
-                AssistantFooter { assistant.briefSection = .chat }
-            }
-            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity)
+        .fixedSize(horizontal: false, vertical: compact)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= minimumWidth } action: { fitsSidebar = $0 }
+        .onGeometryChange(for: CGFloat?.self) { compact ? $0.size.height : nil } action: { showJuancode?.panel?.fit(compactHeight: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: AssistantWindow.newChat)) { note in
+            guard let panel = showJuancode?.panel, note.object as? AssistantWindow === panel else { return }
+            oracle.startNewConversation()
+            assistant.briefSection = .chat
+            listing = false
         }
         .background(WorkspaceTheme.panel)
         .dropDestination(for: URL.self) { urls, _ in
@@ -59,7 +84,34 @@ struct BriefChatView: View {
         .onExitCommand {
             if listing { listing = false } else if let close { close() } else { model.openAgentMap() }
         }
-        .assistantItemSheet(assistant)
+        .assistantItemSheet(assistant, floating: showJuancode != nil)
+    }
+
+    private func conversations(sidebar: Bool) -> some View {
+        AssistantConversationList(assistant: assistant, sidebar: sidebar) {
+            listing = false
+            assistant.briefSection = .chat
+        } onBrief: {
+            listing = false
+            assistant.briefSection = .brief
+        }
+    }
+
+    private func pages(_ section: AssistantModel.BriefSection) -> some View {
+        ZStack {
+            page(.chat, section) { AssistantMessages() }
+            page(.brief, section) { AssistantBriefSection(assistant: assistant) }
+            page(.inbox, section) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        AssistantErrorLine(assistant: assistant)
+                        AssistantInboxView(assistant: assistant) { assistant.briefSection = .brief }
+                    }.assistantColumn()
+                }
+            }
+            page(.activity, section) { AssistantActivitySection(assistant: assistant, active: visible && section == .activity) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder private func page(_ page: AssistantModel.BriefSection, _ shown: AssistantModel.BriefSection,
@@ -74,6 +126,7 @@ struct AssistantPanelHeader: View {
     @Environment(\.showJuancode) private var showJuancode
     /// The conversation switcher is open.
     @Binding var listing: Bool
+    var showChats: Binding<Bool>?
     /// Only the floating window has a pin.
     var keepOnTop: Binding<Bool>? = nil
     let close: () -> Void
@@ -83,7 +136,16 @@ struct AssistantPanelHeader: View {
     var body: some View {
         let id = oracle.conversation.sessionId
         HStack(spacing: 10) {
-            Image(systemName: "waveform").font(.system(size: 18, weight: .semibold)).foregroundStyle(WorkspaceTheme.accent)
+            if let showChats {
+                let label = showChats.wrappedValue ? "Hide conversations" : "Show conversations"
+                Button { showChats.wrappedValue.toggle() } label: {
+                    Image(systemName: "sidebar.left").font(.system(size: 16))
+                        .foregroundStyle(showChats.wrappedValue ? WorkspaceTheme.focus : WorkspaceTheme.secondary)
+                }
+                .buttonStyle(.plain).clickCursor().help(label).accessibilityLabel(label)
+            } else {
+                Image(systemName: "waveform").font(.system(size: 18, weight: .semibold)).foregroundStyle(WorkspaceTheme.accent)
+            }
             Button { listing.toggle() } label: {
                 HStack(spacing: 14) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -103,9 +165,14 @@ struct AssistantPanelHeader: View {
             .help("Switch, start, rename or close conversations")
             Spacer(minLength: 8)
             if let id {
-                Button { showJuancode?(); oracle.openAssistantChat(id) } label: { Label("Terminal", systemImage: "terminal") }
-                    .buttonStyle(WorkspaceButtonStyle()).clickCursor()
-                    .help("Open this same conversation as its terminal")
+                Button { showJuancode?(); oracle.openAssistantChat(id) } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Label("Terminal", systemImage: "terminal").fixedSize()
+                        Image(systemName: "terminal").accessibilityLabel("Terminal")
+                    }
+                }
+                .buttonStyle(WorkspaceButtonStyle()).clickCursor()
+                .help("Open this same conversation as its terminal")
             }
             if showJuancode == nil {
                 Button("Pop out") { popOutAssistant(model: model, oracle: oracle) }

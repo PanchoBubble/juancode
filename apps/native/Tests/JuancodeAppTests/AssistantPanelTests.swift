@@ -142,16 +142,28 @@ import os
         #expect(dragsAt(350) && !dragsAt(105))
 
         let top = window.frame.maxY
+        panel.oracle.assistant.briefSection = .brief
+        await Nap.ms(100)
         let commandN = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: "n", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45))
         #expect(window.performKeyEquivalent(with: commandN))
         #expect(await until { panel.oracle.oracleSessionId == nil && window.frame.height < 400 })
+        #expect(panel.oracle.assistant.briefSection == .chat)
         #expect(window.frame.width == 700 && window.frame.maxY == top)
         // The compact height is not the one remembered.
         #expect(saved() == NSSize(width: 700, height: 800))
+        panel.oracle.assistant.briefSection = .inbox
+        #expect(await until { window.frame.height == 800 })
+        panel.oracle.assistant.briefSection = .chat
+        #expect(await until { window.frame.height < 400 })
         panel.oracle.oracleSessionId = "c1"
         #expect(await until { window.frame.height == 800 })
+        let escape = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        window.sendEvent(escape)
+        #expect(!window.isVisible)
     }
 
     @Test func unpinnedFloatingWindowOrdersNormallyAndTheShortcutRaisesIt() async throws {
@@ -488,6 +500,15 @@ import os
         ])
         try await capture(hosted(switching, AssistantConversationList(assistant: switching.oracle.assistant, done: {}, onBrief: {})
             .frame(width: 521, height: 522)), "conversations")
+        let defaults = try #require(UserDefaults(suiteName: "juancode.tests.assistantCaptures"))
+        defer { defaults.removePersistentDomain(forName: "juancode.tests.assistantCaptures") }
+        for width in [440, 610] {
+            let window = floating(switching, defaults: defaults)
+            window.setContentSize(NSSize(width: CGFloat(width), height: 620))
+            try await capture(window, "window-\(width)")
+            try await capture(hosted(switching, WorkspaceAssistantDestination(showsInbox: false, close: {})
+                .frame(width: CGFloat(width), height: 620)), "docked-\(width)")
+        }
         switching.oracle.startNewConversation()
         switching.oracle.setupChoice = ChatSetup(provider: .codex)
         switching.oracle.gateWarning = { _, _ in "Codex skips the send check until you trust it: open /hooks in a Codex chat here." }

@@ -90,7 +90,6 @@ private struct FollowEnd: NSViewRepresentable {
 }
 
 private struct AssistantEmptyState: View {
-    @Environment(\.showJuancode) private var showJuancode
     @Environment(OracleModel.self) private var oracle
 
     var body: some View {
@@ -104,7 +103,7 @@ private struct AssistantEmptyState: View {
                 }
             } else {
                 Text("What can I help with?").font(.system(size: 20, weight: .semibold))
-                Button { showJuancode?(); oracle.showAssistant(.brief) } label: {
+                Button { oracle.assistant.briefSection = .brief } label: {
                     Text("Daily brief  ›").font(.system(size: 13, weight: .semibold)).foregroundStyle(WorkspaceTheme.focus)
                 }.buttonStyle(.plain).clickCursor()
             }

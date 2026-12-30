@@ -8,6 +8,7 @@ import JuancodeCore
 /// Open and closed conversations: switch, start, rename, close and search them.
 struct AssistantConversationList: View {
     let assistant: AssistantModel
+    var sidebar = false
     /// A conversation was chosen or started.
     let done: () -> Void
     let onBrief: () -> Void
@@ -27,19 +28,19 @@ struct AssistantConversationList: View {
         }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Conversations").font(.system(size: 19, weight: .semibold))
+                Text(sidebar ? "Chats" : "Conversations").font(.system(size: sidebar ? 14 : 19, weight: .semibold))
                 Spacer()
                 Button { oracle.startNewConversation(); done() } label: { Label("New", systemImage: "plus") }
-                    .buttonStyle(AssistantPrimaryButtonStyle()).clickCursor()
+                    .buttonStyle(AssistantPrimaryButtonStyle()).fixedSize().clickCursor()
             }
-            TextField("Search open and closed conversations", text: $query)
+            TextField(sidebar ? "Search chats" : "Search open and closed conversations", text: $query)
                 .textFieldStyle(.plain).font(.system(size: 14))
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(WorkspaceTheme.field, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WorkspaceTheme.border))
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    if search.isEmpty {
+                    if search.isEmpty && !sidebar {
                         briefRow
                         divider
                     }
@@ -49,10 +50,10 @@ struct AssistantConversationList: View {
                         divider
                         HStack {
                             Button { showingClosed.toggle() } label: {
-                                Label("Closed conversations", systemImage: showingClosed ? "chevron.down" : "chevron.right")
+                                Label(sidebar ? "Closed" : "Closed conversations", systemImage: showingClosed ? "chevron.down" : "chevron.right")
                             }.buttonStyle(.plain).clickCursor()
                             Spacer()
-                            Text("History is preserved")
+                            if !sidebar { Text("History is preserved") }
                         }
                         .font(.system(size: 13)).foregroundStyle(WorkspaceTheme.secondary)
                         .padding(.horizontal, 8).padding(.vertical, 6)
@@ -61,7 +62,7 @@ struct AssistantConversationList: View {
                 }
             }
         }
-        .padding(20)
+        .padding(sidebar ? 8 : 20)
         .frame(maxWidth: AssistantChatView.columnWidth, maxHeight: .infinity, alignment: .top)
         .frame(maxWidth: .infinity)
     }
@@ -101,7 +102,7 @@ struct AssistantConversationList: View {
         let pinned = model.pinnedSessions.contains(chat.id)
         let detail = [assistantProviderName(chat.provider), oracle.chatProjects[chat.id].map { MapProjects.name($0) },
                       closed ? "Closed" : nil].compactMap { $0 }.joined(separator: "  ·  ")
-        return HStack(spacing: 10) {
+        return HStack(spacing: sidebar ? 5 : 10) {
             Circle().fill(dot).frame(width: 8, height: 8).accessibilityLabel(state)
             if renaming == chat.id {
                 TextField("Name", text: $name)
@@ -121,8 +122,9 @@ struct AssistantConversationList: View {
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).clickCursor()
+                .help(chat.title)
                 .accessibilityAddTraits(current ? .isSelected : [])
-                if !closed, current || hovered == chat.id {
+                if !sidebar, !closed, current || hovered == chat.id {
                     Button("Rename") { rename(chat) }
                     Button("Close") { oracle.closeAssistantChat(chat.id) }
                         .help("Stops it and keeps its history")
@@ -139,7 +141,7 @@ struct AssistantConversationList: View {
             }
         }
         .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(WorkspaceTheme.focus)
-        .padding(.horizontal, 12).padding(.vertical, 9)
+        .padding(.horizontal, sidebar ? 6 : 12).padding(.vertical, 9)
         .background(current ? WorkspaceTheme.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
         .onHover { hovered = $0 ? chat.id : (hovered == chat.id ? nil : hovered) }
     }
