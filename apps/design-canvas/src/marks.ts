@@ -1,7 +1,7 @@
 // Pins and regions on the live canvas (juancode-wq6i.13). The app says which ones there are (the
 // same pins and threads its picture view draws) and keeps the chat; the page draws them where the
 // camera has their frame now, and reports clicks and new ones.
-import { computed, h, onUnmounted, ref, shallowRef, watch } from "vue";
+import { computed, h, onUnmounted, shallowRef, watch } from "vue";
 import type { Editor } from "@open-pencil/core";
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -25,7 +25,7 @@ export type MarkMessage =
 export function useMarks(editor: Editor, post: (m: MarkMessage) => void) {
   const { state } = editor;
   const data = shallowRef<Marks>({ frames: [], marks: [], selected: "" });
-  const commenting = ref(false);
+  const commenting = computed(() => state.activeTool === "COMMENT");
   const drag = shallowRef<{ from: [number, number]; to: [number, number] } | null>(null);
 
   const toScreen = (x: number, y: number) =>
@@ -62,7 +62,8 @@ export function useMarks(editor: Editor, post: (m: MarkMessage) => void) {
       const m = placed.value.find((m) => m.id === id);
       if (!m) return;
       const { width, height } = editor.getViewportSize();
-      if (m.left >= 24 && m.left <= width - 24 && m.top >= 56 && m.top <= height - 48) return;
+      const bottom = height - editor.getViewportChrome().bottom - 12;
+      if (m.left >= 24 && m.left <= width - 24 && m.top >= 24 && m.top <= bottom) return;
       state.panX += width / 2 - m.left;
       state.panY += height / 2 - m.top;
       editor.requestRender();
@@ -170,7 +171,7 @@ export function useMarks(editor: Editor, post: (m: MarkMessage) => void) {
   function onKey(e: KeyboardEvent) {
     if (e.key !== "Escape" || !commenting.value) return;
     e.stopImmediatePropagation();
-    commenting.value = false;
+    editor.setTool("SELECT");
     drag.value = null;
   }
   window.addEventListener("keydown", onKey, true);
@@ -182,6 +183,23 @@ export function useMarks(editor: Editor, post: (m: MarkMessage) => void) {
     width: `${width}px`,
     height: `${height}px`,
   });
+
+  function button(name: string, path: string, tool?: "SELECT" | "HAND" | "COMMENT") {
+    const active = state.activeTool === tool;
+    return h(
+      "button",
+      {
+        title: tool === "COMMENT" ? "Comment · Click to pin, drag for a region, Esc to stop" : name,
+        "aria-label": name,
+        "aria-pressed": tool ? active : undefined,
+        disabled: !tool && !selection.value.size,
+        onClick: tool
+          ? () => editor.setTool(tool === "COMMENT" && active ? "SELECT" : tool)
+          : sendSelection,
+      },
+      [h("svg", { viewBox: "0 0 24 24", "aria-hidden": true }, [h("path", { d: path })])],
+    );
+  }
 
   function view() {
     const d = drag.value;
@@ -216,19 +234,16 @@ export function useMarks(editor: Editor, post: (m: MarkMessage) => void) {
             Math.abs(d.to[1] - d.from[1]),
           ),
         }),
-      h("div", { class: "tools" }, [
-        selection.value.size > 0 &&
-          h("button", { onClick: sendSelection }, "Send selection to the agent"),
-        h(
-          "button",
-          {
-            class: { on: commenting.value },
-            "aria-pressed": commenting.value,
-            title: "Click the design to pin a comment, or drag to mark a region (Esc to stop)",
-            onClick: () => (commenting.value = !commenting.value),
-          },
-          commenting.value ? "Commenting · click or drag" : "Comment",
+      h("div", { class: "tools", role: "group", "aria-label": "Canvas tools" }, [
+        button("Pointer", "M4 4l16 6-7 3-3 7Z", "SELECT"),
+        button(
+          "Hand",
+          "M7 13V6a2 2 0 0 1 4 0v4-6a2 2 0 0 1 4 0v6-4a2 2 0 0 1 4 0v5-2a1.5 1.5 0 0 1 3 0v5a8 8 0 0 1-8 8c-4 0-6-1-11-7a2 2 0 0 1 3-3Z",
+          "HAND",
         ),
+        button("Comment", "M3 21l2-6a8 8 0 1 1 4 4Z", "COMMENT"),
+        h("span"),
+        button("Send selection to the agent", "M3 10l18-7-7 18-3-8Z M11 13L21 3"),
       ]),
     ];
   }

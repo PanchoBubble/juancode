@@ -12,7 +12,11 @@ const STEP = Math.sqrt((1 + Math.sqrt(5)) / 2);
 export function useMinimap(editor: Editor, open: Ref<string | null>) {
   const { state } = editor;
   const size = shallowRef(editor.getViewportSize());
-  const resized = () => (size.value = { width: innerWidth, height: innerHeight });
+  const resized = () => {
+    size.value = { width: innerWidth, height: innerHeight };
+    // Keep fitted frames clear of the toolbar, including its raised position on narrow canvases.
+    editor.setViewportChrome({ top: 0, right: 0, bottom: innerWidth <= 640 ? 88 : 52, left: 0 });
+  };
   window.addEventListener("resize", resized);
   onUnmounted(() => window.removeEventListener("resize", resized));
   resized();

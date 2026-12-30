@@ -25,8 +25,6 @@ import { useCursors } from "./cursors.ts";
 type Touch = { ids: string[]; who: string };
 type Camera = { page: string; zoom: number; panX: number; panY: number };
 
-/** What the app's bars and the status chip cover, so a fitted frame is clear of them. */
-const COVERED = { top: 48, right: 0, bottom: 40, left: 0 };
 const TOUCH_MS = 3000;
 const MAX_OUTLINES = 12;
 /** Kept across a reload of the page, which is how the app recovers a crashed web process. */
@@ -71,7 +69,6 @@ export const App = defineComponent({
       state: shallowReactive(createDefaultEditorState(graph.getPages()[0]!.id)),
     });
     provideEditor(editor);
-    editor.setViewportChrome(COVERED);
     const { state } = editor;
     const failed = ref("");
     const ready = ref(false);
@@ -139,7 +136,6 @@ export const App = defineComponent({
     // Esc is the canvas's while it has something to let go of; otherwise it closes the doc.
     const busy = computed(
       () =>
-        marks.commenting.value ||
         state.selectedIds.size > 0 ||
         state.editingTextId !== null ||
         state.enteredContainerId !== null ||
