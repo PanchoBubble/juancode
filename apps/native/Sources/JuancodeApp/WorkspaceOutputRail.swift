@@ -77,11 +77,10 @@ struct WorkspaceOutputRail: View {
                                replies: replies, openSession: openSession)
                 MyTasksPanel()
                 Divider().padding(.vertical, 9)
-                HStack {
-                    Button("Unseen \(read ? results.count - rows.count : rows.count)") { read = false; page = 0 }
-                        .buttonStyle(InboxPrimary(selected: !read))
-                    Button("Read") { read = true; page = 0 }
-                        .buttonStyle(InboxPrimary(selected: read))
+                HStack(spacing: 12) {
+                    let unseen = read ? results.count - rows.count : rows.count
+                    readTab(unseen > 0 ? "Unseen \(unseen)" : "Unseen", read: false)
+                    readTab("Read", read: true)
                 }
                 HStack(spacing: 4) {
                     let start = currentPage * 3
@@ -133,6 +132,16 @@ struct WorkspaceOutputRail: View {
         .sheet(isPresented: Binding(get: { ticketDetail != nil }, set: { if !$0 { ticketDetail = nil } })) {
             if let ticketDetail { WorkspaceTicketDetail(key: ticketDetail) }
         }
+    }
+
+    private func readTab(_ title: String, read value: Bool) -> some View {
+        let on = read == value
+        return Button { read = value; page = 0 } label: {
+            Text(title).font(WorkspaceTheme.Typography.label.weight(on ? .medium : .regular))
+                .foregroundStyle(on ? WorkspaceTheme.text : WorkspaceTheme.secondary)
+                .frame(minHeight: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).clickCursor().accessibilityAddTraits(on ? .isSelected : [])
     }
 
     @ViewBuilder private func outputRow(_ item: AttentionItem) -> some View {
