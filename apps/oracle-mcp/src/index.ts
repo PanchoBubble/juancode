@@ -854,9 +854,10 @@ setNudgeHandler(async (itemId, action) => {
 registerMobileAssistantRoutes(app, assistantService, pairingToken, trustGate);
 app.use(remoteAuth(pairingToken));
 registerAssistantRoutes(app, assistantService, pairingToken, undefined, trustGate);
+// Before the global parser: it parses its own, larger, bodies.
+registerArchitectureRoutes(app);
 app.use(express.json());
 registerDesignRoutes(app);
-registerArchitectureRoutes(app);
 registerWorkspaceRoutes(app);
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.once(signal, () => {

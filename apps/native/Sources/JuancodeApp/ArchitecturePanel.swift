@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The Architecture tab (juancode-mwep.2, .4): the Designs list of `architecture/<topic>/model.c4`
 /// topics and their views, the picked view drawn by `apps/architecture-canvas` in a web view, and
-/// the Designs chat with the topic's session.
+/// the Designs chat with the topic's session. The page saves moved boxes and follows the files.
 struct ArchitecturePanel: View {
     let tabs: AgentMapPanelTabs
     let close: () -> Void
