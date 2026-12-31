@@ -108,7 +108,12 @@ async function readLog(abs: string): Promise<ChatEntry[]> {
     if (!line.trim()) continue;
     try {
       const e = JSON.parse(line) as ChatEntry;
-      byId.set(e.id, e); // Map keeps first-insertion order; the last copy wins
+      // Take the position of the first send. Delivery updates and retries keep it.
+      if (e.kind === "owner" && e.state !== "draft") {
+        const previous = byId.get(e.id);
+        if (previous?.kind === "owner" && previous.state === "draft") byId.delete(e.id);
+      }
+      byId.set(e.id, e);
     } catch {
       // a torn last line from a crash: skip it
     }
@@ -504,7 +509,7 @@ export async function recordEdit(ev: DesignEvent): Promise<void> {
       );
       likely = pins.length > 0;
     }
-    const last = entries.at(-1);
+    const last = entries.findLast((e) => e.kind !== "owner" || e.state !== "draft");
     const summary = ev.summary ?? ev.tool ?? "edit";
     const entry: EditEntry =
       last?.kind === "edit" && last.sessionId === sessionId && last.turn === turnOwner.turn

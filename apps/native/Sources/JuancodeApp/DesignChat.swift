@@ -1,3 +1,4 @@
+import MarkdownUI
 import SwiftUI
 import JuancodeCore
 import JuancodeClient
@@ -392,7 +393,8 @@ struct DesignChatPanel: View {
         let shownEntries = entries.filter { $0.kind != "owner" || $0.state != "draft" }
         let picked = selected?.split(separator: "|").first.map(String.init)
         let pin = shownEntries.firstIndex { $0.id == picked }
-        return Conversation(count: shownEntries.count, pin: pin, picked: pin == nil ? nil : picked) { $hidden in
+        let sent = shownEntries.last { $0.kind == "owner" }?.id
+        return Conversation(count: shownEntries.count, sent: sent, pin: pin, picked: picked) { $hidden in
             handoffArrival(s)
             if hidden > 0 {
                 Button { hidden = 0 } label: { Label("Earlier messages", systemImage: "chevron.right") }
@@ -427,6 +429,7 @@ struct DesignChatPanel: View {
 
     private struct Conversation<Rows: View>: View {
         let count: Int
+        let sent: String?
         let pin: Int?
         let picked: String?
         @ViewBuilder let rows: (Binding<Int>) -> Rows
@@ -459,7 +462,7 @@ struct DesignChatPanel: View {
                         // Check the old bottom before a growing reply or status row moves it.
                         defer { previous = layout }
                         if previous?.height != layout.height || previous?.viewport != layout.viewport,
-                           previous?.atEnd ?? (picked == nil) {
+                           previous?.atEnd ?? true {
                             proxy.scrollTo("conversation", anchor: .bottom)
                         }
                     }
@@ -468,8 +471,12 @@ struct DesignChatPanel: View {
                 .onChange(of: count, initial: true) {
                     if count > 0 { hidden = offset }
                 }
-                .onChange(of: picked, initial: true) {
-                    guard let picked else { return }
+                .onChange(of: sent) {
+                    if sent != nil { proxy.scrollTo("conversation", anchor: .bottom) }
+                }
+                // A retained selection is not a request to jump when the chat opens.
+                .onChange(of: picked) {
+                    guard pin != nil, let picked else { return }
                     hidden = offset
                     proxy.scrollTo(picked, anchor: .center)
                 }
@@ -620,10 +627,10 @@ struct DesignChatPanel: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.12)))
     }
 
-    private func pinRow(id: String, number: Int, state: String, text: String, quote: Bool = false,
+    private func pinRow(id: String, number: Int, state: String, text: String, quote: Bool = false, chip: Bool = false,
                         frameId: String, trailing: AnyView? = nil) -> some View {
         Button { select(id, frameId) } label: {
-            if mapStyle {
+            if mapStyle || chip {
                 pinChip(number: number, state: state, text: text, quote: quote, frameId: frameId, trailing: trailing)
                     .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? WorkspaceTheme.selection : .clear))
             } else {
@@ -681,7 +688,8 @@ struct DesignChatPanel: View {
                 Spacer()
                 time(e.at)
             }
-            Text(e.text).font(.system(size: 11.5)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Markdown(e.text).markdownTheme(.assistantChat)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             ForEach(e.replies, id: \.commentId) { r in
                 if let ref = refs[r.commentId], r.status == "question" || r.note != nil {
                     let question = r.status == "question" && ref.state == "question"
@@ -699,12 +707,12 @@ struct DesignChatPanel: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "rectangle.on.rectangle").font(.system(size: 11)).foregroundStyle(.secondary)
-                ForEach(e.frames.prefix(2), id: \.self) { f in
-                    Button(store.frameName(path, f) ?? "Frame") { store.show(path: path, frameId: f) }
-                        .buttonStyle(.link).font(.system(size: 11, weight: .medium)).lineLimit(1).clickCursor()
-                }
-                Spacer(minLength: 0)
                 Text("\(e.count) edit\(e.count == 1 ? "" : "s")").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            ForEach(e.frames.prefix(2), id: \.self) { f in
+                Button(store.frameName(path, f) ?? "Frame") { store.show(path: path, frameId: f) }
+                    .buttonStyle(.link).font(.system(size: 11, weight: .medium))
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).clickCursor()
             }
             if let summary = e.summary {
                 Text("\(sessionTitle(e.sessionId)): \(summary)").font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2)
@@ -712,7 +720,8 @@ struct DesignChatPanel: View {
             ForEach(e.edited, id: \.self) { c in
                 if let ref = refs[c] {
                     pinRow(id: ref.id, number: ref.number, state: ref.state,
-                           text: ref.pin.text + (e.likely ? " (likely)" : ""), frameId: ref.pin.frameId)
+                           text: "", chip: true, frameId: ref.pin.frameId,
+                           trailing: e.likely ? AnyView(Text("likely").font(.caption).foregroundStyle(.secondary)) : nil)
                 }
             }
         }

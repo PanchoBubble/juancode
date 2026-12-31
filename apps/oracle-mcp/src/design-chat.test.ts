@@ -194,6 +194,8 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
       { id: textId, text: "Bold" },
       { sessionId: "s-1", pins: [b!] },
     );
+    // Start typing while the agent is still answering the preceding turn.
+    const typing = await saveDraft(fig, { text: "Thinking", pins: [] });
     await callDesignTool(
       fig,
       "set_fill",
@@ -224,7 +226,7 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
       replyTurn(fig, { turn: 1, text: "x", pins: [{ id: "nope", status: "addressed" }] }),
     ).rejects.toThrow(/no pin/);
 
-    await replyTurn(fig, {
+    const answer = await replyTurn(fig, {
       turn: 1,
       text: "Done, one question.",
       sessionId: "s-1",
@@ -250,6 +252,7 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
 
     // Answering the question quotes the pin: a reply on its thread, no new comment.
     const followUp = await saveDraft(fig, {
+      id: typing.id,
       text: "",
       pins: [
         {
@@ -263,6 +266,7 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
     });
     const sent = await sendTurn(fig, followUp.id, "s-1");
     expect(sent.entry.turn).toBe(2);
+    expect((await getChat(fig)).slice(-2).map((e) => e.id)).toEqual([answer.id, typing.id]);
     expect(sent.prompt).toContain(`follow-up on comment ${c}`);
     expect(await listFrameComments(fig, card)).toHaveLength(3);
     expect(
