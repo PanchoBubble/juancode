@@ -101,13 +101,6 @@ and line and links the session to the doc, plus a short skill. LikeC4's own MCP 
 LikeC4's command-line check cannot be used as it is: it fails whenever a view arranged by hand is
 missing a new box.
 
-## Its own tab, on shared parts
-
-The owner chose a separate tab. It should still share the code behind Designs: showing architecture docs
-through the same list, chat and web view costs about one session, while a second copy of those would cost
-3 or more and have to be maintained twice. A group inside the Designs list would have saved about half a
-session.
-
 ## What is reused and what is new
 
 | Part of Designs                             | For Architecture                                                                                                  |
@@ -142,17 +135,20 @@ None of these is approved to build yet.
 **First slice (about 5 sessions).** Done when the owner opens juancode's model, rearranges and edits it by
 hand, asks an agent for a change in the chat, and sees both survive a restart.
 
-1. juancode-mwep.2: the sidecar opens architecture folders and serves them through the design routes
-2. juancode-mwep.3: the canvas page, with views, zoom between levels and moving boxes
-3. juancode-mwep.4: the Architecture tab shows the docs, with list, canvas and chat
+1. juancode-mwep.2: **a real diagram in the tab**: a small model of juancode, view only, with zoom between
+   levels. A good point to look and decide whether to go on
+2. juancode-mwep.3: move boxes, and update live when files change
+3. juancode-mwep.4: the list of docs and the agent chat beside the diagram
 4. juancode-mwep.5: agents edit the files (check tool, chat instructions, skill)
 5. juancode-mwep.6: add, rename, connect and delete by hand
+
+After the first one, moving boxes (.3) and the list with chat (.4) can be built at the same time.
 
 **Then (3 to 4 sessions).**
 
 - juancode-mwep.7: comments attached to boxes and relations
 - juancode-mwep.8: approaches (compare, mark as chosen, merge)
-- juancode-mwep.10: juancode's own architecture as the first real model
+- juancode-mwep.10: complete juancode's own model
 - juancode-mwep.9: edit inside an approach by hand. Untested, so it starts with a short trial
 
 ## Risks
