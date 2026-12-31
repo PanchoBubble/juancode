@@ -6155,13 +6155,21 @@ final class AppModel {
     /// Each map member's seat, kept across relaunches (juancode-l4im.3).
     let mapSeats = MapSeatStore()
 
+    enum ActiveTotal: String {
+        case open = "Open", working = "Working"
+    }
+    var agentMapTotal: ActiveTotal?
+
     /// The sidebar's project filter on the map (juancode-l4im.27): a repo root, nil for All
     /// projects. Kept across launches; clears a stale persisted Oracle control-dir value.
     var agentMapProject: String? = {
         let stored = UserDefaults.standard.string(forKey: "agentMap.project")
         return stored.flatMap { MapProjects.isControlPath($0, controlDir: OraclePaths.controlDir) ? nil : $0 }
     }() {
-        didSet { UserDefaults.standard.set(agentMapProject, forKey: "agentMap.project") }
+        didSet {
+            agentMapTotal = nil
+            UserDefaults.standard.set(agentMapProject, forKey: "agentMap.project")
+        }
     }
 
     private var mapProjectDefault: String? { showingAgentMap ? agentMapProject : nil }

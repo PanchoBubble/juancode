@@ -1117,6 +1117,16 @@ struct AgentMapView: View {
         default: break
         }
         switch command {
+        case .showActive:
+            closePanel()
+            compactInboxOpen = false
+            model.savedOutputId = nil
+            // A selected terminal would otherwise pin its card outside the project filter.
+            if latest.toolRoom < AgentMapPanelWidth.singleColumnBelow || selected.flatMap(model.agentMapHiddenProject) != nil {
+                tuckSelected()
+            } else if panelWidth == .focus {
+                panelWidth = .work
+            }
         case .find: model.showingJumpPalette = true
         case let .go(hit): find(hit, f)
         case .needsYou:
@@ -1302,7 +1312,7 @@ struct AgentMapMinimap: View {
 
 /// What the View menu and routed shortcuts ask of the map's top bar (juancode-l4im.26).
 enum AgentMapCommand: Equatable {
-    case find, needsYou, inbox, prs, designs, tickets, assistant, brief
+    case showActive, find, needsYou, inbox, prs, designs, tickets, assistant, brief
     case design(String, String)
     case ticket(WorkspaceTicketKey)
     /// A ⌘K palette pick, travelled to on the map (juancode-l4im.63).

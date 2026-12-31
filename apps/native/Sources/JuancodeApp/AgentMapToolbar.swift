@@ -31,7 +31,17 @@ private struct AgentMapToolbarContent: View {
         HStack(spacing: 8) {
             Text("Agents at work").font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(AgentMapStyle.label).lineLimit(1).minimumScaleFactor(0.65)
-            MapProjectMenu()
+            if let total = model.agentMapTotal {
+                Button { model.agentMapTotal = nil } label: {
+                    HStack(spacing: 4) {
+                        Text(total.rawValue)
+                        Image(systemName: "xmark").font(.caption)
+                    }.modifier(MapToolbarChip(on: true, tint: total == .open ? WorkspaceTheme.accent : SidebarStyle.working))
+                }
+                .buttonStyle(.plain).fixedSize().clickCursor().help("Clear \(total.rawValue) filter")
+            } else {
+                MapProjectMenu()
+            }
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
                 row(compact: false)

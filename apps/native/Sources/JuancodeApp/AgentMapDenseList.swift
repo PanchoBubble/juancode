@@ -109,6 +109,9 @@ struct AgentMapDenseList: View {
                 page(lanes, size: geometry.size)
             }
         }
+        .onChange(of: model.agentMapCommand) { _, command in
+            if command == .showActive { past = nil }
+        }
         .onChange(of: lanes.active.count, initial: true) { _, count in activeCountChanged(count) }
         .font(.system(size: 11)).foregroundStyle(AgentMapStyle.label)
         .background(AgentMapStyle.canvas)
@@ -291,6 +294,12 @@ struct AgentMapDenseList: View {
                     project: needPastDetails ? card.sessions.lazy.compactMap { nonControlRoots[$0.id] }.first : nil,
                     createdAt: startedAt(card) ?? 0, watched: out.watched.contains(card.id),
                     updatedAt: activity, replies: replies, prs: prs, status: cardStatus))
+            }
+        }
+        if !unfiltered, let total = model.agentMapTotal {
+            let live = model.mapStore.liveSessionIds
+            out.active = out.active.filter { card in
+                card.sessions.contains { live.contains($0.id) && (total == .open || model.activity($0.id) == .busy) }
             }
         }
         out.active = DenseMapList.activeOrder(
@@ -602,7 +611,7 @@ struct AgentMapDenseList: View {
     // MARK: Active rows
 
     private func reorder(_ source: String, onto target: String, in shown: Lanes) {
-        let full = model.agentMapProject == nil ? shown : lanes(unfiltered: true)
+        let full = model.agentMapProject == nil && model.agentMapTotal == nil ? shown : lanes(unfiltered: true)
         let order = DenseMapList.movingActive(
             source, onto: target, active: full.active, visible: Set(shown.active.map(\.id)),
             watched: full.watched, order: DenseMapList.decodeWatched(orderRaw), chains: model.chains)

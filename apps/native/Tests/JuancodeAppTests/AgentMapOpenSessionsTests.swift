@@ -74,7 +74,7 @@ import Testing
         let host = NSHostingView(rootView: VStack(spacing: 0) {
             AgentMapToolbar()
             AgentMapView()
-        }.environment(app).environment(\.colorScheme, .dark).background(AgentMapStyle.canvas))
+        }.environment(app).environment(OracleModel(app: app)).environment(\.colorScheme, .dark).background(AgentMapStyle.canvas))
         window.contentView = host
         window.orderBack(nil)
         defer { window.close() }
@@ -96,6 +96,11 @@ import Testing
                     .write(to: URL(fileURLWithPath: path).appendingPathComponent("toolbar-\(width).png"))
             }
         }
+        // At single-column width a rail total must uncover the list without killing the terminal.
+        app.filterActive(total: .open)
+        await Nap.ms(250)
+        #expect(app.agentMapLastSession == nil)
+        #expect(app.agentMapTotal == .open)
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }
 

@@ -3,6 +3,18 @@ import JuancodeCore
 import JuancodeServices
 
 extension AppModel {
+    func filterActive(project: String) {
+        agentMapProject = agentMapProject == project ? nil : project
+        agentMap(.showActive)
+    }
+
+    func filterActive(total: ActiveTotal) {
+        let clear = agentMapTotal == total
+        agentMapProject = nil
+        if !clear { agentMapTotal = total }
+        agentMap(.showActive)
+    }
+
     /// The project a cwd groups under: git's worktree→repo map, else the
     /// `<repo>-worktrees/<name>` heuristic, tried on the cwd and then each parent, so
     /// a session in a worktree's subfolder (`slot-02/apps/native`) joins its repo.
@@ -41,7 +53,7 @@ extension AppModel {
 /// The projects sidebar collapsed to a 56pt icon rail (juancode-jx9m.13,
 /// designs/sidebar-collapsed-history-status.fig "Collapsed sidebar / A"): open and
 /// working totals, a tile per open project with the header's two counts below
-/// it, then Assistant. Any tile brings the sidebar back.
+/// it, then Assistant.
 struct CollapsedSidebarRail: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -57,9 +69,9 @@ struct CollapsedSidebarRail: View {
             .help("Expand Sidebar")
             .accessibilityLabel("Expand Sidebar")
             hairline
-            HStack(spacing: 8) {
-                total(layout.open, WorkspaceTheme.accent, help: "Open sessions across every project")
-                total(layout.working, SidebarStyle.working, help: "Sessions working right now")
+            HStack(spacing: 2) {
+                total(.open, layout.open, WorkspaceTheme.accent)
+                total(.working, layout.working, SidebarStyle.working)
             }
             .lineLimit(1).minimumScaleFactor(0.7)
             .frame(width: 52, height: 22)
@@ -90,26 +102,26 @@ struct CollapsedSidebarRail: View {
         Rectangle().fill(SidebarStyle.columnDivider).frame(width: 28, height: 1).padding(.vertical, 2)
     }
 
-    private func total(_ count: Int, _ color: Color, help: String) -> some View {
-        Text("\(count)").font(.system(size: 13, weight: .bold).monospacedDigit())
-            .foregroundStyle(color)
-            .help("\(count) · \(help)")
-            .accessibilityLabel("\(count) · \(help)")
-    }
-
-    /// The project the window is on: the map's focused project, else the open session's.
-    private var currentProject: String? {
-        if model.showingAgentMap, case let .project(root)? = model.agentMapFocusScope { return root }
-        guard let id = model.currentSessionId, let cwd = model.liveSession(id)?.meta.cwd
-        else { return nil }
-        return model.sidebarProjectKey(cwd)
+    private func total(_ filter: AppModel.ActiveTotal, _ count: Int, _ color: Color) -> some View {
+        let selected = model.agentMapTotal == filter
+        return Button { model.filterActive(total: filter) } label: {
+            Text("\(count)").font(.system(size: 13, weight: .bold).monospacedDigit())
+                .foregroundStyle(color)
+                .frame(width: 25, height: 22)
+                .background(selected ? color.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .help(selected ? "Clear filter" : "Show \(filter.rawValue.lowercased()) sessions across all projects")
+        .accessibilityLabel("\(count) \(filter.rawValue.lowercased()) sessions")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func projectTile(_ tile: CollapsedRail.Tile) -> some View {
-        ProjectIcon(tile: tile, current: currentProject == tile.project) {
-            model.projectsSidebarVisible = true
-            _ = model.pickOnAgentMap(.project(tile.project))
+        let selected = model.agentMapProject == tile.project
+        return ProjectIcon(tile: tile, current: selected) {
+            model.filterActive(project: tile.project)
         }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func badge(_ count: Int, fill: Color, ink: Color) -> some View {
