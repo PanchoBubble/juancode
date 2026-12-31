@@ -136,6 +136,7 @@ import { registerReviewTools } from "./review-tools.ts";
 import { closeDesignRooms } from "./design.ts";
 import { serveDesignRooms } from "./design-room-socket.ts";
 import { registerDesignRoutes, registerDesignTools } from "./design-tools.ts";
+import { registerArchitectureRoutes } from "./architecture.ts";
 import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
 import { registerSourceTools } from "./assistant-source-tools.ts";
@@ -855,6 +856,7 @@ app.use(remoteAuth(pairingToken));
 registerAssistantRoutes(app, assistantService, pairingToken, undefined, trustGate);
 app.use(express.json());
 registerDesignRoutes(app);
+registerArchitectureRoutes(app);
 registerWorkspaceRoutes(app);
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.once(signal, () => {

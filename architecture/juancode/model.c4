@@ -1,0 +1,58 @@
+specification {
+  element person
+  element system
+  element container
+  element component
+}
+
+model {
+  owner = person 'Owner' 'Runs agents on the Mac and steers them from a phone'
+
+  juancode = system 'juancode' 'Native harness for the real claude, codex and opencode CLIs' {
+    app = container 'Native app' 'The macOS shell; relays :4280 to the daemon and to remote clients' {
+      technology 'Swift, SwiftUI'
+    }
+    daemon = container 'juancoded' 'Owns the ptys, the VT grid, the session store and the PR watch list; outlives the app' {
+      technology 'Rust'
+    }
+    sidecar = container 'Oracle sidecar' 'MCP tools, phone console, designs and architecture for the app' {
+      technology 'Node, TypeScript'
+
+      mcp = component 'MCP server' 'Issues, dispatch, sessions, chains, designs'
+      events = component 'Session events' 'One long-lived WebSocket to the app, fanned out in process'
+      bridge = component 'Telegram bridge' 'Pings when a session needs input and routes replies to its pty'
+      recall = component 'Session recall' 'Full-text index over past transcripts'
+      pages = component 'Canvas pages' 'Serves the design and architecture pages and their data'
+    }
+  }
+
+  agents = system 'Agent CLIs' 'claude, codex, opencode, run unmodified with the owner\'s environment'
+  telegram = system 'Telegram' 'Notifications and remote steering'
+
+  owner -> juancode.app 'Works in'
+  owner -> telegram 'Reads pings and replies on'
+  juancode.app -> juancode.daemon 'Sends input, reads output' 'WebSocket'
+  juancode.app -> juancode.sidecar.pages 'Shows designs and architecture' 'HTTP :4281'
+  juancode.daemon -> agents 'Spawns in a pseudo-terminal'
+  agents -> juancode.sidecar.mcp 'Calls tools' 'MCP'
+  juancode.sidecar.events -> juancode.app 'Follows sessions' 'WebSocket :4280'
+  juancode.sidecar.bridge -> juancode.sidecar.events 'Listens to'
+  juancode.sidecar.bridge -> telegram 'Pings and receives replies'
+  juancode.sidecar.mcp -> juancode.sidecar.events 'Acts on sessions through'
+  juancode.sidecar.mcp -> juancode.sidecar.recall 'Searches'
+}
+
+views {
+  view index {
+    title 'juancode in context'
+    include *
+  }
+  view containers of juancode {
+    title 'juancode: containers'
+    include *
+  }
+  view sidecar of juancode.sidecar {
+    title 'Oracle sidecar: components'
+    include *
+  }
+}

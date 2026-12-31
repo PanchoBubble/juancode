@@ -831,12 +831,7 @@ struct AgentMapView: View {
             WorkspaceAssistantDestination(showsInbox: false, close: closePanel)
         case .designs: designsPanel(f)
         case .architecture:
-            VStack(spacing: 0) {
-                tabs(.architecture)
-                Text("This project has no architecture diagrams yet.")
-                    .foregroundStyle(WorkspaceTheme.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }.background(WorkspaceTheme.panel)
+            ArchitecturePanel(tabs: tabs(.architecture))
         case .tickets:
             if let host = model.coreSelection.remoteHost {
                 // Beads are read from this Mac's disk; on a remote host they would be the wrong Mac's.

@@ -18,6 +18,15 @@ import Testing
         #expect(url.query(percentEncoded: true) == "path=/tmp/a%20b%2Bc%26d.fig&frame=1:2")
     }
 
+    @Test func eachWebViewMayLoadOnlyItsOwnPage() {
+        let architecture = DesignCanvasPage.architecture(base: page.base)
+        let url = architecture.url(doc: "/tmp/architecture/a/model.c4", frame: "")
+        #expect(url.path == "/architecture/canvas")
+        #expect(architecture.allows(url, mainFrame: true))
+        #expect(!page.allows(url, mainFrame: true))
+        #expect(!architecture.allows(page.url(doc: "/tmp/a.fig", frame: ""), mainFrame: true))
+    }
+
     /// The page's messages (apps/design-canvas/src/marks.ts): a new pin must not be lost in decoding.
     @Test func aPinFromThePageDecodes() {
         let at: [String: Any] = ["x": 3.0, "y": 4.0]

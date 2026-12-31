@@ -20,6 +20,7 @@
     "@open-pencil/collab": "0.19.0",
     "@open-pencil/core": "0.19.0",
     "express": "^5.2.1",
+    "likec4": "1.62.0",
     "ws": "^8.18.0",
     "zod": "^3.24.1"
   },

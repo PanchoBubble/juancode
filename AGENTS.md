@@ -34,7 +34,11 @@ for it.
 - **`apps/design-canvas`**: the live design canvas page (Vue + OpenPencil's editor), built by
   `scripts/build-canvas.sh` on launch and served by the sidecar at `/designs/canvas/`; the app shows it in a
   `WKWebView` (`DesignCanvasHost.swift`).
-- pnpm workspaces, Node ≥ 22 (for the sidecar only; the native app builds with SwiftPM).
+- **`apps/architecture-canvas`**: the Architecture tab's page (React + LikeC4) drawing a project's
+  `architecture/<topic>/model.c4`, built by the same script and served at `/architecture/canvas/`
+  (`apps/oracle-mcp/src/architecture.ts`, `ArchitecturePanel.swift`). LikeC4 runs
+  `likec4.config.ts`/`.js`, so the sidecar refuses folders holding one; keep it that way.
+- pnpm workspaces, Node ≥ 22.24 (for the sidecar only; the native app builds with SwiftPM).
 
 ## Architecture (one paragraph)
 

@@ -25,7 +25,7 @@ help: ## Show this help
 		| sed -e 's/:.*## /\t/' \
 		| awk -F'\t' '{ printf "  \033[1m%-10s\033[0m %s\n", $$1, $$2 }'
 	@echo
-	@echo "  Requires: Swift 6 toolchain (Xcode 16+), Node >= 22, pnpm, and"
+	@echo "  Requires: Swift 6 toolchain (Xcode 16+), Node >= 22.24, pnpm, and"
 	@echo "  \`claude\` and/or \`codex\` on PATH and signed in."
 	@echo "  Override the build config with CONFIG=debug|release (default: $(CONFIG))."
 

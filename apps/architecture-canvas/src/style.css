@@ -1,0 +1,57 @@
+:root {
+  color-scheme: dark;
+  font:
+    13px system-ui,
+    sans-serif;
+  background: #1e1e1e;
+  color: #ddd;
+}
+body {
+  margin: 0;
+}
+#root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+nav {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid #333;
+}
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+button:hover:enabled,
+button[aria-current] {
+  background: #333;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+main {
+  flex: 1;
+  min-height: 0;
+}
+main > * {
+  width: 100%;
+  height: 100%;
+}
+p,
+section {
+  padding: 16px;
+}
+h1 {
+  font-size: 15px;
+}
+pre {
+  white-space: pre-wrap;
+}

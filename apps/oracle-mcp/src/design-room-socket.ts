@@ -70,8 +70,13 @@ export function registerCanvasRoutes(app: Express): void {
     if (!face) return void res.status(404).json({ error: `no font ${family} ${style}` });
     res.type("application/octet-stream").send(Buffer.from(face));
   });
+  serveCanvasPage(app, "/designs/canvas", CANVAS_PAGE);
+}
+
+/** A built canvas page, allowed to reach nothing but this sidecar. */
+export function serveCanvasPage(app: Express, mount: string, dist: string): void {
   app.use(
-    "/designs/canvas",
+    mount,
     (req, res, next) => {
       const { host } = req.headers;
       res.set(
@@ -82,6 +87,6 @@ export function registerCanvasRoutes(app: Express): void {
       );
       next();
     },
-    express.static(CANVAS_PAGE),
+    express.static(dist),
   );
 }

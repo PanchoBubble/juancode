@@ -5,7 +5,7 @@
   "description": "A native macOS app (plus a Telegram/phone sidecar) for running real Claude Code and Codex CLI sessions, with your MCPs intact.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.24"
   },
   "packageManager": "pnpm@10.24.0",
   "scripts": {

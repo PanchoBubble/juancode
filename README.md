@@ -29,7 +29,7 @@ servers).
 
 - macOS with Xcode 16+ / Swift 6 (for the native app)
 - A Rust toolchain via [rustup](https://rustup.rs) (for the `juancoded` core)
-- Node ≥ 22 (pinned in `.nvmrc`) + [pnpm](https://pnpm.io) — for the sidecar
+- Node ≥ 22.24 (pinned in `.nvmrc`) + [pnpm](https://pnpm.io) — for the sidecar
 - `claude`, `codex` and/or `opencode` installed and authenticated on your PATH
 
 ## Quick start

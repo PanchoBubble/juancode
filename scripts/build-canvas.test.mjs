@@ -16,6 +16,7 @@ function canvasRoot() {
   };
   put("apps/design-canvas/package.json", "{}");
   put("apps/design-canvas/src/app.ts", "one");
+  put("apps/architecture-canvas/package.json", "{}");
   put("apps/oracle-mcp/src/design-room-frame.ts", "frame");
   put("tsconfig.base.json", "{}");
   put("pnpm-lock.yaml", "lock");
@@ -23,7 +24,7 @@ function canvasRoot() {
   const build = (ok = true) => {
     writeFileSync(
       join(root, "bin/pnpm"),
-      `#!/bin/sh\necho x >>"${root}/builds"\nmkdir -p dist-new\n${ok ? "touch dist-new/index.html" : "echo broken; exit 1"}\n`,
+      `#!/bin/sh\necho x >>"${root}/builds-$(basename "$PWD")"\nmkdir -p dist-new\n${ok ? "touch dist-new/index.html" : "echo broken; exit 1"}\n`,
       { mode: 0o755 },
     );
     // Throws when the script fails, which would be a launch that did not happen.
@@ -33,7 +34,8 @@ function canvasRoot() {
     });
   };
   const has = (path) => existsSync(join(root, "apps/design-canvas", path));
-  const builds = () => readFileSync(join(root, "builds"), "utf8").length / 2;
+  const builds = (page = "design-canvas") =>
+    readFileSync(join(root, `builds-${page}`), "utf8").length / 2;
   return { root, put, build, has, builds };
 }
 
@@ -44,6 +46,7 @@ describe("scripts/build-canvas.sh", () => {
       c.build();
       c.build();
       assert.equal(c.builds(), 1);
+      assert.equal(c.builds("architecture-canvas"), 1);
       for (const path of [
         "apps/design-canvas/src/app.ts",
         "apps/oracle-mcp/src/design-room-frame.ts",
@@ -55,6 +58,8 @@ describe("scripts/build-canvas.sh", () => {
         assert.equal(c.builds(), before + 1, path);
       }
       assert.ok(c.has("dist/index.html") && !c.has("dist-error.log") && !c.has("dist-new"));
+      // The other page was rebuilt for the lockfile only.
+      assert.equal(c.builds("architecture-canvas"), 2);
     } finally {
       rmSync(c.root, { recursive: true, force: true });
     }

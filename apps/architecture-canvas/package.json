@@ -1,0 +1,23 @@
+{
+  "name": "@juancode/architecture-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Architecture tab's diagram page (LikeC4's React diagram) the native app shows in a web view; the sidecar serves its build at /architecture/canvas/.",
+  "scripts": {
+    "build": "vite build --logLevel error",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "likec4": "1.62.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^5.7.2",
+    "vite": "^8.4.2"
+  }
+}

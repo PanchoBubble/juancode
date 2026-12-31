@@ -55,11 +55,13 @@ enum DesignCanvasEvent: Equatable {
 /// The page's address: the only place the web view may go or take messages from.
 struct DesignCanvasPage: Equatable {
     let base: URL
-    static let path = "/designs/canvas/"
+    var path = "/designs/canvas/"
+
+    static func architecture(base: URL) -> DesignCanvasPage { .init(base: base, path: "/architecture/canvas/") }
 
     func url(doc: String, frame: String) -> URL {
         var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
-        c.path = Self.path
+        c.path = path
         c.queryItems = [URLQueryItem(name: "path", value: doc), URLQueryItem(name: "frame", value: frame)]
         // URLSearchParams reads a bare "+" as a space.
         c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
@@ -68,7 +70,7 @@ struct DesignCanvasPage: Equatable {
 
     func allows(_ url: URL?, mainFrame: Bool) -> Bool {
         guard mainFrame, let url else { return false }
-        return isOrigin(url.scheme, url.host, url.port) && url.path(percentEncoded: false) == Self.path
+        return isOrigin(url.scheme, url.host, url.port) && url.path(percentEncoded: false) == path
     }
 
     /// WebKit reports a default port as 0 in a security origin, and leaves it out of a URL.
@@ -196,7 +198,7 @@ final class DesignCanvasHost: NSObject, WKNavigationDelegate, WKScriptMessageHan
         web.busy = false
         crashes += 1
         guard crashes <= Self.maxCrashes else {
-            return onProblem("The canvas stopped \(crashes) times, most likely out of memory. Switch to Pictures for this design.")
+            return onProblem("The canvas stopped \(crashes) times, most likely out of memory.\(page == DesignCanvasPage(base: page.base) ? " Switch to Pictures for this design." : "")")
         }
         ready = false
         web.reload()
