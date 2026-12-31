@@ -1,7 +1,7 @@
 // Durable author attribution and session history; edits never change the author.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 export const designSessionsPath = () =>
   process.env.JUANCODE_DESIGN_SESSIONS_FILE || join(homedir(), ".juancode", "design-sessions.json");
@@ -69,6 +69,21 @@ export function sessionDocs(sessionId: string): string[] {
     .sort();
 }
 
+/** Where a worktree's design lands: the same file under the main checkout's `designs/`. */
+function mainCheckoutCopy(path: string): string | undefined {
+  const at = path.lastIndexOf(`${sep}designs${sep}`);
+  if (at < 0) return;
+  const root = path.slice(0, at);
+  let pointer: string;
+  try {
+    pointer = readFileSync(join(root, ".git"), "utf8");
+  } catch {
+    return; // a main checkout (`.git` is a directory), or no repo
+  }
+  const main = /^gitdir:\s*(.+?)\/\.git\/worktrees\//m.exec(pointer)?.[1];
+  return main ? join(resolve(root, main), relative(root, path)) : undefined;
+}
+
 /** Atomic save before publishing in memory; failures are reported to the caller. */
 export function linkDocSession(
   path: string,
@@ -78,16 +93,19 @@ export function linkDocSession(
 ): void {
   if (!sessionId.trim()) throw new Error("sessionId required");
   const key = resolve(path);
-  const map = load();
-  const record = map.get(key);
-  const ids = record?.ids ?? [];
-  const next = new Map(map);
-  next.set(key, {
-    ids: [...new Set([...ids, sessionId])],
-    author: record?.author ?? (explicit ? undefined : (evidence ?? sessionId)),
-    recipient: explicit ? sessionId : record?.recipient,
-    legacy: record?.legacy,
-  });
+  const next = new Map(load());
+  // Linked while the worktree still exists, so the landed file has its session even after the
+  // worktree and session are gone. An existing link there keeps its author and recipient.
+  const landed = explicit ? undefined : mainCheckoutCopy(key);
+  for (const target of landed ? [key, landed] : [key]) {
+    const record = next.get(target);
+    next.set(target, {
+      ids: [...new Set([...(record?.ids ?? []), sessionId])],
+      author: record?.author ?? (explicit ? undefined : (evidence ?? sessionId)),
+      recipient: explicit ? sessionId : record?.recipient,
+      legacy: record?.legacy,
+    });
+  }
   const file = designSessionsPath();
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(`${file}.tmp`, JSON.stringify(Object.fromEntries(next), null, 2));

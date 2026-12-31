@@ -153,7 +153,8 @@ struct DesignList: View {
         let mineCount = mine.values.reduce(0) { $0 + $1.count }
         let mineUnseen = store.seenState.unseenCount(in: mine)
         let allCount = scoped.values.reduce(0) { $0 + $1.count }
-        let all = mapSessions == nil || (allProjects ?? (mineCount == 0 || (mineUnseen == 0 && store.seenState.unseenCount(in: scoped) > 0)))
+        // Default to every project when this map's scope would hide something to review.
+        let all = mapSessions == nil || (allProjects ?? (mineCount == 0 || store.seenState.unseenCount(in: scoped) > mineUnseen))
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let docs = (all ? scoped : mine).mapValues { docs in
             docs.filter { doc in

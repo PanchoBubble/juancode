@@ -74,7 +74,7 @@ final class DesignsStore {
     /// Each doc's last design tool run by a session, read-only or not: the chat's working row
     /// (juancode-jx9m.10). Activity events land only here.
     private(set) var lastActivity: [String: DesignEvent] = [:]
-    /// Whether the sidecar's event stream is connected; the poll stops listing while it is.
+    /// Whether the sidecar's event stream is connected; the poll lists less often while it is.
     private(set) var streaming = false
     /// Why the live canvas cannot be used (its page did not build, the sidecar is away), or nil.
     private(set) var canvasProblem: String? = "Checking the live canvas…"
@@ -182,8 +182,9 @@ final class DesignsStore {
 
     /// Polls every project's doc list until cancelled. A list is a readdir + stat on the
     /// sidecar; a doc's frames are refetched only when its `mtimeMs` moved (juancode-g6gr).
-    /// Edits and new docs arrive pushed (`listen`); the poll lists only while that stream is
-    /// down, plus once per (re)connect or project change, which `lastRefresh` = distantPast asks for.
+    /// Edits and new docs arrive pushed (`listen`), but a doc that lands through git publishes no
+    /// event, so the poll still lists slowly while the stream is up (juancode-md4k), fast while it
+    /// is down, and at once on a (re)connect or project change (`lastRefresh` = distantPast).
     func poll(projects: [String]) async {
         #if DEBUG
         if usingFixture { return }
@@ -194,7 +195,7 @@ final class DesignsStore {
         }
         if stream == nil { stream = Task { [weak self] in await self?.listen() } }
         while !Task.isCancelled {
-            if lastRefresh == .distantPast || (!streaming && Date().timeIntervalSince(lastRefresh) >= 2.5) {
+            if Date().timeIntervalSince(lastRefresh) >= (streaming ? 10 : 2.5) {
                 lastRefresh = Date()
                 await refresh(projects)
             }

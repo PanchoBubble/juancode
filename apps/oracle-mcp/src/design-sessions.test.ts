@@ -93,6 +93,22 @@ describe("design doc → session links", () => {
     expect(docSession("/p/a.fig", "author")).toBe("author");
     expect(docSessions("/p/a.fig")).toEqual(["editor", "author", "explicit"]);
   });
+  it("carries a worktree edit's link to the copy that lands in the main checkout", () => {
+    const main = join(dir, "repo");
+    const tree = join(dir, "repo-worktrees", "slot-1");
+    mkdirSync(join(tree, "designs"), { recursive: true });
+    writeFileSync(join(tree, ".git"), `gitdir: ${main}/.git/worktrees/slot-1\n`);
+    linkDocSession(join(tree, "designs", "a.fig"), "drawer");
+    linkDocSession(join(main, "designs", "b.fig"), "owner-side");
+    linkDocSession(join(main, "designs", "b.fig"), "picked", true);
+    linkDocSession(join(tree, "designs", "b.fig"), "older-worktree");
+    rmSync(tree, { recursive: true }); // swept before the owner looks
+    resetDocSessionsForTest();
+    expect(docSession(join(main, "designs", "a.fig"))).toBe("drawer");
+    expect(docSessions(join(main, "designs", "a.fig"))).toEqual(["drawer"]);
+    expect(docSession(join(main, "designs", "b.fig"))).toBe("owner-side");
+    expect(docRecipient(join(main, "designs", "b.fig"))).toBe("picked");
+  });
   it("reports save failures without publishing unsaved associations", () => {
     linkDocSession("/p/a.fig", "s1");
     mkdirSync(`${process.env.JUANCODE_DESIGN_SESSIONS_FILE!}.tmp`);
