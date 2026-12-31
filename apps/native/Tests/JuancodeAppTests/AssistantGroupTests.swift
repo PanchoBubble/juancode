@@ -435,8 +435,10 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
     func enforceSessionCap(projectKey: (String) -> String, keepIds: Set<String>) {}
     func performMaintenance() throws -> GRDBStore.MaintenanceReport { throw Refused() }
     let queued = OSAllocatedUnfairLock<[String]>(initialState: [])
+    let queuedTexts = OSAllocatedUnfairLock<[String]>(initialState: [])
     func queueMessage(_ sessionId: String, text: String) -> QueuedMessage {
         queued.withLock { $0.append(sessionId) }
+        queuedTexts.withLock { $0.append(text) }
         return QueuedMessage(text: text)
     }
     func queuedMessages(_ sessionId: String) -> [QueuedMessage] { queueRows.withLock { $0 } }

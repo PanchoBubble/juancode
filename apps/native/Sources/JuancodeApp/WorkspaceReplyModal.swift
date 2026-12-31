@@ -23,6 +23,7 @@ struct WorkspaceReplyModal: View {
     @State private var details: WorkspaceDecisionClient.Details?
     @State private var error: String?
     @State private var sending = false
+    @State private var saveNote = false
     @FocusState private var focused: Bool
 
     private var project: String? { model.sessions.first { $0.id == question.source.sessionId }?.cwd }
@@ -113,6 +114,7 @@ struct WorkspaceReplyModal: View {
                     .disabled(sending)
                     .help("Ignore this question without replying")
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    SaveNoteToggle(asker: question.source.sessionId, isOn: $saveNote).disabled(sending)
                     Button(sending ? "Recording…" : "Reply") { send() }
                         .keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(WorkspaceButtonStyle(role: .primary))
@@ -173,9 +175,10 @@ struct WorkspaceReplyModal: View {
         Task {
             do {
                 if isWorkspace {
-                    try await WorkspaceDecisionClient().reply(id: question.id, project: project, answer: answer)
+                    try await WorkspaceDecisionClient().reply(id: question.id, project: project,
+                        answer: model.replyText(answer, to: question.source.sessionId, saveNote: saveNote))
                 } else {
-                    try await model.answerQuestion(question, answer)
+                    try await model.answerQuestion(question, answer, saveNote: saveNote)
                 }
                 replies.finish(question.id, recorded: true)
                 dismiss()

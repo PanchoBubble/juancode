@@ -42,6 +42,22 @@ public struct ChainNoteAttachment: Codable, Sendable, Equatable, Hashable {
 public enum ChainNotes {
     public static let maxChars = 8000
 
+    /// A reply to a question, plus the request to keep the agent's response as a note in
+    /// `chainId`. Unchanged with no chain. Deterministic: the daemon treats a repeated close
+    /// as the same answer only when the text is identical.
+    public static func replyText(_ answer: String, savingTo chainId: String?) -> String {
+        guard let chainId else { return answer }
+        return answer + """
+
+
+        [The owner asked to keep your response to this message. Besides replying here, post that \
+        response with the chain_note tool: chain "\(chainId)", fromSessionId your own session id, \
+        kind "note". Start the note with the owner's question, then the full answer, at most \
+        \(maxChars) characters. Without the tool, POST the same fields plus text to \
+        http://127.0.0.1:4281/api/chain-notes. Post one note, for this message only.]
+        """
+    }
+
     public static func directory() -> URL {
         if let dir = ProcessInfo.processInfo.environment["JUANCODE_CHAIN_NOTES_DIR"], !dir.isEmpty {
             return URL(fileURLWithPath: dir)

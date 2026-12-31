@@ -351,6 +351,9 @@ private struct QuestionReply {
     var reportOpen = false
     var sending = false
     var failure: String?
+    /// The `askedAt` of the question "save as a note" was checked for. A later prose question
+    /// reuses the id, so a plain flag would carry over to it.
+    var saveNoteFor: Int?
 }
 
 struct ProseReplySheet: View {
@@ -539,6 +542,14 @@ private struct ChainQuestionDetail: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+            if question.takesNote {
+                SaveNoteToggle(asker: question.sessionId, isOn: Binding(
+                    get: { reply.saveNoteFor == question.askedAt },
+                    set: { reply.saveNoteFor = $0 ? question.askedAt : nil }))
+                    .font(.caption)
+                    .disabled(reply.sending)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
             HStack(spacing: 10) {
                 Group {
                     if docked || combined.isEmpty {
@@ -611,20 +622,22 @@ private struct ChainQuestionDetail: View {
     private func send() {
         let answer = question.combine(answers)
         guard !reply.sending, !answer.isEmpty else { return }
+        let saveNote = reply.saveNoteFor == question.askedAt
         reply.sending = true
         reply.failure = nil
         Task {
             defer { reply.sending = false }
             do {
                 switch question.source {
-                case let .handoff(handoff): try await model.answerQuestion(handoff, answer)
-                case .prose: if let id = question.sessionId { try await model.answerProseQuestion(id, answer) }
+                case let .handoff(handoff): try await model.answerQuestion(handoff, answer, saveNote: saveNote)
+                case .prose: if let id = question.sessionId { try await model.answerProseQuestion(id, answer, saveNote: saveNote) }
                 case let .terminal(prompt):
                     if let id = question.sessionId, let choice = reply.cards.first?.choice {
                         try await model.answerTerminalPrompt(id, prompt, option: choice)
                     }
                 }
                 reply.cards = Array(repeating: CardAnswer(), count: question.asks.count)
+                reply.saveNoteFor = nil
             } catch {
                 reply.failure = error.localizedDescription
             }

@@ -5938,13 +5938,19 @@ final class AppModel {
 
     /// Answer a prose question by sending the reply into the asking session. Throws, with
     /// the question left open, when the reply could not reach the session now.
-    func answerProseQuestion(_ sessionId: String, _ answer: String) async throws {
+    func answerProseQuestion(_ sessionId: String, _ answer: String, saveNote: Bool = false) async throws {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if let reason = await replyBlocker(sessionId) { throw ReplyBlocked(message: reason) }
-        _ = try await core.queueMessageConfirmed(sessionId, text: text)
+        _ = try await core.queueMessageConfirmed(sessionId, text: replyText(text, to: sessionId, saveNote: saveNote))
         liveSession(sessionId)?.kickQueue()
         detectedProseQuestions[sessionId] = nil
+    }
+
+    /// What a reply to `asker` sends. Applied only at the moment of sending, so drafts and
+    /// receipts keep the owner's own words.
+    func replyText(_ answer: String, to asker: String?, saveNote: Bool) -> String {
+        ChainNotes.replyText(answer, savingTo: saveNote ? asker.flatMap { chain(forSession: $0)?.id } : nil)
     }
 
     struct ReplyBlocked: LocalizedError {
@@ -6063,14 +6069,14 @@ final class AppModel {
     /// Answer a question: the daemon closes it and queues the answer to the asker, once,
     /// however many surfaces (this inbox, a Telegram reply) answer it. Throws the core's
     /// refusal so the card can show it; the question stays open until the core confirms.
-    func answerQuestion(_ question: ChainHandoff, _ answer: String) async throws {
+    func answerQuestion(_ question: ChainHandoff, _ answer: String, saveNote: Bool = false) async throws {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard question.isQuestion, !text.isEmpty else { return }
         // The daemon queues the answer only to a running asker, so wake it before closing.
         if let asker = question.source.sessionId, let reason = await replyBlocker(asker) {
             throw ReplyBlocked(message: reason)
         }
-        try await core.closeHandoff(question.id, reason: text)
+        try await core.closeHandoff(question.id, reason: replyText(text, to: question.source.sessionId, saveNote: saveNote))
     }
 
     private func subscribeHandoffsMirror() {

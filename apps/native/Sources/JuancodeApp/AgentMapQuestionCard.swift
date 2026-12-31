@@ -103,6 +103,7 @@ struct AgentMapQuestionDraft: Equatable, Sendable {
     var selectedOption: Int? = nil
     var sending: Bool = false
     var error: String? = nil
+    var saveNote = false
 
     var trimmedText: String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -151,6 +152,12 @@ struct AgentMapQuestionStore: Equatable, Sendable {
         d.text = text
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         d.selectedOption = options.firstIndex(of: trimmed)
+        drafts[id] = d
+    }
+
+    mutating func setSaveNote(_ on: Bool, for id: String) {
+        var d = draft(for: id)
+        d.saveNote = on
         drafts[id] = d
     }
 
@@ -273,6 +280,12 @@ struct AgentMapQuestionCard: View {
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.12)))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.red.opacity(0.35)))
             }
+
+            SaveNoteToggle(asker: question.sessionId, isOn: Binding(
+                get: { store.draft(for: question.id).saveNote },
+                set: { store.setSaveNote($0, for: question.id) }))
+                .font(.system(size: 11)).foregroundStyle(AgentMapStyle.label)
+                .disabled(draft.sending)
 
             Actions(open: openTerminal, ignore: { model.ignoreQuestion(question) }, sending: draft.sending) {
                 Button { send(question) } label: {
@@ -572,13 +585,14 @@ struct AgentMapQuestionCard: View {
 
     private func send(_ question: AgentMapQuestion) {
         guard let payload = store.beginSend(for: question.id) else { return }
+        let saveNote = store.draft(for: question.id).saveNote
         Task {
             do {
                 switch question.kind {
                 case let .handoff(handoff):
-                    try await model.answerQuestion(handoff, payload)
+                    try await model.answerQuestion(handoff, payload, saveNote: saveNote)
                 case let .prose(sessionId, _):
-                    try await model.answerProseQuestion(sessionId, payload)
+                    try await model.answerProseQuestion(sessionId, payload, saveNote: saveNote)
                 }
                 let stillOpen = AgentMapQuestion.openIds(
                     handoffs: model.assistantQuestions,

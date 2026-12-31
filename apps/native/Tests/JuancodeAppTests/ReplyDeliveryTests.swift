@@ -23,6 +23,28 @@ import JuancodeCore
         #expect(core.queued.withLock { $0 } == ["s"])
     }
 
+    /// juancode-q5kn.2: the note request is appended only when asked for, and only in a chain.
+    @Test func aReplyAsksForANoteOnlyWhenTheOptionIsOn() async throws {
+        _ = NSApplication.shared
+        let chain = Chain(slug: "c", name: "Restore", members: [.init(kind: .session, ref: "s")])
+        let core = FakeOracleCore([meta("s"), meta("loose")], liveIds: ["s", "loose"], chains: [chain],
+                                  capabilities: ["chains"])
+        let app = AppModel(core: core)
+        for _ in 0..<100 where app.chains["c"] == nil { await Nap.ms(10) }
+        let id = try #require(app.chains["c"]?.id)
+        app.activities = ["s": .idle, "loose": .idle]
+        try await app.answerProseQuestion("s", "why?")
+        try await app.answerProseQuestion("s", "why?", saveNote: true)
+        try await app.answerProseQuestion("loose", "why?", saveNote: true)
+        let texts = core.queuedTexts.withLock { $0 }
+        try #require(texts.count == 3)
+        #expect(texts[0] == "why?")
+        #expect(texts[1] == ChainNotes.replyText("why?", savingTo: id))
+        #expect(texts[1].hasPrefix("why?\n\n["))
+        #expect(texts[1].contains("chain \"\(id)\", fromSessionId your own session id"))
+        #expect(texts[2] == "why?")
+    }
+
     @Test func aKeyOnlyPromptRefusesTextWithoutQueueing() async {
         _ = NSApplication.shared
         let core = FakeOracleCore([meta("s")], liveIds: ["s"])
