@@ -1217,6 +1217,7 @@ private extension View {
 }
 
 struct SidebarView: View {
+    @AppStorage("sidebar.inactiveCollapsed") private var inactiveCollapsed = false
     @AppStorage("sidebar.history") private var showingHistory = false
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
     @State private var wipReviewsExpanded = true
@@ -1448,6 +1449,7 @@ struct SidebarView: View {
     private func revealNewSessionPopoverHeader(_ proxy: ScrollViewProxy, _ groups: [FolderGroup]) {
         guard let project = model.newSessionPopover.pending?.project else { return }
         showingHistory = false
+        if groups.contains(where: { $0.cwd == project && !$0.isOpen }) { inactiveCollapsed = false }
         if filterActive && !groups.contains(where: { $0.cwd == project }) { clearFilters() }
         // Deferred a tick so a cleared filter has re-laid the list out first.
         Task { @MainActor in proxy.scrollTo("folder:" + project, anchor: .center) }
@@ -1873,6 +1875,7 @@ struct SidebarView: View {
         guard let sel = model.sidebarRevealSession else { return }
         // Deferred: scrolling the table from inside its own callback is reentrant.
         Task { @MainActor in
+            if !model.isLive(sel) { inactiveCollapsed = false }
             reveal(sel)
             withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(sel, anchor: .center) }
         }
@@ -1975,7 +1978,7 @@ struct SidebarView: View {
                 rows.append(sessionNavigationRow(meta))
             }
         }
-        for group in shownProjects(groups) {
+        for group in groups {
             let folderID = "folder:" + group.cwd
             if !showingHistory {
                 rows.append(PanelNavigationRow(id: folderID, actions: [
@@ -2062,8 +2065,9 @@ struct SidebarView: View {
         // reference (juancode-5qw.8).
         let content = makeGroups(tallyFacets: showingFilters)
         let groups = content.groups
-        let projects = shownProjects(groups)
-        let visibleIDs = visibleOrderedIDs(from: groups, pinned: content.pinned)
+        let split = SidebarProjectLayout.partitionIdle(groups, isOpen: \.isOpen)
+        let projects = inactiveCollapsed ? split.active : split.active + split.idle
+        let visibleIDs = visibleOrderedIDs(from: projects, pinned: content.pinned)
         let visibleChains = content.pinned.map(\.section.chain)
             + projects.lazy.filter { !isCollapsed($0.cwd) }.flatMap { $0.chainSections.map(\.chain) }
         let chainProgress = Self.chainProgresses(for: visibleChains) {
@@ -2197,8 +2201,7 @@ struct SidebarView: View {
                 pinnedSection(content.pinned, chainProgress: chainProgress)
                 // Flat rows, not a Section per project: the sidebar style puts a gap
                 // above every section header.
-                // A hairline divides open projects; idle ones list as plain dim rows.
-                ForEach(projects) { group in
+                ForEach(split.active) { group in
                     if showingHistory {
                         Text(group.name.uppercased())
                             .font(.system(size: 10, weight: .semibold))
@@ -2207,8 +2210,16 @@ struct SidebarView: View {
                             .modifier(SidebarListRow()).selectionDisabled()
                         sessionList(group, railTop: false, chainProgress: chainProgress)
                     } else {
-                        projectRows(group, divided: group.isOpen && group.cwd != projects.first?.cwd,
+                        projectRows(group, divided: group.cwd != split.active.first?.cwd,
                                     chainProgress: chainProgress)
+                    }
+                }
+                if !split.idle.isEmpty {
+                    inactiveHeader(split.idle.count)
+                    if !inactiveCollapsed {
+                        ForEach(split.idle) { group in
+                            projectRows(group, divided: false, chainProgress: chainProgress)
+                        }
                     }
                 }
                 if groups.isEmpty {
@@ -2223,7 +2234,7 @@ struct SidebarView: View {
                 }
                 if !showingHistory { trackedIssuesSection }
             }
-            .panelNavigationRows(navigationRows(groups, pinned: content.pinned))
+            .panelNavigationRows(navigationRows(projects, pinned: content.pinned))
             .panelNavigationScroll(.sessions, proxy: proxy)
             .listStyle(.sidebar)
             .environment(\.defaultMinListRowHeight, 0)
@@ -2433,11 +2444,21 @@ struct SidebarView: View {
         }
     }
 
-    /// On screen order: projects with something open, then the idle ones as dim rows
-    /// in the same list (juancode-v68m).
-    private func shownProjects(_ groups: [FolderGroup]) -> [FolderGroup] {
-        let split = SidebarProjectLayout.partitionIdle(groups, isOpen: \.isOpen)
-        return split.active + split.idle
+    private func inactiveHeader(_ count: Int) -> some View {
+        Button { inactiveCollapsed.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: inactiveCollapsed ? "chevron.right" : "chevron.down").frame(width: 12)
+                Text("Inactive")
+                Text("\(count)").foregroundStyle(SidebarStyle.textFaint)
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).clickCursor()
+        .accessibilityValue(inactiveCollapsed ? "Collapsed" : "Expanded")
+        .modifier(SidebarListRow()).selectionDisabled()
     }
 
     /// Pinned chains above the projects (juancode-lrb3.4), each with its rows; drag a

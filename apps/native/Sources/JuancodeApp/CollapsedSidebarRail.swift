@@ -58,6 +58,8 @@ struct CollapsedSidebarRail: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
 
+    @AppStorage("sidebar.inactiveCollapsed") private var inactiveCollapsed = false
+
     var body: some View {
         let layout = model.collapsedRailLayout()
         VStack(spacing: 4) {
@@ -80,9 +82,14 @@ struct CollapsedSidebarRail: View {
                 VStack(spacing: 4) {
                     ForEach(layout.tiles, id: \.project) { projectTile($0) }
                     if layout.idle > 0 {
-                        Button("+\(layout.idle) idle") { model.projectsSidebarVisible = true }
-                            .font(.system(size: 10)).foregroundStyle(SidebarStyle.textFaint)
-                            .help("\(layout.idle) idle project\(layout.idle == 1 ? "" : "s"): expand the sidebar")
+                        hairline
+                        Button("+\(layout.idle) inactive") {
+                            inactiveCollapsed = false
+                            model.projectsSidebarVisible = true
+                        }
+                        .lineLimit(1).minimumScaleFactor(0.75).frame(width: 52)
+                        .font(.system(size: 10)).foregroundStyle(SidebarStyle.text)
+                        .help("\(layout.idle) inactive project\(layout.idle == 1 ? "" : "s"): expand the sidebar")
                     }
                 }
             }

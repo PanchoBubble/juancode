@@ -80,6 +80,7 @@ struct AgentMapDenseList: View {
         var moved: Set<String> = []
         var watched: Set<String> = []
         var projects: [ProjectTile] = []
+        var pastProjects: [String] = []
         var all: [DenseMapList.Card] = []
     }
 
@@ -88,7 +89,7 @@ struct AgentMapDenseList: View {
         var needsYou = 0
         var working = 0
         var updatedAt = 0
-        var open: Int { needsYou + working }
+        var open = 0
     }
 
     var body: some View {
@@ -101,7 +102,7 @@ struct AgentMapDenseList: View {
             if past != nil {
                 AgentMapPastWork(
                     entries: lanes.past, target: $past, drafts: $drafts, stacked: geometry.size.width < Self.wideWidth,
-                    projects: lanes.projects.map(\.id), panes: panes,
+                    projects: lanes.pastProjects, panes: panes,
                     openSession: openSession, splitSession: splitSession,
                     continueWork: { past = nil; continueWork($0) },
                     moved: lanes.moved, moveBack: { move($0, past: false) })
@@ -337,10 +338,23 @@ struct AgentMapDenseList: View {
         for id in needs.questions.compactMap(\.sessionId) + needs.sessions.map(\.id) {
             if let root = roots[id], tiles[root] != nil { tiles[root]!.needsYou += 1 }
         }
-        out.projects = tiles.values.sorted {
-            ($0.open > 0 ? 1 : 0, $0.updatedAt, $0.id) > ($1.open > 0 ? 1 : 0, $1.updatedAt, $1.id)
+        out.projects = Self.openProjects(tiles, rail: model.collapsedRailLayout())
+        if past != nil {
+            out.pastProjects = tiles.values.sorted {
+                ($0.needsYou + $0.working > 0 ? 1 : 0, $0.updatedAt, $0.id)
+                    > ($1.needsYou + $1.working > 0 ? 1 : 0, $1.updatedAt, $1.id)
+            }.map(\.id)
         }
         return out
+    }
+
+    // A quiet live session counts as open. A stale request on a closed session doesn't.
+    static func openProjects(_ tiles: [String: ProjectTile], rail: CollapsedRail.Layout) -> [ProjectTile] {
+        rail.tiles.map { project in
+            var tile = tiles[project.project] ?? ProjectTile(id: project.project)
+            tile.open = project.open
+            return tile
+        }.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
     }
 
     // MARK: Lanes page
@@ -356,18 +370,20 @@ struct AgentMapDenseList: View {
         let shown = lanes.active + preview.map(\.card)
         let width = size.width - 2 * padding
         let layout = Columns(width: width)
-        let footerOpen = showingPast || showingProjects
+        let footerOpen = showingPast || (showingProjects && !lanes.projects.isEmpty)
         let footer = VStack(alignment: .leading, spacing: 0) {
             disclosure("Past work", count: lanes.past.count, detail: "Browse or add to a session", open: $showingPast)
                 .mapHintTarget("show-past-work", enabled: !showingPast && !lanes.past.isEmpty) { showingPast = true }
                 .padding(.top, 8)
             if showingPast { pastList(preview, lanes: lanes, layout: layout) }
-            let names = lanes.projects.prefix(3).map { MapProjects.name($0.id) }
-            let more = lanes.projects.count - names.count
-            disclosure("Projects", count: lanes.projects.count,
-                       detail: (names + (more > 0 ? ["\(more) more"] : [])).joined(separator: "     ·     "),
-                       open: $showingProjects)
-            if showingProjects { projectStrip(lanes.projects, width: width) }
+            if !lanes.projects.isEmpty {
+                let names = lanes.projects.prefix(3).map { MapProjects.name($0.id) }
+                let more = lanes.projects.count - names.count
+                disclosure("Projects", count: lanes.projects.count,
+                           detail: (names + (more > 0 ? ["\(more) more"] : [])).joined(separator: "     ·     "),
+                           open: $showingProjects)
+                if showingProjects { projectStrip(lanes.projects, width: width) }
+            }
         }
         return VStack(alignment: .leading, spacing: 0) {
             activeHeader(lanes, layout: layout)
@@ -572,8 +588,7 @@ struct AgentMapDenseList: View {
         let on = model.agentMapProject == tile.id
         let ready = model.beads(tile.id)?.issues.filter(\.ready).count ?? 0
         let prs = model.viewerPrs.rows.filter { model.folder(forRepo: $0.repo) == tile.id }.count
-        let facts = [tile.open == 0 && tile.updatedAt > 0 ? "Last active \(shortAge(tile.updatedAt))" : nil,
-                     ready > 0 ? "\(ready) ticket\(ready == 1 ? "" : "s") ready" : nil,
+        let facts = [ready > 0 ? "\(ready) ticket\(ready == 1 ? "" : "s") ready" : nil,
                      prs > 0 ? "\(prs) PR\(prs == 1 ? "" : "s") open" : nil].compactMap { $0 }
         return Button { model.agentMapProject = on ? nil : tile.id } label: {
             VStack(alignment: .leading, spacing: 8) {
@@ -586,7 +601,7 @@ struct AgentMapDenseList: View {
                 HStack(spacing: 8) {
                     if tile.needsYou > 0 { Text("\(tile.needsYou) needs you").foregroundStyle(AgentMapStyle.color(.needsYou)) }
                     if tile.working > 0 { Text("\(tile.working) working").foregroundStyle(AgentMapStyle.color(.working)) }
-                    if tile.open == 0 { Text("Nothing open").fontWeight(.regular).foregroundStyle(AgentMapStyle.labelDim) }
+                    if tile.working == 0 && tile.needsYou == 0 { Text("\(tile.open) open").fontWeight(.regular).foregroundStyle(AgentMapStyle.labelDim) }
                 }.fontWeight(.semibold)
                 Text(facts.isEmpty ? " " : facts.joined(separator: " · ")).foregroundStyle(AgentMapStyle.labelDim).padding(.trailing, 44)
             }

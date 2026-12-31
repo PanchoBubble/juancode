@@ -14,6 +14,24 @@ import JuancodeCore
                     skipPermissions: false, worktreePath: nil, usage: nil)
     }
 
+    @Test func mapProjectsFollowLiveSessionsEvenWhenAttentionDiffers() {
+        _ = NSApplication.shared
+        let rows = [meta("quiet", "alpha"), meta("closed", "beta"), meta("removed", "gamma")]
+        let app = AppModel(core: FakeOracleCore(rows, liveIds: ["quiet", "removed"]))
+        app.sessions = rows
+        let saved = app.hiddenProjects
+        defer { app.hiddenProjects = saved }
+        app.hiddenProjects = [rows[2].cwd]
+        let tiles = [rows[1].cwd: AgentMapDenseList.ProjectTile(id: rows[1].cwd, needsYou: 1)]
+        let rail = app.collapsedRailLayout()
+        #expect(rail.idle == 1)
+        let projects = AgentMapDenseList.openProjects(tiles, rail: rail)
+        #expect(projects.map(\.id) == [rows[0].cwd])
+        #expect(projects.first?.open == 1)
+        app.sessions = [rows[1]]
+        #expect(AgentMapDenseList.openProjects(tiles, rail: app.collapsedRailLayout()).isEmpty)
+    }
+
     @Test func railCountsMatchHeadersAndRender() async throws {
         _ = NSApplication.shared
         let sessions = [meta("a1", "luma-core"), meta("a2", "luma-core"), meta("a3", "luma-core"),
