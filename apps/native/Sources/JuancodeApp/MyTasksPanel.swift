@@ -1,12 +1,12 @@
 import SwiftUI
 import JuancodeCore
 
-/// The Output inbox's collapsible section for triaged Today items. Hover a row
+/// The My tasks popover for triaged Today items. Hover a row
 /// to hand it to the Assistant or open its chat, or mark the task done.
 struct MyTasksPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
-    @AppStorage("sidebar.myTasks.collapsed") private var collapsed = true
+    @Environment(\.dismiss) private var dismiss
     @State private var hovered: String?
 
     private static func isWorking(_ item: AssistantItem) -> Bool { ["accepted", "dispatched"].contains(item.state) }
@@ -16,29 +16,20 @@ struct MyTasksPanel: View {
         let working = tasks.filter(Self.isWorking)
         let toDo = tasks.filter { !Self.isWorking($0) }
         VStack(alignment: .leading, spacing: 4) {
-            Divider().padding(.bottom, 6)
-            Button { withAnimation(.snappy(duration: 0.2)) { collapsed.toggle() } } label: {
-                HStack {
-                    Image(systemName: collapsed ? "chevron.right" : "chevron.down").font(.caption)
-                    Text("My tasks   \(tasks.count)").font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(tasks.isEmpty ? WorkspaceTheme.secondary : WorkspaceTheme.text)
-                    Spacer(minLength: 4)
-                    if !working.isEmpty {
-                        Text("\(working.count) working").font(WorkspaceTheme.Typography.label)
-                            .foregroundStyle(WorkspaceTheme.secondary)
-                    }
+            HStack {
+                Text("My tasks   \(tasks.count)").font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(tasks.isEmpty ? WorkspaceTheme.secondary : WorkspaceTheme.text)
+                Spacer(minLength: 4)
+                if !working.isEmpty {
+                    Text("\(working.count) working").font(WorkspaceTheme.Typography.label)
+                        .foregroundStyle(WorkspaceTheme.secondary)
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).clickCursor()
-            .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-            if !collapsed {
-                if tasks.isEmpty {
-                    Text("No tasks. Make one from Today's inbox.").foregroundStyle(WorkspaceTheme.secondary)
-                }
-                group("WORKING", working)
-                group("TO DO", toDo)
+            if tasks.isEmpty {
+                Text("No tasks. Make one from Today's inbox.").foregroundStyle(WorkspaceTheme.secondary)
             }
+            group("WORKING", working)
+            group("TO DO", toDo)
         }
         .accessibilityElement(children: .contain)
     }
@@ -129,10 +120,11 @@ struct MyTasksPanel: View {
     }
 
     /// The chat a working task was handed to (Do it sends to it).
-    private func openChat() { oracle.showAssistant() }
+    private func openChat() { dismiss(); oracle.showAssistant() }
 
     /// Opens the task's sheet over the brief chat.
     private func open(_ item: AssistantItem) {
+        dismiss()
         model.openBrief()
         Task { await oracle.assistant.perform(.open(itemId: item.id)) }
     }

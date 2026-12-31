@@ -261,7 +261,6 @@ import JuancodeWire
         await oracle.assistant.perform(.task(itemId: "fixture-review"))
         await oracle.assistant.perform(.start(itemId: "fixture-dispatch"))
         let storage = try defaults()
-        storage.set(false, forKey: "sidebar.myTasks.collapsed")
         let host = NSHostingView(rootView: WorkspaceOutputRail(openSession: { _ in }, readStore: OutputInboxStore(defaults: try defaults()),
             replyStore: WorkspaceReplyStore(defaults: try defaults())).environment(app)
             .environment(oracle).defaultAppStorage(storage))

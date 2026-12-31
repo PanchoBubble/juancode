@@ -58,6 +58,9 @@ struct WorkspaceOutputRail: View {
     @AppStorage("workspace.outputs.page") private var page = 0
     /// Nil shows every project.
     @AppStorage("workspace.outputs.project") private var project: String?
+    @Environment(OracleModel.self) private var oracle
+    @State private var showingNotes = false
+    @State private var showingTasks = false
     @State private var outputActions: String?
     @State private var ticketDetail: WorkspaceTicketKey?
 
@@ -80,22 +83,25 @@ struct WorkspaceOutputRail: View {
                     readTab(unseen > 0 ? "Unseen \(unseen)" : "Unseen", read: false)
                     readTab("Read", read: true)
                 }
-                HStack(spacing: 4) {
-                    let start = currentPage * 3
-                    Text(rows.isEmpty ? "0 outputs" : "\(start + 1)–\(min(start + 3, rows.count)) of \(rows.count)")
-                        .font(WorkspaceTheme.Typography.label).foregroundStyle(WorkspaceTheme.secondary)
-                    Button { page = max(0, currentPage - 1) } label: { Image(systemName: "chevron.left") }
-                        .disabled(currentPage == 0).help("Previous outputs")
-                    Button { page = currentPage + 1 } label: { Image(systemName: "chevron.right") }
-                        .disabled(start + 3 >= rows.count).help("Next outputs")
-                    Spacer(minLength: 0)
-                    if !read {
-                        Button("Mark all as read") { reads.stage(rows) }
-                            .disabled(rows.isEmpty || reads.committing)
-                    }
-                }.buttonStyle(.plain).font(WorkspaceTheme.Typography.label).foregroundStyle(WorkspaceTheme.secondary)
-                ForEach(OutputInbox.page(rows, index: page)) { outputRow($0) }
-                if rows.isEmpty { Text(read ? "No read outputs" : "No unseen outputs").foregroundStyle(WorkspaceTheme.secondary) }
+                if !rows.isEmpty {
+                    HStack(spacing: 4) {
+                        let start = currentPage * 3
+                        Text("\(start + 1)–\(min(start + 3, rows.count)) of \(rows.count)")
+                            .font(WorkspaceTheme.Typography.label).foregroundStyle(WorkspaceTheme.secondary)
+                        Button { page = max(0, currentPage - 1) } label: { Image(systemName: "chevron.left") }
+                            .disabled(currentPage == 0).help("Previous outputs")
+                        Button { page = currentPage + 1 } label: { Image(systemName: "chevron.right") }
+                            .disabled(start + 3 >= rows.count).help("Next outputs")
+                        Spacer(minLength: 0)
+                        if !read {
+                            Button("Mark all as read") { reads.stage(rows) }
+                                .disabled(reads.committing)
+                        }
+                    }.buttonStyle(.plain).font(WorkspaceTheme.Typography.label).foregroundStyle(WorkspaceTheme.secondary)
+                    ForEach(OutputInbox.page(rows, index: page)) { outputRow($0) }
+                } else if read {
+                    Text("No read outputs").foregroundStyle(WorkspaceTheme.secondary)
+                }
                 if let transaction = reads.transaction {
                     HStack {
                         Text("\(transaction.versions.count) outputs marked as read")
@@ -104,15 +110,43 @@ struct WorkspaceOutputRail: View {
                     }.font(WorkspaceTheme.Typography.label).padding(8).background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 6))
                 }
                 if let error = reads.error { Text(error).foregroundStyle(WorkspaceTheme.error) }
-                WorkspaceNotesSection(project: project).padding(.top, 24)
-                MyTasksPanel()
             }.padding(16)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            MapProjectMenu(selection: $project).help("Filter outputs and notes by project")
-                .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                .background(WorkspaceTheme.panel)
+            HStack(spacing: 8) {
+                MapProjectMenu(selection: $project).help("Filter outputs and notes by project")
+                Spacer(minLength: 0)
+                WorkspaceIconButton(label: "Notes", systemImage: "note.text", isSelected: showingNotes) {
+                    showingNotes.toggle()
+                }
+                .popover(isPresented: $showingNotes) {
+                    WorkspaceNotesSection(project: project).padding(16).frame(width: 340)
+                        .background(WorkspaceTheme.panel)
+                }
+                let count = oracle.assistant.tasks.count
+                WorkspaceIconButton(label: "My tasks", systemImage: "checklist", isSelected: showingTasks) {
+                    showingTasks.toggle()
+                }
+                .accessibilityValue(Text("\(count)"))
+                .overlay(alignment: .topTrailing) {
+                    if count > 0 {
+                        Text("\(count)").font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(WorkspaceTheme.canvas).padding(.horizontal, 4).frame(minHeight: 14)
+                            .background(WorkspaceTheme.secondary, in: Capsule())
+                            .offset(x: 5, y: -5).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .popover(isPresented: $showingTasks) {
+                    ViewThatFits(in: .vertical) {
+                        MyTasksPanel().fixedSize(horizontal: false, vertical: true)
+                        ScrollView { MyTasksPanel() }
+                    }
+                    .padding(16).frame(width: 340).frame(maxHeight: 360)
+                    .background(WorkspaceTheme.panel)
+                }
+            }.padding(16).background(WorkspaceTheme.panel)
         }
+        .onChange(of: model.notesModal) { _, modal in if modal != nil { showingNotes = false } }
         .font(WorkspaceTheme.Typography.body).foregroundStyle(WorkspaceTheme.text)
         .background(WorkspaceTheme.panel)
         .task(id: reads.transaction?.id) {

@@ -56,10 +56,15 @@ struct InboxQuestions: View {
     var body: some View {
         let rows = InboxRequest.rows(model, project: project, replies: replies)
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Needs you   \(rows.count)").font(.system(size: 15, weight: .semibold))
+            HStack(spacing: 6) {
+                Text("Needs you").font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(rows.isEmpty ? WorkspaceTheme.secondary : WorkspaceTheme.accent)
-                Spacer()
+                if !rows.isEmpty {
+                    Text("\(rows.count)").font(WorkspaceTheme.Typography.action)
+                        .foregroundStyle(WorkspaceTheme.canvas).padding(.horizontal, 6).frame(minHeight: 20)
+                        .background(WorkspaceTheme.accent, in: Capsule())
+                }
+                Spacer(minLength: 0)
                 if let first = rows.first {
                     Button("Answer all") { opened = first }.buttonStyle(InboxPrimary())
                 }
@@ -105,6 +110,13 @@ struct InboxQuestions: View {
                 .background(WorkspaceTheme.field, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WorkspaceTheme.accent.opacity(showing ? 0.45 : 0))
                     .allowsHitTesting(false))
+            }
+        }
+        .background {
+            if !rows.isEmpty {
+                RoundedRectangle(cornerRadius: 12).fill(WorkspaceTheme.selection)
+                    .strokeBorder(WorkspaceTheme.accent.opacity(0.55))
+                    .padding(-8)
             }
         }
         .sheet(item: $opened) { row in

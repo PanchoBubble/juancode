@@ -1,13 +1,12 @@
 import SwiftUI
 import JuancodeCore
 
-/// The right panel's Notes: the newest three of one chain, and the way into the notes modal.
+/// The Notes popover: the newest three of one chain, and the way into the notes modal.
 /// The chain is the selected session's, else the one in scope written to last.
 struct WorkspaceNotesSection: View {
     @Environment(AppModel.self) private var model
     /// Nil shows every project.
     let project: String?
-    @State private var expanded = false
     @State private var chainSlug: String?
     @State private var notes: [ChainNote] = []
 
@@ -17,16 +16,8 @@ struct WorkspaceNotesSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Divider().padding(.bottom, 6)
             HStack(spacing: 8) {
-                Button { expanded.toggle() } label: {
-                    HStack {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption)
-                        Text("Notes").font(.system(size: 15, weight: .semibold))
-                    }
-                }
-                .buttonStyle(.plain).clickCursor()
-                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                Text("Notes").font(.system(size: 15, weight: .semibold))
                 Spacer(minLength: 0)
                 Button {
                     if let chainSlug { model.notesModal = NotesModalTarget(chainSlug: chainSlug, adding: true) }
@@ -34,29 +25,23 @@ struct WorkspaceNotesSection: View {
                     .buttonStyle(WorkspaceButtonStyle()).disabled(chainSlug == nil)
                     .help(chainSlug == nil ? "Select a chain to add a note" : "Add a note")
             }
-            if expanded {
-                if let chainSlug, !notes.isEmpty {
-                    Button("View all (\(notes.count))") { model.notesModal = NotesModalTarget(chainSlug: chainSlug) }
-                        .buttonStyle(.plain).clickCursor()
-                        .help("All notes in \(model.chains[chainSlug]?.name ?? "this chain")")
-                }
-                if notes.isEmpty {
-                    Text("No notes yet. Notes your agents post, and requests you add, show here.")
-                        .foregroundStyle(WorkspaceTheme.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(notes.reversed().filter { !$0.isSummary }.prefix(3)) { card($0) }
+            if let chainSlug, !notes.isEmpty {
+                Button("View all (\(notes.count))") { model.notesModal = NotesModalTarget(chainSlug: chainSlug) }
+                    .buttonStyle(.plain).clickCursor()
+                    .help("All notes in \(model.chains[chainSlug]?.name ?? "this chain")")
             }
+            if notes.isEmpty {
+                Text("No notes yet. Notes your agents post, and requests you add, show here.")
+                    .foregroundStyle(WorkspaceTheme.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(notes.reversed().filter { !$0.isSummary }.prefix(3)) { card($0) }
         }
-        .padding(.top, 8)
         .task(id: [selectedChain, project]) {
             while !Task.isCancelled {
                 await reload()
                 await Nap.duration(.seconds(5))
             }
         }
-        // A removal or an added note in the modal shows here at once.
-        .onChange(of: model.noteRemoval) { _, _ in Task { await reload() } }
-        .onChange(of: model.notesModal) { _, _ in Task { await reload() } }
     }
 
     private func card(_ note: ChainNote) -> some View {
