@@ -619,6 +619,11 @@ can read and edit the same docs without the OpenPencil app running.
 
 `design_call` returns the tool's JSON, or an image block for `export_image`.
 
+Architecture diagrams (`<project>/architecture/<topic>/*.c4`, LikeC4) are edited as files, so
+there is one more tool: `architecture_check {path, fromSessionId}` returns errors and warnings
+with file and line and the views changed since the last commit, and links the diagram to the
+session. See the `juancode-architecture` skill (`.claude/user-skills/juancode-architecture/`).
+
 When a `design_call` replies to (`reply_to_comment`) or resolves (`resolve_comment`) a thread
 the owner started, the owner is pinged through `notify_owner` (Today card + Telegram), one
 matter per doc (`design:<path>`) (juancode-qm7c). The Designs rail also dots a doc that changed

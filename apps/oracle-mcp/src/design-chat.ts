@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { onDesignEvent, publishDesignEvent, type DesignEvent } from "./design-events.ts";
 import {
   addFrameComments,
@@ -399,14 +399,16 @@ async function pinnedJsx(abs: string, pins: ChatPin[]): Promise<string | null> {
 
 /** What the agent gets for a turn (docs/live-design-editing.md, data flow step 4). */
 export async function turnPrompt(abs: string, e: OwnerEntry): Promise<string> {
-  // An architecture diagram has no pins or design tools; only the message and how to answer it.
+  // An architecture diagram has no pins or design tools: the agent edits its text files.
   if (abs.endsWith(".c4"))
     return [
       `Architecture chat turn ${e.turn} on ${abs}, from the owner in the juancode Architecture tab.`,
       "",
       e.text.trim(),
       "",
-      `When done, call design_chat_reply once: {path: "${abs}", turn: ${e.turn}, fromSessionId: "${e.to}", text: your answer or what you changed}.`,
+      `The diagram is the LikeC4 source in ${dirname(abs)} (its .c4 files). Edit those with your file tools, in that folder even if you work in another checkout: it is what the owner sees. Follow the juancode-architecture skill (change titles, never ids).`,
+      `After editing, run architecture_check {path: "${abs}", fromSessionId: "${e.to}"} and fix the errors it reports.`,
+      `Then call design_chat_reply once: {path: "${abs}", turn: ${e.turn}, fromSessionId: "${e.to}", text: your answer or what you changed}.`,
     ].join("\n");
   const lines = [
     `Design chat turn ${e.turn} on ${abs}, from the owner in the juancode Designs panel.`,

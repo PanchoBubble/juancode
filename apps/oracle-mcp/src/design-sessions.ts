@@ -69,9 +69,10 @@ export function sessionDocs(sessionId: string): string[] {
     .sort();
 }
 
-/** Where a worktree's design lands: the same file under the main checkout's `designs/`. */
+/** Where a worktree's design or diagram lands: the same file in the main checkout. */
 function mainCheckoutCopy(path: string): string | undefined {
-  const at = path.lastIndexOf(`${sep}designs${sep}`);
+  const folder = path.endsWith(".c4") ? "architecture" : "designs";
+  const at = path.lastIndexOf(`${sep}${folder}${sep}`);
   if (at < 0) return;
   const root = path.slice(0, at);
   let pointer: string;

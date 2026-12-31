@@ -71,6 +71,42 @@ export async function loadArchitecture(path: string): Promise<ArchitectureModel>
   }
 }
 
+/** A fresh read for `architecture_check`: diagnostics, and a hash per view that changes when what
+ *  the view shows does (not with comments, layout or hand-placed boxes). No hashes with errors. */
+export async function inspectArchitecture(path: string) {
+  const dir = dirname(path);
+  if (
+    !isAbsolute(path) ||
+    basename(path) !== "model.c4" ||
+    basename(dirname(dir)) !== "architecture"
+  )
+    throw new ArchitectureRefused("not an architecture/<topic>/model.c4 path");
+  await stat(path);
+  await refuseCode(dir);
+  const { LikeC4 } = await import("likec4");
+  const likec4 = await LikeC4.fromWorkspace(dir, { printErrors: false, logger: false });
+  try {
+    const at = (e: {
+      message: string;
+      sourceFsPath: string;
+      range: { start: { line: number } };
+    }) => ({
+      file: relative(dir, e.sourceFsPath),
+      line: e.range.start.line + 1,
+      message: e.message,
+    });
+    const errors = likec4.getErrors().map(at);
+    const warnings = likec4.getWarnings().map(at);
+    const views: Record<string, string> = {};
+    if (!errors.length)
+      for (const [id, v] of Object.entries((await likec4.computedModel()).$data.views))
+        views[id] = (v as { hash: string }).hash;
+    return { errors, warnings, views };
+  } finally {
+    await likec4.dispose();
+  }
+}
+
 /** A topic's views as the Designs routes' one page of frames. Loaded by `loadArchitecture`, so it
  *  refuses what that refuses. A model with errors has none; the diagram page shows why. */
 export async function listArchitectureViews(path: string) {

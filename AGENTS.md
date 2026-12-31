@@ -141,6 +141,12 @@ never a claude.ai artifact or HTML: follow the `juancode-designs` skill
 (`.claude/user-skills/juancode-designs/SKILL.md`), which also says how to land it so the
 owner's Designs panel shows it without a manual pull.
 
+## Architecture diagrams
+
+`architecture/<topic>/model.c4` files, edited as text and checked with the oracle
+`architecture_check` tool: follow the `juancode-architecture` skill
+(`.claude/user-skills/juancode-architecture/SKILL.md`).
+
 ## Worktree hygiene
 
 `pnpm loose` lists uncommitted/unpushed/PR-less/prunable worktrees. `pnpm sweep` is a dry

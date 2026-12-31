@@ -8,6 +8,7 @@ import {
   listArchitectureDocs,
   listArchitectureViews,
 } from "./architecture.ts";
+import { registerArchitectureCheckTool } from "./architecture-check.ts";
 import type { OwnerNotify } from "./assistant-service.ts";
 import {
   addFrameComment,
@@ -54,6 +55,7 @@ import { fail, ok, tool } from "./tool-result.ts";
 // Design replies and questions stay in the Design chat and comment threads.
 export function registerDesignTools(server: McpServer, _notify?: OwnerNotify): void {
   registerChatReplyTool(server);
+  registerArchitectureCheckTool(server);
   server.registerTool(
     "design_docs",
     {
