@@ -1,3 +1,5 @@
+import Foundation
+import JuancodeCore
 import Testing
 import UserNotifications
 @testable import JuancodeApp
@@ -130,12 +132,23 @@ import UserNotifications
         #expect(defaults.writes == afterPost + 1)
     }
 
+    /// juancode-q5kn.4: active is not the same as visible. Frames are OmniWM's, as observed.
+    @Test func inViewNeedsAnActiveAppAndAWindowOnAScreen() {
+        let screens = [CGRect(x: 0, y: 0, width: 1728, height: 1117), CGRect(x: -2560, y: -323, width: 2560, height: 1440)]
+        let shown = CGRect(x: -2544, y: 0, width: 2540, height: 1398)
+        let parked = CGRect(x: -5099, y: 0, width: 2540, height: 1398) // 1 pt sliver left on screen
+        #expect(isAppInView(appActive: true, windows: [parked, shown], screens: screens))
+        #expect(!isAppInView(appActive: true, windows: [parked], screens: screens))
+        #expect(!isAppInView(appActive: true, windows: [], screens: screens))
+        #expect(!isAppInView(appActive: false, windows: [shown], screens: screens))
+    }
+
     /// juancode-jx9m.6: a question while the app is frontmost is our toast, never also a banner.
     @Test func frontmostQuestionToastsInsteadOfBanner() async {
         var frontmost = true
         var requests: [UNNotificationRequest] = []
         let notifier = AgentNotifier(authorize: { true }, submit: { requests.append($0) }, remove: { _ in },
-                                     isFrontmost: { frontmost })
+                                     isInView: { frontmost })
         await notifier.post(sessionId: "a", title: "Agent", subtitle: "repo", body: "Which branch?", critical: true).value
         #expect(requests.isEmpty)
         #expect(notifier.toasts.items.map(\.id) == ["a"])

@@ -2589,7 +2589,10 @@ export async function notifyOracleText(
     },
     // A question answered (acknowledged or closed) on the Mac never reaches the phone.
     ...(handoffId ? { isResolved: () => askAnswered(handoffId) } : {}),
-    notice: { title: handoffId ? "Question for you" : "Oracle", body: text, sessionId },
+    // The app banners a question itself, so it only goes in the feed here (juancode-q5kn.4).
+    ...(handoffId
+      ? { summary: { title: "Question for you", body: text, sessionId } }
+      : { notice: { title: "Oracle", body: text, sessionId } }),
   });
   if (outcome === "held" || outcome === "dropped") return { chatIds, title, routed: outcome };
   return { chatIds, title, sent };

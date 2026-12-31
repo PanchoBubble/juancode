@@ -1,4 +1,5 @@
 import AppKit
+import JuancodeCore
 import OSLog
 import UserNotifications
 
@@ -17,8 +18,8 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     private let authorize: @MainActor () async throws -> Bool
     private let submit: @MainActor (UNNotificationRequest) -> Void
     private let remove: @MainActor (String) -> Void
-    private let isFrontmost: @MainActor () -> Bool
-    /// Needs-you alerts raised while the app is frontmost show here instead of as a banner (juancode-jx9m.6).
+    private let isInView: @MainActor () -> Bool
+    /// Needs-you alerts raised while the app is in view show here instead of as a banner (juancode-jx9m.6).
     let toasts = NeedsYouToasts()
     private var authorizationTask: Task<Bool, Error>?
     private var pending: [String: UUID] = [:]
@@ -60,7 +61,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
          submit: @escaping @MainActor (UNNotificationRequest) -> Void,
          remove: @escaping @MainActor (String) -> Void,
          defaults: UserDefaults = .standard,
-         isFrontmost: @escaping @MainActor () -> Bool = { NSApp?.isActive ?? false },
+         isInView: @escaping @MainActor () -> Bool = { AgentNotifier.appInView() },
          assistantAllowed: @escaping @MainActor () async -> Bool = {
              guard Bundle.main.bundleIdentifier != nil else { return false }
              let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
@@ -71,13 +72,20 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
              try await UNUserNotificationCenter.current().add(request)
          }) {
         self.defaults = defaults
-        self.isFrontmost = isFrontmost
+        self.isInView = isInView
         self.assistantAllowed = assistantAllowed
         self.assistantSubmit = assistantSubmit
         self.authorize = authorize
         self.submit = submit
         self.remove = remove
         super.init()
+    }
+
+    static func appInView() -> Bool {
+        guard let app = NSApp else { return false }
+        // canBecomeKey leaves out status-item and other chrome windows.
+        let windows = app.windows.filter { $0.canBecomeKey && $0.isVisible && $0.occlusionState.contains(.visible) }
+        return isAppInView(appActive: app.isActive, windows: windows.map(\.frame), screens: NSScreen.screens.map(\.frame))
     }
 
     func start() {
@@ -176,13 +184,14 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     @discardableResult
     func post(sessionId: String, title: String, subtitle: String, body: String,
               critical: Bool, category: String? = nil) -> Task<Void, Never> {
-        // A question while the owner is in the app: our own toast, no system banner for it.
-        if critical, isFrontmost() {
+        // A question while the owner can see the app: our own toast, no system banner for it.
+        if critical, isInView() {
             pending.removeValue(forKey: sessionId)
             remove(identifier(sessionId))
             toasts.show(.init(id: sessionId, title: title.isEmpty ? "Agent" : title, subtitle: subtitle, body: body))
             return Task {}
         }
+        toasts.dismiss(sessionId) // one alert per item
         let token = UUID()
         pending[sessionId] = token
         return Task {
@@ -203,7 +212,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
                 if let category { content.categoryIdentifier = category }
                 submit(UNNotificationRequest(identifier: identifier(sessionId), content: content, trigger: nil))
             } catch {
-                Self.logger.error("Notification authorization failed: \(error.localizedDescription)")
+                Self.logger.error("Notification authorization failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -287,7 +296,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
 }
 
 /// One open item of the sidecar's notify router (`GET /api/notifications`): something
-/// with no Mac banner of its own (stuck, usage, dispatch, chain_ask, Oracle notes).
+/// with no Mac banner of its own (stuck, usage, dispatch, Oracle notes).
 struct RouterNotice: Decodable, Equatable, Sendable {
     let id: String
     let kind: String

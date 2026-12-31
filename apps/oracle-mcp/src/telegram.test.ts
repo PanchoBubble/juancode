@@ -1321,6 +1321,25 @@ describe("notifyOracleText", () => {
     });
   });
 
+  it("gives a question no router banner, since the app banners it itself", async () => {
+    const items: NotifyItem[] = [];
+    for (const handoffId of ["h1", null]) {
+      await notifyOracleText(
+        "sess-1",
+        "which branch?",
+        { token: "t", allowedUserIds: new Set([7]) },
+        async () => 1,
+        async () => [],
+        async () => [7],
+        async () => {},
+        handoffId,
+        async (item) => (items.push(item), "held" as const),
+      );
+    }
+    expect(items.map((i) => Boolean(i.notice))).toEqual([false, true]);
+    expect(items[0]!.summary?.title).toBe("Question for you");
+  });
+
   it("sends session updates without a reply route", async () => {
     const send = vi.fn(async (_chatId: number, _text: string) => 42);
     const record = vi.fn(async () => {});

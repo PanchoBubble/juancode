@@ -107,6 +107,9 @@ ${STAMP}
 </dict>
 </plist>
 PLIST
+# Sign the whole bundle so the code identifier is the bundle id. The linker's own signature
+# says "juancode", and macOS then refuses every notification call (juancode-q5kn.4).
+codesign --force --sign - "$APP" >&2 || echo "dev-app.sh: codesign failed; macOS notifications will not work" >&2
 # Close the "no stand-in binary" block: everything above builds and assembles the real
 # .app, and a lifecycle check that only needs a foreground process skips all of it.
 APP_BIN="$APP/Contents/MacOS/juancode"

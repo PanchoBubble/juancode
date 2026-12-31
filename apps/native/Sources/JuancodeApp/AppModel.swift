@@ -5805,7 +5805,7 @@ final class AppModel {
 
     /// Owner looking at `id` now: it is the session open and uncovered on Agents at work.
     func isWatchingSession(_ id: String) -> Bool {
-        JuancodeCore.isWatchingSession(id, appActive: NSApp?.isActive ?? false, openSession: currentSessionId)
+        JuancodeCore.isWatchingSession(id, appActive: AgentNotifier.appInView(), openSession: currentSessionId)
     }
 
     @ObservationIgnored private var needsYouNotices = NeedsYouNotices()

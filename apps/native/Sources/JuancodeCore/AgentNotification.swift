@@ -1,3 +1,5 @@
+import Foundation
+
 /// Whether one session-activity transition should raise an OS notification, and of
 /// which kind (juancode-bao). Pure so the edge rules are unit-testable apart from
 /// `UNUserNotificationCenter`; the app layer owns authorization + delivery + the
@@ -81,6 +83,19 @@ public struct NeedsYouNotices: Sendable, Equatable {
             if !ask.preexisting, !isWatched(ask.sessionId) { post.append(ask) }
         }
         return (post, clear.sorted())
+    }
+}
+
+/// Whether the app is in front of the owner: active, with a window mostly on a screen.
+/// Active alone is not enough: a tiling manager (OmniWM) hides a workspace by parking its
+/// windows off-screen, a sliver still showing, and the app can stay active (juancode-q5kn.4).
+public func isAppInView(appActive: Bool, windows: [CGRect], screens: [CGRect]) -> Bool {
+    appActive && windows.contains { window in
+        let shown = screens.reduce(0) { sum, screen in
+            let part = window.intersection(screen)
+            return part.isNull ? sum : sum + part.width * part.height
+        }
+        return shown > window.width * window.height / 2
     }
 }
 
