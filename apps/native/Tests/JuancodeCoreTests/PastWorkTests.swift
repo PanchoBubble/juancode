@@ -26,6 +26,28 @@ import JuancodeWire
         #expect(lane(idle, age: 3 * day, needsYou: true) == .needsYou)
     }
 
+    /// Opening an old unseen card must not move it under the owner's pointer: it rests 24h from the open.
+    @Test func openingUnseenWorkRestartsItsRest() throws {
+        let day = WorkLane.restsAfterMs, done = 10 * day, now = done + 3 * day
+        let card = DenseMapList.Card(id: "session:a", title: "a", sessions: [session("a", .done)])
+        func lane(_ opened: OpenedSessions, at time: Int) -> WorkLane {
+            WorkLane.of(card, needsYou: false, lastActivity: max(done, opened.restsFrom("a")), now: time,
+                        unseen: opened.isUnseen("a", lastActivity: done))
+        }
+        // A record saved before `rested` existed still decodes.
+        var opened = try JSONDecoder().decode(OpenedSessions.self, from: Data(#"{"since":0,"at":{}}"#.utf8))
+        opened.open(["a"], at: now) { _ in done }
+        #expect(lane(opened, at: now) == .active)
+        opened.open(["a"], at: now + day) { _ in done } // seen by now: no new rest
+        opened.seeAll(at: now + 1)
+        #expect(lane(opened, at: now + day) == .active)
+        #expect(lane(opened, at: now + day + 1) == .past)
+        // Opening work already seen does not pull it back from Past work.
+        var seen = OpenedSessions(since: done)
+        seen.open(["a"], at: now) { _ in done }
+        #expect(lane(seen, at: now) == .past)
+    }
+
     /// Finished work the owner has not opened stays Active at any age, unless they moved it themselves.
     @Test func unseenWorkStaysActive() throws {
         let suite = "opened-sessions-\(UUID().uuidString)"

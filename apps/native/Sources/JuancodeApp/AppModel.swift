@@ -863,8 +863,12 @@ final class AppModel {
 
     /// The owner has `id` in front of them.
     private func clearUnread(_ id: String) {
-        openedSessions.open([id], at: nowMs())
+        noteOpened([id])
         clearUnreadMarks(id)
+    }
+
+    private func noteOpened(_ ids: some Sequence<String>) {
+        openedSessions.open(ids, at: nowMs()) { resultSessionsById[$0]?.lastActivityAt }
     }
 
     private func clearUnreadMarks(_ id: String) {
@@ -887,7 +891,7 @@ final class AppModel {
     /// background sessions leaves a sidebar that is all colour and therefore no signal.
     func markRead(sessionIds: [String]) {
         let ids = Set(sessionIds)
-        openedSessions.open(ids, at: nowMs())
+        noteOpened(ids)
         for id in ids { clearUnreadMarks(id) }
         markResultsRead(sessionIds: ids)
         workAtRiskNotices.removeAll { ids.contains($0.sessionId) }
@@ -908,7 +912,7 @@ final class AppModel {
     /// Clear the colours on every visible session at once — the bell's "Mark all read".
     func markAllRead() {
         markResultsRead(sessionIds: Set(unreadResults.map(\.sessionId)))
-        openedSessions = OpenedSessions(since: nowMs())
+        openedSessions.seeAll(at: nowMs())
         for id in Set(sessions.map(\.id)).union(unreadSessions) { clearUnreadMarks(id) }
     }
 
@@ -1669,7 +1673,7 @@ final class AppModel {
                 }
                 // A turn that ends in front of the owner is seen work.
                 if prev != st, st != .busy, self.isWatchingSession(s.id) {
-                    self.openedSessions.open([s.id], at: nowMs())
+                    self.noteOpened([s.id])
                 }
                 // Sidebar "done since you last looked" check (juancode-t9p): set on
                 // a turn finishing off-screen, dropped when a new turn starts.

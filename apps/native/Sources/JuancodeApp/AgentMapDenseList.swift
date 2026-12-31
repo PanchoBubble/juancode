@@ -269,7 +269,8 @@ struct AgentMapDenseList: View {
             }
             let lane = WorkLane.of(
                 card, needsYou: question != nil || cardStatus?.needsAttention == true,
-                lastActivity: activity, now: now, unseen: unseen, move: move,
+                lastActivity: max(activity, lead.map { model.openedSessions.restsFrom($0.id) } ?? 0),
+                now: now, unseen: unseen, move: move,
                 askedAt: askedAt,
                 recorded: { s in
                     ([s.id] + s.predecessors).compactMap { metas[$0] }.map { $0.lastActivityAt ?? $0.createdAt }.max() ?? 0
