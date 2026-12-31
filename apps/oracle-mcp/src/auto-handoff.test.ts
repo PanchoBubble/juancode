@@ -156,15 +156,22 @@ describe("automatic context handoff", () => {
     );
   });
 
-  it("keeps handing off Codex workers, and every worker once rolled back", async () => {
-    const codex = fixture("codex", "/repo", "compact");
-    await codex.controller.sample(sample);
-    expect(codex.deps.handoff).toHaveBeenCalledOnce();
+  it("compacts a Codex worker in place too, with the bare command it accepts", async () => {
+    const { deps, emit, listeners, controller } = fixture("codex", "/repo", rotationMode({}));
+    const pending = controller.sample(sample);
+    await vi.waitFor(() => expect(listeners).toHaveLength(1));
+    emit("idle");
+    await pending;
+    expect(deps.queue).toHaveBeenCalledExactlyOnceWith("old", "/compact");
+    expect(deps.handoff).not.toHaveBeenCalled();
+  });
+
+  it.each(["claude", "codex"])("hands a %s worker off once rolled back", async (provider) => {
     const mode = rotationMode({ JUANCODE_CONTEXT_ROTATION: "handoff" });
-    const claude = fixture("claude", "/repo", mode);
-    await claude.controller.sample(sample);
-    expect(claude.deps.handoff).toHaveBeenCalledOnce();
-    expect(claude.deps.queue).not.toHaveBeenCalled();
+    const { deps, controller } = fixture(provider, "/repo", mode);
+    await controller.sample(sample);
+    expect(deps.handoff).toHaveBeenCalledOnce();
+    expect(deps.queue).not.toHaveBeenCalled();
   });
 
   it("does not rotate idle or waiting sessions, but can rotate when work resumes", async () => {

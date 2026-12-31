@@ -238,7 +238,7 @@ Environment variables (all optional):
 | `JUANCODE_CONTEXT_ALERT_PERCENT` | _(unset)_               | Context-pressure line (percent of the model's window) that pings observing Telegram chats. Unset/`0` ⇒ no context pings. See "Cost + context alerts".                          |
 | `JUANCODE_SESSION_SPEND_CAP_USD` | _(unset)_               | Estimated spend on one session that pings observing chats, in USD. Unset/`0` ⇒ no spend alerts.                                                                                |
 | `JUANCODE_HANDOFF_ALERT_TOKENS`  | _(unset)_               | Context size in tokens past which observing chats are told a handoff would be cheaper (e.g. `250000`). Unset/`0` ⇒ no handoff pings. See "Session handoff".                    |
-| `JUANCODE_CONTEXT_ROTATION`      | `compact`               | How a Claude session over the auto-rotation line gets its context back: `compact` in place, or `handoff` to a fresh session (the rollback). See "Session handoff".             |
+| `JUANCODE_CONTEXT_ROTATION`      | `compact`               | How a Claude or Codex session over the auto-rotation line gets its context back: `compact` in place, or `handoff` to a fresh session (the rollback). See "Session handoff".    |
 
 ### Cost + context alerts (juancode-lncw)
 
@@ -280,17 +280,17 @@ the old session if it has none), and puts the old session to sleep — dormant a
 resumable. Nothing is written to the repo or the worktree.
 
 Automatic rotation runs while the sidecar is up for busy Claude and Codex sessions
-at 80% of their reported context window. Claude sessions **compact in place**: once the
+at 80% of their reported context window. Both **compact in place**: once the
 busy turn ends idle, `/compact` is queued into the same session, so its id, pane, queue,
-subscriptions and chain role stay. The command asks the summary to keep decisions with
+subscriptions and chain role stay. On Claude the command asks the summary to keep decisions with
 their reasons and to end by pointing at `oracle_session_search`, so what it dropped can be
-looked up. If the CLI compacts itself before the turn ends, nothing is queued. Codex
-sessions hand off until recall indexes their history. `JUANCODE_CONTEXT_ROTATION=handoff`
-rolls Claude back to handing off.
+looked up. Codex's `/compact` takes no instructions, so there only the description of
+`oracle_session_search` says so. If the CLI compacts itself before the turn ends, nothing is
+queued. `JUANCODE_CONTEXT_ROTATION=handoff` rolls both back to handing off.
 
 Each rotation is a line in `~/.juancode/data/context-rotations.jsonl`;
-`node scripts/context-rotation.mjs [--days 30]` compares handoffs and compactions over the
-20 model calls after each switch.
+`node scripts/context-rotation.mjs [--days 30]` compares Claude handoffs and compactions
+over the 20 model calls after each switch.
 Set `JUANCODE_AUTO_HANDOFF_PERCENT` to a
 percentage below 100 to change the threshold, or `0` to disable it. Missing usage
 or window information does not trigger rotation. Idle sessions and sessions waiting
@@ -462,6 +462,7 @@ One store, several readers (an `IndexSource` each):
 | agent      | source                                                     | incremental on                                 |
 | ---------- | ---------------------------------------------------------- | ---------------------------------------------- |
 | `claude`   | `~/.claude/projects/<slug>/<sessionId>.jsonl`              | file mtime + size, reading only appended bytes |
+| `codex`    | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`             | the same                                       |
 | `opencode` | `~/.local/share/opencode/opencode.db` (`message` + `part`) | `time_updated`, message and parts alike        |
 
 Every row carries its `agent`, and every hit returns it, so an answer can say which agent
@@ -471,7 +472,8 @@ is a signal. `agents: ["opencode"]` narrows a search; omit it for all of them.
 The opencode DB is opened read-only and never written to (a live opencode session holds
 it in WAL mode); if a read-only open is refused, the reader falls back to a throwaway
 copy. opencode stores reasoning as plain text, so recall reaches the real thinking there,
-unlike Claude Code's transcripts.
+unlike Claude Code's transcripts and Codex's, whose reasoning and compaction summaries are
+encrypted.
 
 Two tools, on purpose:
 
@@ -485,7 +487,8 @@ hit list carries no bodies. Ask for the ids that look relevant, nothing more.
 
 First call builds the whole index (~9s for 940 Claude files / 121k entries here, plus
 ~4s for 3.3k opencode messages); later calls refresh in ~100ms. Overrides:
-`JUANCODE_CLAUDE_PROJECTS_DIR`, `JUANCODE_OPENCODE_DB`, `JUANCODE_TRANSCRIPT_INDEX_DB`.
+`JUANCODE_CLAUDE_PROJECTS_DIR`, `JUANCODE_CODEX_SESSIONS_DIR` (default follows `CODEX_HOME`),
+`JUANCODE_OPENCODE_DB`, `JUANCODE_TRANSCRIPT_INDEX_DB`.
 
 The index is **local only**. Transcripts contain confidential tool output, so nothing
 here fans out on its own — no web-console view, no Telegram surface. Callers decide what

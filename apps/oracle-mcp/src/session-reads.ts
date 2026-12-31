@@ -86,6 +86,13 @@ export function isCompactLine(m: SessionMessage): boolean {
   return m.role === "user" && COMPACT_LINE.test(m.text);
 }
 
+/** Whether the session's last turn was a `/compact`. Codex writes no line for one, so there
+ *  it shows as a turn that settled with nothing said `since` the last result was told. */
+export function endsInCompact(messages: SessionMessage[], since: number): boolean {
+  const last = messages.at(-1);
+  return !!last && (isCompactLine(last) || (last.atMs ?? Infinity) < since);
+}
+
 export interface SessionMessages {
   sessionId: string;
   messages: SessionMessage[];

@@ -29,7 +29,8 @@ export function rotationMode(env: NodeJS.ProcessEnv = process.env): RotationMode
   return env.JUANCODE_CONTEXT_ROTATION?.trim() === "handoff" ? "handoff" : "compact";
 }
 
-/** Only Claude's `/compact` takes instructions. The closing line survives in the summary,
+/** Only Claude's `/compact` takes instructions; Codex and opencode agents learn about recall
+ *  from the oracle_session_search description. The closing line survives in the summary,
  *  so the agent knows where to find what the summary dropped. One line, so it submits. */
 export function compactCommand(provider: string, sessionId: string): string {
   if (provider !== "claude") return "/compact";
@@ -147,11 +148,9 @@ export class AutoHandoff {
         return;
       const { provider } = source;
       const assistant = resolve(source.cwd) === resolve(this.deps.assistantDir());
-      // shortcut: Codex workers keep handing off until recall indexes their history (juancode-57iy).
+      const rotates = ["claude", "codex"].includes(provider);
       if (
-        assistant
-          ? COMPACT_PROVIDERS.includes(provider)
-          : this.deps.mode === "compact" && provider === "claude"
+        assistant ? COMPACT_PROVIDERS.includes(provider) : this.deps.mode === "compact" && rotates
       ) {
         this.open.set(sessionId, { sessionId, provider, before: contextTokens });
         this.setCompaction(sessionId, "queued", percent);
@@ -167,7 +166,7 @@ export class AutoHandoff {
         this.deps.report(`Automatic context compaction queued for ${sessionId}`);
         return;
       }
-      if (!["claude", "codex"].includes(provider)) return;
+      if (!rotates) return;
       this.deps.report(`Automatic context handoff requested for ${sessionId}`);
       const record = { mode: "handoff", sessionId, provider, before: contextTokens } as const;
       const { successorId } = await this.deps.handoff(sessionId).catch((error: unknown) => {

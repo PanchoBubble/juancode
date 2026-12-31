@@ -718,7 +718,7 @@ function buildServer(): McpServer {
     {
       title: "Search past session transcripts",
       description:
-        "Keyword-search everything said in past agent sessions on this machine — Claude Code and opencode, all projects — and get back a COMPACT hit list: id, agent, session, project, branch, timestamp, one-line snippet. Use for 'what did we decide about X', 'which session touched Y', 'have I hit this error before'. Every hit says which agent said it. Full text is NOT returned — pass the ids you care about to oracle_session_excerpt. The index is built from each agent's own local session store and refreshes itself on each call.",
+        "Keyword-search everything said in past agent sessions on this machine — Claude Code, Codex and opencode, all projects — and get back a COMPACT hit list: id, agent, session, project, branch, timestamp, one-line snippet. Use for 'what did we decide about X', 'which session touched Y', 'have I hit this error before', and after your own context was compacted, to look up a reason or detail the summary lost before reversing a decision or retrying an approach. Every hit says which agent said it. Full text is NOT returned — pass the ids you care about to oracle_session_excerpt. The index is built from each agent's own local session store and refreshes itself on each call.",
       inputSchema: {
         query: z
           .string()

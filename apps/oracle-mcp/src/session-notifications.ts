@@ -6,7 +6,12 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { oracleDir, sessionsSnapshot } from "./oracle.ts";
-import { fetchMessages, isCompactLine, type SessionMessage } from "./session-reads.ts";
+import {
+  endsInCompact,
+  fetchMessages,
+  isCompactLine,
+  type SessionMessage,
+} from "./session-reads.ts";
 import {
   deliverSessionNotification,
   withdrawSessionNotifications,
@@ -89,8 +94,9 @@ export interface SessionLiveness {
 }
 interface NotificationDeps {
   output: (id: string) => Promise<string>;
-  /** Whether the session's last turn was a `/compact`, which has no result of its own. */
-  compacted?: (id: string) => Promise<boolean>;
+  /** Whether the session's last turn was a `/compact`, which has no result of its own.
+   *  `since`: when its last result was told. */
+  compacted?: (id: string, since: number) => Promise<boolean>;
   deliver: (subscriber: string, text: string) => Promise<void>;
   /** Every known session; null when the core cannot say, which escalates nothing. */
   sessions?: () => Promise<Map<string, SessionLiveness> | null>;
@@ -365,13 +371,13 @@ export class SessionNotifications {
       return Number(removed);
     });
   }
-  private lastOutput(subscriptionId: string): string | undefined {
+  private lastTold(subscriptionId: string): SessionNotification | undefined {
     const row = this.db
       .prepare(
         "SELECT body FROM notifications WHERE subscription_id = ? ORDER BY rowid DESC LIMIT 1",
       )
       .get(subscriptionId);
-    return row && (JSON.parse(String(row.body)) as SessionNotification).output;
+    return row && (JSON.parse(String(row.body)) as SessionNotification);
   }
   private advance(row: SessionSubscription, event: NotificationEvent, finished: boolean): void {
     // Dispatch alerts follow the child until it finishes; explicit session
@@ -472,10 +478,10 @@ export class SessionNotifications {
         }
         const text = event.error ?? extractResultBlock(output!) ?? output!.slice(-6000);
         // Told already: a compact settles on the same reply as the turn before it.
+        const told = event.state === "idle" ? this.lastTold(row.id) : undefined;
         if (
-          event.state === "idle" &&
-          this.lastOutput(row.id) === text &&
-          (await this.deps.compacted?.(event.sessionId).catch(() => false))
+          told?.output === text &&
+          (await this.deps.compacted?.(event.sessionId, told.at).catch(() => false))
         ) {
           this.advance(row, event, finished);
           continue;
@@ -772,7 +778,7 @@ export function sessionNotifications(): SessionNotifications {
   if (existing) return existing;
   const instance = new SessionNotifications(join(oracleDir(), "session-notifications.sqlite"), {
     output: async (id) => latestAssistantResponse((await fetchMessages(id, 12)).messages),
-    compacted: async (id) => (await fetchMessages(id, 3)).messages.slice(-1).some(isCompactLine),
+    compacted: async (id, since) => endsInCompact((await fetchMessages(id, 3)).messages, since),
     deliver: deliverSessionNotification,
     withdraw: withdrawSessionNotifications,
     sessions: async () => sessionLiveness(await sessionsSnapshot()),

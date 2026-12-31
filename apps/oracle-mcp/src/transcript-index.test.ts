@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   claudeSource,
   closeIndex,
+  codexSource,
   getExcerpt,
   opencodeSource,
   openIndex,
@@ -88,7 +89,9 @@ describe("parseTranscriptLine", () => {
   it("ignores non-message lines, blank bodies and malformed JSON", () => {
     expect(parseTranscriptLine('{"type":"mode","mode":"normal"}')).toBeUndefined();
     expect(parseTranscriptLine(line("user", ""))).toBeUndefined();
-    expect(parseTranscriptLine(line("assistant", [{ type: "thinking", thinking: "x" }]))).toBeUndefined();
+    expect(
+      parseTranscriptLine(line("assistant", [{ type: "thinking", thinking: "x" }])),
+    ).toBeUndefined();
     expect(parseTranscriptLine("{not json")).toBeUndefined();
   });
 
@@ -155,7 +158,11 @@ describe("refreshIndex + searchTranscripts", () => {
   });
 
   it("honours limit", () => {
-    writeTranscript("-p", "s", Array.from({ length: 10 }, (_, i) => line("user", `repeated token ${i}`)));
+    writeTranscript(
+      "-p",
+      "s",
+      Array.from({ length: 10 }, (_, i) => line("user", `repeated token ${i}`)),
+    );
     refreshIndex(db, root);
     expect(searchTranscripts("repeated", { limit: 3 }, db)).toHaveLength(3);
   });
@@ -216,7 +223,9 @@ describe("incremental refresh", () => {
 
 describe("getExcerpt", () => {
   it("returns the full text for one id", () => {
-    writeTranscript("-p", "s", [line("user", "the full body of this turn is longer than a snippet")]);
+    writeTranscript("-p", "s", [
+      line("user", "the full body of this turn is longer than a snippet"),
+    ]);
     refreshIndex(db, root);
     const [hit] = searchTranscripts("snippet", {}, db);
     const excerpt = getExcerpt(hit!.id, 0, db);
@@ -296,7 +305,9 @@ function addMessage(
   const created = opts.created ?? 1_780_000_000_000;
   const updated = opts.updated ?? created;
   src
-    .prepare("INSERT OR REPLACE INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)")
+    .prepare(
+      "INSERT OR REPLACE INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)",
+    )
     .run(
       opts.id,
       opts.session,
@@ -307,10 +318,73 @@ function addMessage(
   for (const part of opts.parts) {
     partSeq += 1;
     src
-      .prepare("INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(`prt_${partSeq}`, opts.id, opts.session, created, opts.partUpdated ?? updated, JSON.stringify(part));
+      .prepare(
+        "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        `prt_${partSeq}`,
+        opts.id,
+        opts.session,
+        created,
+        opts.partUpdated ?? updated,
+        JSON.stringify(part),
+      );
   }
 }
+
+describe("codexSource", () => {
+  const id = "01a27fe4-8698-7df2-b848-cbfa8e6de970";
+  const row = (type: string, payload: unknown): string =>
+    `${JSON.stringify({ timestamp: "2026-12-16T17:26:53.232Z", type, payload })}\n`;
+  const said = (role: string, ...texts: string[]): string =>
+    row("response_item", {
+      type: "message",
+      role,
+      content: texts.map((text) => ({ type: "input_text", text })),
+    });
+
+  it("indexes prose and tool calls once, and keeps project and branch on appended turns", () => {
+    const dir = join(root, "2026", "12", "16");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `rollout-2026-12-16T17-26-53-${id}.jsonl`);
+    writeFileSync(
+      path,
+      [
+        row("session_meta", { id, cwd: "/Users/me/personal/juancode", git: { branch: "main" } }),
+        said("developer", "marmalade developer"),
+        said("user", "# AGENTS.md instructions for /x marmalade", "<environment_context>marmalade"),
+        said("user", "why marmalade"),
+        // The event mirrors the message above it.
+        row("event_msg", { type: "item_completed", item: { text: "why marmalade" } }),
+        row("response_item", { type: "custom_tool_call", name: "exec", input: "rg quince" }),
+        row("response_item", {
+          type: "custom_tool_call_output",
+          output: [{ type: "input_text", text: "quince found" }, { type: "input_image" }],
+        }),
+        row("compacted", { message: "", replacement_history: [{ text: "marmalade" }] }),
+      ].join(""),
+    );
+    expect(refreshIndex(db, [codexSource(root)]).entriesAdded).toBe(3);
+    expect(searchTranscripts("marmalade", {}, db)).toMatchObject([
+      { agent: "codex", sessionId: id, project: "personal/juancode", branch: "main", role: "user" },
+    ]);
+    expect(
+      searchTranscripts("quince", {}, db)
+        .map((h) => h.role)
+        .sort(),
+    ).toEqual(["assistant", "user"]);
+
+    appendFileSync(path, said("assistant", "because of apricots"));
+    expect(refreshIndex(db, [codexSource(root)]).entriesAdded).toBe(1);
+    expect(searchTranscripts("apricots", { agents: ["codex"] }, db)).toMatchObject([
+      { sessionId: id, project: "personal/juancode", branch: "main", role: "assistant" },
+    ]);
+  });
+
+  it("is silent where Codex has never run", () => {
+    expect(refreshIndex(db, [codexSource(join(root, "absent"))]).filesScanned).toBe(0);
+  });
+});
 
 describe("opencodeSource", () => {
   let ocPath: string;
@@ -319,10 +393,9 @@ describe("opencodeSource", () => {
   beforeEach(() => {
     ocPath = join(root, "opencode.db");
     src = makeOpencodeDb(ocPath);
-    src.prepare("INSERT INTO session (id, directory) VALUES (?, ?)").run(
-      "ses_1",
-      "/Users/me/workdir/personal/juancode",
-    );
+    src
+      .prepare("INSERT INTO session (id, directory) VALUES (?, ?)")
+      .run("ses_1", "/Users/me/workdir/personal/juancode");
   });
 
   afterEach(() => {
@@ -365,7 +438,12 @@ describe("opencodeSource", () => {
   });
 
   it("skips messages with no prose and never indexes attachment data URIs", () => {
-    addMessage(src, { id: "msg_1", session: "ses_1", role: "assistant", parts: [{ type: "step-finish" }] });
+    addMessage(src, {
+      id: "msg_1",
+      session: "ses_1",
+      role: "assistant",
+      parts: [{ type: "step-finish" }],
+    });
     addMessage(src, {
       id: "msg_2",
       session: "ses_1",
@@ -387,7 +465,10 @@ describe("opencodeSource", () => {
     });
     expect(refreshIndex(db, [opencodeSource(ocPath)]).entriesAdded).toBe(1);
     // Nothing new: the watermark holds.
-    expect(refreshIndex(db, [opencodeSource(ocPath)])).toMatchObject({ filesUpdated: 0, entriesAdded: 0 });
+    expect(refreshIndex(db, [opencodeSource(ocPath)])).toMatchObject({
+      filesUpdated: 0,
+      entriesAdded: 0,
+    });
 
     addMessage(src, {
       id: "msg_2",
@@ -404,7 +485,10 @@ describe("opencodeSource", () => {
       id: "msg_2",
       session: "ses_1",
       role: "assistant",
-      parts: [{ type: "text", text: "second opencode turn" }, { type: "text", text: "a late addendum" }],
+      parts: [
+        { type: "text", text: "second opencode turn" },
+        { type: "text", text: "a late addendum" },
+      ],
       created: 2_000,
       updated: 2_000,
       partUpdated: 9_000,
@@ -416,15 +500,44 @@ describe("opencodeSource", () => {
   });
 
   it("groups excerpt context per opencode session", () => {
-    addMessage(src, { id: "m1", session: "ses_1", role: "user", parts: [{ type: "text", text: "turn one" }], created: 1 });
-    addMessage(src, { id: "m2", session: "ses_1", role: "assistant", parts: [{ type: "text", text: "the needle" }], created: 2 });
-    addMessage(src, { id: "m3", session: "ses_1", role: "user", parts: [{ type: "text", text: "turn three" }], created: 3 });
-    src.prepare("INSERT INTO session (id, directory) VALUES (?, ?)").run("ses_2", "/Users/me/other");
-    addMessage(src, { id: "m4", session: "ses_2", role: "user", parts: [{ type: "text", text: "unrelated" }], created: 4 });
+    addMessage(src, {
+      id: "m1",
+      session: "ses_1",
+      role: "user",
+      parts: [{ type: "text", text: "turn one" }],
+      created: 1,
+    });
+    addMessage(src, {
+      id: "m2",
+      session: "ses_1",
+      role: "assistant",
+      parts: [{ type: "text", text: "the needle" }],
+      created: 2,
+    });
+    addMessage(src, {
+      id: "m3",
+      session: "ses_1",
+      role: "user",
+      parts: [{ type: "text", text: "turn three" }],
+      created: 3,
+    });
+    src
+      .prepare("INSERT INTO session (id, directory) VALUES (?, ?)")
+      .run("ses_2", "/Users/me/other");
+    addMessage(src, {
+      id: "m4",
+      session: "ses_2",
+      role: "user",
+      parts: [{ type: "text", text: "unrelated" }],
+      created: 4,
+    });
 
     refreshIndex(db, [opencodeSource(ocPath)]);
     const [hit] = searchTranscripts("needle", {}, db);
-    expect(getExcerpt(hit!.id, 5, db)?.context?.map((c) => c.text)).toEqual(["turn one", "turn three"]);
+    expect(getExcerpt(hit!.id, 5, db)?.context?.map((c) => c.text)).toEqual([
+      "turn one",
+      "turn three",
+    ]);
   });
 
   it("survives a missing opencode DB", () => {
@@ -435,7 +548,12 @@ describe("opencodeSource", () => {
   });
 
   it("never writes to the opencode DB", () => {
-    addMessage(src, { id: "m1", session: "ses_1", role: "user", parts: [{ type: "text", text: "read only please" }] });
+    addMessage(src, {
+      id: "m1",
+      session: "ses_1",
+      role: "user",
+      parts: [{ type: "text", text: "read only please" }],
+    });
     const before = statSync(ocPath).mtimeMs;
     refreshIndex(db, [opencodeSource(ocPath)]);
     expect(searchTranscripts("read only please", {}, db)).toHaveLength(1);
@@ -448,7 +566,9 @@ describe("agent provenance and filtering", () => {
     writeTranscript("-p", "s", [line("user", "the same sentence in both agents")]);
     const ocPath = join(root, "oc.db");
     const src = makeOpencodeDb(ocPath);
-    src.prepare("INSERT INTO session (id, directory) VALUES (?, ?)").run("ses_1", "/Users/me/workdir/personal/juancode");
+    src
+      .prepare("INSERT INTO session (id, directory) VALUES (?, ?)")
+      .run("ses_1", "/Users/me/workdir/personal/juancode");
     addMessage(src, {
       id: "m1",
       session: "ses_1",
@@ -464,8 +584,12 @@ describe("agent provenance and filtering", () => {
     expect(all).toHaveLength(2);
     expect(new Set(all.map((h) => h.agent))).toEqual(new Set(["claude", "opencode"]));
 
-    expect(searchTranscripts("sentence", { agents: ["claude"] }, db).map((h) => h.agent)).toEqual(["claude"]);
-    expect(searchTranscripts("sentence", { agents: ["opencode"] }, db).map((h) => h.agent)).toEqual(["opencode"]);
+    expect(searchTranscripts("sentence", { agents: ["claude"] }, db).map((h) => h.agent)).toEqual([
+      "claude",
+    ]);
+    expect(searchTranscripts("sentence", { agents: ["opencode"] }, db).map((h) => h.agent)).toEqual(
+      ["opencode"],
+    );
     // An empty list means "no filter", not "no agents".
     expect(searchTranscripts("sentence", { agents: [] }, db)).toHaveLength(2);
 

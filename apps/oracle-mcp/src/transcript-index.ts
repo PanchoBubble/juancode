@@ -1,8 +1,8 @@
 // Progressive-disclosure recall over past agent sessions (juancode-48wz, juancode-eo4r).
 //
 // Every agent already writes its sessions somewhere on disk — Claude Code to
-// ~/.claude/projects/<slug>/<sessionId>.jsonl, opencode to a SQLite DB under
-// ~/.local/share/opencode — so we index what is already there rather than capturing
+// ~/.claude/projects/<slug>/<sessionId>.jsonl, Codex to rollouts under ~/.codex/sessions,
+// opencode to a SQLite DB under ~/.local/share/opencode — so we index what is already there rather than capturing
 // anything new: no extra runtime, no vector DB, no always-on worker. SQLite FTS5 (via the
 // bundled node:sqlite) gives keyword search; the two-step search -> excerpt shape keeps
 // recall cheap in tokens, since a hit list is a few dozen tokens and full text is only
@@ -61,13 +61,14 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { parseTranscriptLine } from "./transcript-lines.ts";
+import { parseTranscriptLine, type TranscriptEntry } from "./transcript-lines.ts";
+import { parseRolloutLine, parseRolloutMeta } from "./codex-lines.ts";
 import { parseOpencodeMessage, textOfParts } from "./opencode-parts.ts";
 
 export { parseTranscriptLine } from "./transcript-lines.ts";
 
-/** Which agent produced an entry. Open-ended on purpose: a third reader adds a label. */
-export type AgentLabel = "claude" | "opencode" | (string & {});
+/** Which agent produced an entry. Open-ended on purpose: another reader adds a label. */
+export type AgentLabel = "claude" | "codex" | "opencode" | (string & {});
 
 /** One search hit: enough to decide whether to fetch the full excerpt, no more. */
 export type SearchHit = {
@@ -108,7 +109,7 @@ export type SearchOptions = {
 };
 
 /** `filesScanned` / `filesUpdated` count source units: a jsonl transcript for Claude
- *  Code, a session for opencode. */
+ *  Code and Codex, a session for opencode. */
 export type RefreshStats = { filesScanned: number; filesUpdated: number; entriesAdded: number };
 
 /** A row on its way into the index, before it gets an id. */
@@ -117,7 +118,7 @@ export type IndexedEntry = {
   /** Grouping key for neighbour lookups: a transcript path, or `opencode:<sessionId>`. */
   path: string;
   /** Stable id of this row in its source, so a re-read replaces instead of duplicating.
-   *  Empty for append-only sources (Claude's jsonl) where a row can never change. */
+   *  Empty for append-only sources (Claude's and Codex's jsonl) where a row can never change. */
   srcId: string;
   sessionId: string;
   project: string;
@@ -135,7 +136,7 @@ export type SourceContext = {
   addEntry: (entry: IndexedEntry) => boolean;
 };
 
-/** One place sessions come from. Add a third by writing one of these. */
+/** One place sessions come from. Add another by writing one of these. */
 export type IndexSource = {
   agent: AgentLabel;
   refresh: (ctx: SourceContext) => void;
@@ -148,6 +149,13 @@ const MAX_LIMIT = 100;
 
 export function transcriptsDir(): string {
   return process.env.JUANCODE_CLAUDE_PROJECTS_DIR ?? join(homedir(), ".claude", "projects");
+}
+
+export function codexSessionsDir(): string {
+  return (
+    process.env.JUANCODE_CODEX_SESSIONS_DIR ??
+    join(process.env.CODEX_HOME || join(homedir(), ".codex"), "sessions")
+  );
 }
 
 export function opencodeDbPath(): string {
@@ -208,8 +216,10 @@ export function openIndex(path = indexDbPath()): DatabaseSync {
       .all()
       .map((r) => String((r as Record<string, unknown>).name)),
   );
-  if (!columns.has("agent")) db.exec("ALTER TABLE entries ADD COLUMN agent TEXT NOT NULL DEFAULT 'claude'");
-  if (!columns.has("srcId")) db.exec("ALTER TABLE entries ADD COLUMN srcId TEXT NOT NULL DEFAULT ''");
+  if (!columns.has("agent"))
+    db.exec("ALTER TABLE entries ADD COLUMN agent TEXT NOT NULL DEFAULT 'claude'");
+  if (!columns.has("srcId"))
+    db.exec("ALTER TABLE entries ADD COLUMN srcId TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE INDEX IF NOT EXISTS entries_agent ON entries(agent)");
   db.exec(
     "CREATE UNIQUE INDEX IF NOT EXISTS entries_src ON entries(agent, srcId) WHERE srcId <> ''",
@@ -226,7 +236,11 @@ export function closeIndex(): void {
 
 /** Read `path` from `offset` to EOF, returning whole lines only. The trailing partial
  *  line of a session still being written is left for the next refresh. */
-function readNewLines(path: string, offset: number, size: number): { lines: string[]; consumed: number } {
+function readNewLines(
+  path: string,
+  offset: number,
+  size: number,
+): { lines: string[]; consumed: number } {
   if (size <= offset) return { lines: [], consumed: offset };
   const fd = openSync(path, "r");
   try {
@@ -270,12 +284,33 @@ function listTranscripts(root: string): string[] {
   return files;
 }
 
-/** Claude Code: append-only JSONL under ~/.claude/projects. Only bytes appended since the
- *  last run are read, so a warm index refreshes in milliseconds even with hundreds of
- *  megabytes on disk. */
-export function claudeSource(root = transcriptsDir()): IndexSource {
+const UUID_LENGTH = 36;
+
+function listRollouts(root: string): string[] {
+  try {
+    return readdirSync(root, { recursive: true, encoding: "utf8" })
+      .filter((f) => /(^|\/)rollout-[^/]*\.jsonl$/.test(f))
+      .map((f) => join(root, f));
+  } catch {
+    return []; // Codex is not installed, or has never run.
+  }
+}
+
+/** Codex's first line carries its base instructions: ~30 KB today. */
+function readFirstLine(path: string): string {
+  return readNewLines(path, 0, Math.min(statSync(path).size, 1_000_000)).lines[0] ?? "";
+}
+
+/** Append-only JSONL, one file per session. Only bytes appended since the last run are
+ *  read, so a warm index refreshes in milliseconds even with hundreds of megabytes on
+ *  disk. `parserFor` is called once per file that grew. */
+function jsonlSource(
+  agent: AgentLabel,
+  list: () => string[],
+  parserFor: (path: string) => (line: string) => TranscriptEntry | undefined,
+): IndexSource {
   return {
-    agent: "claude",
+    agent,
     refresh({ db, stats, addEntry }) {
       const known = new Map<string, { offset: number; mtimeMs: number }>();
       for (const row of db.prepare("SELECT path, offset, mtimeMs FROM files").all()) {
@@ -286,7 +321,7 @@ export function claudeSource(root = transcriptsDir()): IndexSource {
         "INSERT INTO files (path, offset, mtimeMs) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET offset = excluded.offset, mtimeMs = excluded.mtimeMs",
       );
 
-      for (const path of listTranscripts(root)) {
+      for (const path of list()) {
         let size: number;
         let mtimeMs: number;
         try {
@@ -313,13 +348,14 @@ export function claudeSource(root = transcriptsDir()): IndexSource {
           continue;
         }
         const fallbackSession = basename(path, ".jsonl");
+        const parseLine = parserFor(path);
         db.exec("BEGIN");
         try {
           for (const line of lines) {
-            const entry = parseTranscriptLine(line);
+            const entry = parseLine(line);
             if (!entry) continue;
             addEntry({
-              agent: "claude",
+              agent,
               path,
               srcId: "",
               sessionId: entry.sessionId || fallbackSession,
@@ -341,6 +377,32 @@ export function claudeSource(root = transcriptsDir()): IndexSource {
       }
     },
   };
+}
+
+/** Claude Code: ~/.claude/projects/<slug>/<sessionId>.jsonl. */
+export function claudeSource(root = transcriptsDir()): IndexSource {
+  return jsonlSource(
+    "claude",
+    () => listTranscripts(root),
+    () => parseTranscriptLine,
+  );
+}
+
+/** Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl. Only the first line says
+ *  where the session ran, so it is read again whenever the file has grown. */
+export function codexSource(root = codexSessionsDir()): IndexSource {
+  return jsonlSource(
+    "codex",
+    () => listRollouts(root),
+    (path) => {
+      const meta = parseRolloutMeta(readFirstLine(path));
+      const sessionId = basename(path, ".jsonl").slice(-UUID_LENGTH);
+      return (line) => {
+        const entry = parseRolloutLine(line);
+        return entry && { sessionId, ...meta, ...entry };
+      };
+    },
+  );
 }
 
 /** Open opencode's store without ever writing to it. A live opencode session holds the
@@ -419,7 +481,9 @@ export function opencodeSource(path = opencodeDbPath()): IndexSource {
             watermark = Math.max(watermark, Number(row.updated));
             const message = parseOpencodeMessage(row.data);
             if (!message) continue;
-            const parts = partsOf.all(row.id).map((p) => String((p as Record<string, unknown>).data));
+            const parts = partsOf
+              .all(row.id)
+              .map((p) => String((p as Record<string, unknown>).data));
             const text = textOfParts(parts);
             if (!text) continue;
             const wrote = addEntry({
@@ -456,9 +520,9 @@ export function opencodeSource(path = opencodeDbPath()): IndexSource {
   };
 }
 
-/** Every reader this machine has. opencode is skipped silently when it is not installed. */
+/** Every reader this machine has. One that is not installed is skipped silently. */
 export function defaultSources(): IndexSource[] {
-  return [claudeSource(), opencodeSource()];
+  return [claudeSource(), codexSource(), opencodeSource()];
 }
 
 /** Insert rows, replacing whatever a source wrote earlier for the same `srcId`. That is
@@ -469,7 +533,9 @@ function entryWriter(db: DatabaseSync): (entry: IndexedEntry) => boolean {
   // `srcId <> ''` is redundant for a caller (we only run these with a real srcId) but it
   // is what lets SQLite use the partial `entries_src` index instead of scanning; without
   // it a cold opencode index is quadratic.
-  const existing = db.prepare("SELECT text FROM entries WHERE agent = ? AND srcId = ? AND srcId <> ''");
+  const existing = db.prepare(
+    "SELECT text FROM entries WHERE agent = ? AND srcId = ? AND srcId <> ''",
+  );
   const unindex = db.prepare(
     "INSERT INTO entries_fts (entries_fts, rowid, text) SELECT 'delete', id, text FROM entries WHERE agent = ? AND srcId = ? AND srcId <> ''",
   );
@@ -625,11 +691,15 @@ export function getExcerpt(id: number, contextEntries = 0, db = openIndex()): Ex
   // several refreshes has gaps in its id range.
   const path = String(r.path);
   const before = db
-    .prepare("SELECT id, role, ts, text FROM entries WHERE path = ? AND id < ? ORDER BY id DESC LIMIT ?")
+    .prepare(
+      "SELECT id, role, ts, text FROM entries WHERE path = ? AND id < ? ORDER BY id DESC LIMIT ?",
+    )
     .all(path, hit.id, span)
     .reverse();
   const after = db
-    .prepare("SELECT id, role, ts, text FROM entries WHERE path = ? AND id > ? ORDER BY id ASC LIMIT ?")
+    .prepare(
+      "SELECT id, role, ts, text FROM entries WHERE path = ? AND id > ? ORDER BY id ASC LIMIT ?",
+    )
     .all(path, hit.id, span);
   hit.context = [...before, ...after].map((n) => {
     const c = n as Record<string, unknown>;

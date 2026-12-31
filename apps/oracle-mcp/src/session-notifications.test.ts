@@ -8,7 +8,7 @@ import {
   SessionNotifications,
   type NotificationEvent,
 } from "./session-notifications.ts";
-import { isCompactLine } from "./session-reads.ts";
+import { endsInCompact, isCompactLine } from "./session-reads.ts";
 
 const stores: SessionNotifications[] = [];
 const dirs: string[] = [];
@@ -59,6 +59,37 @@ describe("durable session notifications", () => {
     await turn();
     expect(deliver).toHaveBeenCalledTimes(1);
     // The same words from a real turn are a new result.
+    messages.push(said("user", "Again"), said("assistant", "Done it"));
+    await turn();
+    expect(deliver).toHaveBeenCalledTimes(2);
+  });
+
+  it("tells a Codex result once although its compact leaves no line", async () => {
+    let at = Date.now() - 1000;
+    const said = (role: "user" | "assistant", text: string) => ({
+      seq: at,
+      atMs: at++,
+      role,
+      text,
+    });
+    const messages = [said("user", "Do it"), said("assistant", "Done it")];
+    const deliver = vi.fn(async (_id: string, _text: string) => {});
+    const store = new SessionNotifications(":memory:", {
+      output: async () => latestAssistantResponse(messages),
+      compacted: async (_id, since) => endsInCompact(messages, since),
+      deliver,
+    });
+    stores.push(store);
+    await store.subscribe({ subscriber: "parent", targetType: "session", targetId: "child" });
+    const turn = async () => {
+      await store.publish(event("busy"));
+      await store.publish(event("idle"));
+    };
+    await turn();
+    await turn();
+    expect(deliver).toHaveBeenCalledTimes(1);
+    // The same words from a real turn are a new result.
+    at = Date.now() + 1000;
     messages.push(said("user", "Again"), said("assistant", "Done it"));
     await turn();
     expect(deliver).toHaveBeenCalledTimes(2);
