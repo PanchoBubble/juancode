@@ -1217,7 +1217,6 @@ private extension View {
 }
 
 struct SidebarView: View {
-    @State private var sidebarHeight: CGFloat = 600
     @AppStorage("sidebar.history") private var showingHistory = false
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
     @State private var wipReviewsExpanded = true
@@ -2257,7 +2256,7 @@ struct SidebarView: View {
             .onChange(of: model.newSessionPopover.pending) { _, _ in revealNewSessionPopoverHeader(proxy, groups) }
             .onChange(of: model.sidebarRevealToken) { _, _ in revealAndScroll(proxy) }
             }
-            AssistantGroup(maxChatHeight: max(50, sidebarHeight * 0.4))
+            AssistantGroup()
                 .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 4)
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
@@ -2293,7 +2292,6 @@ struct SidebarView: View {
         }
         // One even surface under the whole sidebar (design fill #141416).
         .background(SidebarStyle.surface)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sidebarHeight = $0 }
         .onAppear { model.loadExternalSessions() }
         .task(id: BodySearchKey(query: query, on: searchBodies)) {
             let q = query.trimmingCharacters(in: .whitespaces)

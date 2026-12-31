@@ -41,7 +41,7 @@ extension AppModel {
 /// The projects sidebar collapsed to a 56pt icon rail (juancode-jx9m.13,
 /// designs/sidebar-collapsed-history-status.fig "Collapsed sidebar / A"): open and
 /// working totals, a tile per open project with the header's two counts below
-/// it, then Assistant, Oracle and My tasks. Any tile brings the sidebar back.
+/// it, then Assistant and My tasks. Any tile brings the sidebar back.
 struct CollapsedSidebarRail: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -127,20 +127,12 @@ struct CollapsedSidebarRail: View {
         let assistant = oracle.assistant
         let unread = assistant.unreadNotificationCount
         let at = AssistantGroup.briefStatus(assistant.snapshot).at
-        let chats = oracle.orderedChats
-        let liveChats = chats.count { $0.status == .running && !$0.dormant }
         let tasks = assistant.tasks.count
         iconTile("waveform", tint: AssistantGroup.amber, fill: AssistantGroup.amber.opacity(0.14),
                  count: unread, badgeFill: AssistantGroup.amber, badgeInk: AgentMapStyle.badgeInk,
                  help: (["Assistant", "Daily brief"] + [at].compactMap { $0 } + (unread > 0 ? ["\(unread) unread"] : []))
                     .joined(separator: " · ")) {
             oracle.showAssistant()
-        }
-        iconTile("sparkles", tint: .purple, fill: WorkspaceTheme.raised,
-                 count: liveChats, badgeFill: WorkspaceTheme.accent.opacity(0.3), badgeInk: WorkspaceTheme.accent,
-                 help: "Oracle · \(liveChats) open · \(chats.count) saved chats") {
-            UserDefaults.standard.set(false, forKey: "sidebar.assistantCollapsed")
-            model.projectsSidebarVisible = true
         }
         iconTile("checklist", tint: SidebarStyle.projectName, fill: WorkspaceTheme.raised,
                  count: tasks, badgeFill: Color.appHairline(0.2), badgeInk: SidebarStyle.projectName,

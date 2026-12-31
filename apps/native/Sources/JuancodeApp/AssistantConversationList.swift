@@ -1,6 +1,8 @@
 import SwiftUI
 import JuancodeClient
 import JuancodeCore
+import JuancodeDesktop
+import JuancodeServices
 
 // The conversation switcher and the new conversation's picker (designs/assistant-window.fig),
 // shared by the docked panel and the floating window.
@@ -14,6 +16,10 @@ struct AssistantConversationList: View {
     let onBrief: () -> Void
     @Environment(OracleModel.self) private var oracle
     @Environment(AppModel.self) private var model
+    @Environment(\.showJuancode) private var showJuancode
+    @State private var confirmingDelete: SessionMeta?
+    @State private var showingActivity = false
+    @State private var dropTarget: String?
     @State private var query = ""
     @State private var showingClosed = false
     @State private var hovered: String?
@@ -26,10 +32,27 @@ struct AssistantConversationList: View {
         let matches = { (chats: [SessionMeta]) in
             search.isEmpty ? chats : chats.filter { $0.title.localizedCaseInsensitiveContains(search) }
         }
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        let chats = oracle.orderedChats
+        let lineage = AssistantLineage(sessions: model.sessions, chats: Set(chats.map(\.id)))
+        let work = lineage.origin.isEmpty ? [:] : AssistantWorkRollup.byChat(map: model.mapStore.map, groups: model.mapStore.groups)
+        // Open questions from dispatched sessions, counted against the chat they came from.
+        var asks: [String: Int] = [:]
+        for q in model.assistantQuestions {
+            if let asker = q.source.sessionId, let chat = lineage.origin[asker] { asks[chat, default: 0] += 1 }
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: sidebar ? 4 : 8) {
                 Text(sidebar ? "Chats" : "Conversations").font(.system(size: sidebar ? 14 : 19, weight: .semibold))
                 Spacer()
+                Button { showingActivity.toggle() } label: { Image(systemName: "list.bullet.rectangle") }
+                    .buttonStyle(.plain)
+                    .help("Activity: the Assistant's recent tool calls")
+                    .accessibilityLabel("Activity")
+                    .clickCursor()
+                    .popover(isPresented: $showingActivity, arrowEdge: .bottom) {
+                        AssistantActivityView(assistant: oracle.assistant)
+                            .fixesPopoverFirstClick()
+                    }
                 Button { oracle.startNewConversation(); done() } label: { Label("New", systemImage: "plus") }
                     .buttonStyle(AssistantPrimaryButtonStyle()).fixedSize().clickCursor()
             }
@@ -44,7 +67,22 @@ struct AssistantConversationList: View {
                         briefRow
                         divider
                     }
-                    ForEach(matches(oracle.orderedChats), id: \.id) { row($0, closed: false) }
+                    ForEach(matches(chats), id: \.id) { chat in
+                        row(chat, closed: false, asks: asks[chat.id] ?? 0,
+                            kids: lineage.descendants(of: chat.id), work: work[chat.id])
+                            .overlay(alignment: .top) {
+                                if dropTarget == chat.id { Color.accentColor.frame(height: 2) }
+                            }
+                            .draggable(chat.id) { Text(chat.title.isEmpty ? "New chat" : chat.title) }
+                            .dropDestination(for: String.self) { items, _ in
+                                dropTarget = nil
+                                guard let id = items.first, chats.contains(where: { $0.id == id }) else { return false }
+                                oracle.moveChat(id, onto: chat.id)
+                                return true
+                            } isTargeted: { hovering in
+                                dropTarget = hovering ? chat.id : (dropTarget == chat.id ? nil : dropTarget)
+                            }
+                    }
                     let closed = matches(oracle.closedChats)
                     if search.isEmpty {
                         divider
@@ -65,6 +103,20 @@ struct AssistantConversationList: View {
         .padding(sidebar ? 8 : 20)
         .frame(maxWidth: AssistantChatView.columnWidth, maxHeight: .infinity, alignment: .top)
         .frame(maxWidth: .infinity)
+        .alert("Delete \"\(confirmingDelete.map { $0.title.isEmpty ? "New chat" : $0.title } ?? "chat")\"?", isPresented: Binding(
+            get: { confirmingDelete != nil },
+            set: { if !$0 { confirmingDelete = nil } }
+        ), presenting: confirmingDelete) { meta in
+            Button("Cancel", role: .cancel) { confirmingDelete = nil }
+            Button("Delete chat", role: .destructive) {
+                oracle.deleteOracle(meta.id)
+                confirmingDelete = nil
+            }
+        } message: { meta in
+            Text(model.isLive(meta.id)
+                 ? "This will terminate the running agent and discard the conversation and its scrollback for good."
+                 : "This will discard the conversation and its scrollback for good.")
+        }
     }
 
     private var divider: some View {
@@ -88,9 +140,14 @@ struct AssistantConversationList: View {
         }.buttonStyle(.plain).clickCursor()
     }
 
-    private func row(_ chat: SessionMeta, closed: Bool) -> some View {
+    private func row(_ chat: SessionMeta, closed: Bool, asks: Int = 0,
+                     kids: [String] = [], work: AssistantWorkRollup? = nil) -> some View {
+        let chain = model.chain(forSession: chat.id) ?? kids.lazy.compactMap { model.chain(forSession: $0) }.first
+        let live = model.isLive(chat.id)
+        let compaction = oracle.compaction[chat.id]?.state
+        let context = AssistantRowContextSlot.resolve(live: live, compaction: compaction, usagePercent: chat.usage?.contextPercent)
         let current = chat.id == oracle.conversation.sessionId
-        let (dot, state): (Color, String) = if !model.isLive(chat.id) {
+        let (dot, state): (Color, String) = if !live {
             (WorkspaceTheme.border, closed ? "closed" : "asleep")
         } else {
             switch model.activity(chat.id) {
@@ -117,24 +174,31 @@ struct AssistantConversationList: View {
                             if pinned { Image(systemName: "pin.fill").font(.system(size: 9)) }
                             Text(chat.title.isEmpty ? "New chat" : chat.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                         }.foregroundStyle(WorkspaceTheme.text)
+                        if let work { Text(work.subline).font(.caption).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1) }
                         Text(detail).font(.system(size: 13)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).clickCursor()
-                .help(chat.title)
+                .help(chat.title + "\n" + Self.rowHelp(chat, live: live, activity: model.activity(chat.id),
+                    failed: !live && (chat.exitCode ?? 0) != 0, unread: model.unreadSessions.contains(chat.id),
+                    chain: chain, asks: asks, compaction: compaction))
                 .accessibilityAddTraits(current ? .isSelected : [])
+                if asks > 0 {
+                    Text("\(asks)").foregroundStyle(WorkspaceTheme.attention)
+                        .accessibilityLabel("\(asks) open questions")
+                } else if context == .compacting {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left").accessibilityLabel("Compacting context")
+                } else if case let .percent(pct) = context, pct >= 60 {
+                    ContextRing(pct: pct, live: live)
+                }
                 if !sidebar, !closed, current || hovered == chat.id {
                     Button("Rename") { rename(chat) }
                     Button("Close") { oracle.closeAssistantChat(chat.id) }
                         .help("Stops it and keeps its history")
                 }
                 Menu {
-                    Button("Rename") { rename(chat) }
-                    if !closed {
-                        Button(pinned ? "Unpin" : "Pin") { model.togglePinned(chat.id) }
-                        Button("Close") { oracle.closeAssistantChat(chat.id) }
-                    }
+                    actions(chat, closed: closed, chain: chain, hasWork: work != nil)
                 } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("Conversation actions")
@@ -143,12 +207,139 @@ struct AssistantConversationList: View {
         .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(WorkspaceTheme.focus)
         .padding(.horizontal, sidebar ? 6 : 12).padding(.vertical, 9)
         .background(current ? WorkspaceTheme.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .contextMenu { actions(chat, closed: closed, chain: chain, hasWork: work != nil) }
         .onHover { hovered = $0 ? chat.id : (hovered == chat.id ? nil : hovered) }
+    }
+
+    @ViewBuilder
+    private func actions(_ chat: SessionMeta, closed: Bool, chain: Chain?, hasWork: Bool) -> some View {
+        if closed {
+            Button("Rename") { rename(chat) }
+        } else {
+            if let chain {
+                Button("Open chain") { showJuancode?(); model.openChain(slug: chain.slug) }
+            }
+            if hasWork {
+                Button("Show dispatched work") {
+                    showJuancode?()
+                    oracle.openAssistantChat(chat.id)
+                    model.agentMapFocusScope = .origin(chat.id)
+                }
+            }
+            let entries = AssistantChatMenuEntry.entries(live: model.isLive(chat.id), pinned: model.pinnedSessions.contains(chat.id))
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                switch entry {
+                case let .item(title, action, destructive):
+                    Button(title, role: destructive ? .destructive : nil) { perform(action, on: chat) }
+                case .separator:
+                    Divider()
+                }
+            }
+        }
+    }
+
+    private func perform(_ action: AssistantChatAction, on chat: SessionMeta) {
+        switch action {
+        case .rename:
+            rename(chat)
+        case .togglePin:
+            model.togglePinned(chat.id)
+        case .restart:
+            oracle.restartAgent(chat.id)
+        case .kill:
+            model.killSession(chat.id)
+        case .activity:
+            showingActivity = true
+        case .close:
+            oracle.closeAssistantChat(chat.id)
+        case .delete:
+            confirmingDelete = chat
+        }
     }
 
     private func rename(_ chat: SessionMeta) {
         name = chat.title
         renaming = chat.id
+    }
+
+    /// Status · last message age, then chain and open questions, then context (design pki4 E).
+    static func rowHelp(_ chat: SessionMeta, live: Bool, activity: SessionActivity?, failed: Bool,
+                        unread: Bool, chain: Chain?, asks: Int,
+                        compaction: ChatCompaction.State? = nil) -> String {
+        let effectiveCompaction = live ? compaction : nil
+        let status = failed
+            ? "Exited with code \(chat.exitCode ?? 0)"
+            : effectiveCompaction == .running
+            ? "Compacting context"
+            : SessionStatusAppearance.help(live: live, activity: activity, unread: unread, unseenDone: false)
+        let age = shortAge(chat.updatedAt)
+        let when = age == "now" ? "just now" : age == "yest." ? "yesterday" : "\(age) ago"
+        var lines = ["\(status) · last message \(when)"]
+        var work: [String] = []
+        if let chain { work.append("Chain \(chain.name)") }
+        if asks > 0 { work.append("\(asks) open question\(asks == 1 ? "" : "s")") }
+        if !work.isEmpty { lines.append(work.joined(separator: " · ")) }
+        if effectiveCompaction == .done {
+            lines.append("Context compacted")
+        } else if let u = chat.usage, let pct = u.contextPercent {
+            var ctx = "Context \(pct)%"
+            if let t = u.contextTokens, let w = u.contextWindow {
+                ctx += " · \(SessionUsageFormat.tokens(t)) of \(SessionUsageFormat.tokens(w))"
+            }
+            if let m = u.model { ctx += " · \(m)" }
+            lines.append(ctx)
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// What a Assistant chat row shows in its context % slot (pki4 frame E).
+enum AssistantRowContextSlot: Equatable {
+    case compacting
+    case percent(Int)
+    case empty
+
+    static func resolve(live: Bool, compaction: ChatCompaction.State?, usagePercent: Int?) -> Self {
+        switch live ? compaction : nil {
+        case .running: .compacting
+        case .done: .empty
+        case .queued, .failed, nil: usagePercent.map(Self.percent) ?? .empty
+        }
+    }
+}
+
+/// Actions offered for one Assistant chat row (right-click context menu and ⋯ menu).
+enum AssistantChatAction: Equatable {
+    case rename
+    case togglePin
+    case restart
+    case kill
+    case activity
+    case close
+    case delete
+}
+
+/// One row of an Assistant chat's menu. Pure so both the right-click menu and the
+/// ⋯ menu render the exact same items and tests can verify them directly.
+enum AssistantChatMenuEntry: Equatable {
+    case item(title: String, action: AssistantChatAction, destructive: Bool = false)
+    case separator
+
+    static func entries(live: Bool, pinned: Bool) -> [AssistantChatMenuEntry] {
+        var out: [AssistantChatMenuEntry] = [
+            .item(title: "Rename…", action: .rename),
+            .item(title: pinned ? "Unpin" : "Pin", action: .togglePin),
+        ]
+        if live {
+            out.append(.item(title: "Restart Agent", action: .restart))
+            out.append(.item(title: "Kill Agent", action: .kill, destructive: true))
+        }
+        out.append(.separator)
+        out.append(.item(title: "Activity…", action: .activity))
+        out.append(.separator)
+        out.append(.item(title: "Close (keep history)", action: .close))
+        out.append(.item(title: "Delete…", action: .delete, destructive: true))
+        return out
     }
 }
 

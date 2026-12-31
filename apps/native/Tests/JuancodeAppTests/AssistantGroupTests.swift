@@ -94,19 +94,44 @@ import JuancodeWire
             exitCode: nil, createdAt: 0, updatedAt: Int(Date().timeIntervalSince1970 * 1000),
             cliSessionId: nil, skipPermissions: true, worktreePath: nil, usage: usage)
 
-        let running = AssistantGroup.rowHelp(chat, live: true, activity: .idle, failed: false,
+        let running = AssistantConversationList.rowHelp(chat, live: true, activity: .idle, failed: false,
                                              unread: false, chain: nil, asks: 0, compaction: .running)
         #expect(running.hasPrefix("Compacting context · "))
 
-        let done = AssistantGroup.rowHelp(chat, live: true, activity: .idle, failed: false,
+        let done = AssistantConversationList.rowHelp(chat, live: true, activity: .idle, failed: false,
                                           unread: false, chain: nil, asks: 0, compaction: .done)
         #expect(done.contains("Context compacted"))
         #expect(!done.contains("Context 84%"))
 
-        let deadRunning = AssistantGroup.rowHelp(chat, live: false, activity: nil, failed: false,
+        let deadRunning = AssistantConversationList.rowHelp(chat, live: false, activity: nil, failed: false,
                                                  unread: false, chain: nil, asks: 0, compaction: .running)
         #expect(!deadRunning.hasPrefix("Compacting context"))
         #expect(deadRunning.contains("Context 84%"))
+    }
+
+    @MainActor @Test func assistantCanSelectEverySavedChatWithoutReplacingSessions() {
+        _ = NSApplication.shared
+        let saved = [ProviderId.claude, .codex, .opencode].enumerated().map { index, provider in
+            oracleMeta("chat-\(index)", provider: provider, cwd: OraclePaths.controlDir, createdAt: index)
+        }
+        var closed = oracleMeta("closed", cwd: OraclePaths.controlDir, createdAt: 4)
+        closed.archived = true
+        let core = FakeOracleCore(saved + [closed, meta("unrelated")])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        let key = OracleModel.activeChatKey
+        let previous = UserDefaults.standard.string(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+
+        #expect(Set(oracle.orderedChats.map(\.id)) == Set(saved.map(\.id)))
+        #expect(oracle.closedChats.map(\.id) == [closed.id])
+        for chat in oracle.orderedChats + oracle.closedChats {
+            oracle.showConversation(chat.id)
+            #expect(oracle.conversation.sessionId == chat.id)
+        }
+        #expect(core.created.withLock { $0.isEmpty })
+        #expect(core.killedIds.withLock { $0.isEmpty })
+        #expect(core.deletedIds.withLock { $0.isEmpty })
     }
 
     @MainActor @Test func deleteOracleRepointsActiveChatAndTearsDownSession() {
