@@ -1,7 +1,13 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Express, Request, Response } from "express";
-import { resolve } from "node:path";
+import { stat } from "node:fs/promises";
+import { basename, resolve } from "node:path";
 import { z } from "zod";
+import {
+  ArchitectureRefused,
+  listArchitectureDocs,
+  listArchitectureViews,
+} from "./architecture.ts";
 import type { OwnerNotify } from "./assistant-service.ts";
 import {
   addFrameComment,
@@ -9,6 +15,7 @@ import {
   DesignNotFound,
   designTools,
   designToolSchema,
+  contentHash,
   listDesignDocs,
   listFrameComments,
   listFrames,
@@ -182,7 +189,7 @@ function registerChatReplyTool(server: McpServer): void {
       description:
         "Finish a design chat turn the owner sent from the juancode Designs panel: your reply text and, per pin, addressed (its comment gets your note as a reply and is resolved) or question (the note is your question; the comment stays open). Call once per turn, after the design_call edits.",
       inputSchema: {
-        path: z.string().min(1).describe("Absolute path of the .fig file"),
+        path: z.string().min(1).describe("The doc the prompt names (.fig or model.c4)"),
         turn: z.number().int().positive().describe("The turn number from the prompt"),
         text: z.string().trim().min(1).describe("What you changed, for the owner"),
         pins: z
@@ -285,7 +292,21 @@ function designErr(res: Response, e: unknown): void {
   const msg = e instanceof Error ? e.message : String(e);
   if (e instanceof ChatError) return void res.status(400).json({ error: msg });
   const notFound = e instanceof DesignNotFound || (e as { code?: string })?.code === "ENOENT";
-  res.status(notFound ? 404 : /not a \.fig/.test(msg) ? 400 : 500).json({ error: msg });
+  const refused = e instanceof ArchitectureRefused || /not a \.fig/.test(msg);
+  res.status(notFound ? 404 : refused ? 400 : 500).json({ error: msg });
+}
+
+/** The Architecture tab's topics, listed beside the `.fig` docs and told apart by `kind`. */
+async function architectureEntries(project: string) {
+  const docs = await Promise.all(
+    (await listArchitectureDocs(resolve(project))).map(async (d) => {
+      const st = await stat(d.path).catch(() => null);
+      if (!st) return [];
+      const hash = await contentHash(d.path, st);
+      return [{ ...d, kind: "architecture", mtimeMs: st.mtimeMs, contentHash: hash }];
+    }),
+  );
+  return docs.flat();
 }
 
 /** Routes the native Designs panel reads (juancode-st5u.3). Behind remoteAuth like the rest. */
@@ -352,7 +373,7 @@ export function registerDesignRoutes(app: Express): void {
     const project = q(req, "project");
     if (!project) return void res.status(400).json({ error: "project required" });
     try {
-      const docs = await listDesignDocs(project);
+      const docs = [...(await listDesignDocs(project)), ...(await architectureEntries(project))];
       res.json(
         await Promise.all(
           docs.map(async (d) => {
@@ -382,7 +403,8 @@ export function registerDesignRoutes(app: Express): void {
     const path = q(req, "path");
     if (!path) return void res.status(400).json({ error: "path required" });
     try {
-      res.json(await listFrames(path));
+      const architecture = basename(path) === "model.c4";
+      res.json(await (architecture ? listArchitectureViews(path) : listFrames(path)));
     } catch (e) {
       designErr(res, e);
     }

@@ -14,7 +14,10 @@ public struct DesignDoc: Decodable, Sendable, Equatable, Identifiable {
     public var recipientId: String? = nil
     /// The file's bytes hash; older sidecars omit it.
     public var contentHash: String? = nil
+    /// "architecture" for a `model.c4` topic; a `.fig` has none.
+    public var kind: String? = nil
     public var id: String { path }
+    public var isArchitecture: Bool { kind == "architecture" }
 }
 
 extension DesignDoc {
@@ -37,6 +40,9 @@ public struct DesignFrame: Decodable, Sendable, Equatable, Identifiable, Hashabl
     public var width: Double
     public var height: Double
     public var group: Group?
+    public init(id: String, name: String, width: Double, height: Double, group: Group? = nil) {
+        self.id = id; self.name = name; self.width = width; self.height = height; self.group = group
+    }
 }
 
 /// One screen in the Designs panel: a Section's frames, or frames named

@@ -71,6 +71,28 @@ export async function loadArchitecture(path: string): Promise<ArchitectureModel>
   }
 }
 
+/** A topic's views as the Designs routes' one page of frames. Loaded by `loadArchitecture`, so it
+ *  refuses what that refuses. A model with errors has none; the diagram page shows why. */
+export async function listArchitectureViews(path: string) {
+  const { data } = await loadArchitecture(path);
+  const views = Object.values(
+    (data as { views?: Record<string, LaidOutView> } | null)?.views ?? {},
+  );
+  const frames = views.map((v) => ({
+    id: v.id,
+    name: v.title || v.id,
+    width: v.bounds.width,
+    height: v.bounds.height,
+  }));
+  return [{ id: "views", name: "Views", frames }];
+}
+
+interface LaidOutView {
+  id: string;
+  title?: string | null;
+  bounds: { width: number; height: number };
+}
+
 export function registerArchitectureRoutes(app: Express): void {
   app.get("/api/architecture", async (req, res) => {
     const { project } = req.query;

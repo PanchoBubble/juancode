@@ -92,6 +92,21 @@ import JuancodeWire
         #expect(pick("a")?.path == "old")
     }
 
+    @Test func architectureTopicsStayOutOfDesigns() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DesignListHTTPStub.self]
+        let store = DesignsStore(session: URLSession(configuration: config))
+        let poll = Task { await store.poll(projects: ["/tmp/p"]) }
+        for _ in 0..<100 where !store.loaded { await Nap.ms(20) }
+        poll.cancel()
+        #expect(store.docs["/tmp/p"]?.map(\.name) == ["a.fig"])
+        #expect(store.architectureDocs["/tmp/p"]?.map(\.name) == ["shop"])
+        store.openArchitecture("/tmp/p/architecture/shop/model.c4")
+        #expect(store.shown == nil)
+        #expect(store.architectureShown(project: "/tmp/p")?.docName == "shop")
+        #expect(store.architectureShown(project: "/tmp/other") == nil)
+    }
+
     @Test func designLinkPublishesOnlyAfterDurableSaveAndKeepsPriorRecipientOnFailure() async {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [DesignLinkHTTPStub.self]
@@ -280,4 +295,21 @@ private final class DesignLinkHTTPStub: URLProtocol, @unchecked Sendable {
     var scope = MapPrScope.all
     var selected: String?
     var actions: [String] = []
+}
+
+private final class DesignListHTTPStub: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let listing = request.url?.path == "/api/designs"
+        let body = listing ? """
+            [{"path":"/tmp/p/designs/a.fig","name":"a.fig","mtimeMs":1},
+             {"path":"/tmp/p/architecture/shop/model.c4","name":"shop","mtimeMs":2,"kind":"architecture"}]
+            """ : "[]"
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                            cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

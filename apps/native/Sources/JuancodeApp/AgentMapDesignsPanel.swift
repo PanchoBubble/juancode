@@ -58,6 +58,8 @@ struct DesignList: View {
     @Binding var allProjects: Bool?
     var selectedComponent: String?
     var select: ((DesignComponent) -> Void)?
+    /// The Architecture tab's list: its topics, each with its model's views.
+    var architecture = false
     let hide: () -> Void
     @State private var components = false
     @State private var filter = ""
@@ -68,14 +70,19 @@ struct DesignList: View {
     @AppStorage(DesignCanvasSwitch.key) private var liveCanvas = false
 
     private var store: DesignsStore { model.designs }
+    private var listed: [String: [DesignDoc]] { architecture ? store.architectureDocs : store.docs }
+    private var current: ShownDesignFrame? {
+        architecture ? store.architectureShown(project: model.agentMapProject.map(mainCheckoutFolder)) : store.shown
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Designs").font(.system(size: 14, weight: .semibold))
+                Text(architecture ? "Architecture" : "Designs").font(.system(size: 14, weight: .semibold))
                 Spacer()
                 Button(action: hide) { Image(systemName: "sidebar.left") }
-                    .buttonStyle(.plain).help("Hide designs").accessibilityLabel("Hide designs")
+                    .buttonStyle(.plain).help(architecture ? "Close architecture" : "Hide designs")
+                    .accessibilityLabel(architecture ? "Close architecture" : "Hide designs")
             }.frame(height: 46).padding(.horizontal, 12)
             if select != nil {
                 Picker("Design browser", selection: $components) {
@@ -85,9 +92,9 @@ struct DesignList: View {
                 .pickerStyle(.segmented).labelsHidden().controlSize(.small)
                 .padding(.horizontal, 9).padding(.bottom, 8)
             }
-            TextField(components ? "Search components" : "Search designs and states", text: components ? $filter : $search)
+            TextField(components ? "Search components" : architecture ? "Search diagrams and views" : "Search designs and states", text: components ? $filter : $search)
                 .textFieldStyle(.roundedBorder).controlSize(.small)
-                .accessibilityLabel(components ? "Search components" : "Search designs, pages and states")
+                .accessibilityLabel(components ? "Search components" : architecture ? "Search diagrams and views" : "Search designs, pages and states")
                 .padding(.horizontal, 9).padding(.bottom, 8)
             if components, let shown = store.shown {
                 componentList(shown)
@@ -141,8 +148,8 @@ struct DesignList: View {
     }
 
     private var projectList: some View {
-        let scoped = store.docs.filter { project, _ in
-            mapSessions == nil || (model.agentMapProject.map { mainCheckoutFolder($0) == project } ?? true)
+        let scoped = listed.filter { project, _ in
+            (mapSessions == nil && !architecture) || (model.agentMapProject.map { mainCheckoutFolder($0) == project } ?? true)
         }
         let mine = scoped.mapValues { docs in
             docs.filter { doc in
@@ -187,7 +194,8 @@ struct DesignList: View {
                     } else if !store.loaded {
                         WorkspaceProgress(value: nil, label: "Loading designs").padding(8)
                     } else if docs.isEmpty {
-                        note(!query.isEmpty ? "No matching designs." : all ? "No design docs. Put .fig files under <project>/designs/."
+                        note(architecture ? (query.isEmpty ? "No architecture diagrams. Put them in <project>/architecture/<topic>/model.c4." : "No matching diagrams.")
+                                 : !query.isEmpty ? "No matching designs." : all ? "No design docs. Put .fig files under <project>/designs/."
                                  : "No session on this map has edited a design yet.")
                     }
                     ForEach(projects(docs), id: \.self) { project in projectSection(project, docs[project] ?? []) }
@@ -234,14 +242,14 @@ struct DesignList: View {
     }
 
     @ViewBuilder private func docRow(_ project: String, _ doc: DesignDoc) -> some View {
-        let isShown = store.shown?.path == doc.path
+        let isShown = current?.path == doc.path
         let isUnseen = store.unseen(doc)
         let isNew = store.isNew(doc)
         Button { open(project, doc) } label: {
             HStack(spacing: 6) {
                 Image(systemName: isShown ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .semibold)).foregroundStyle(WorkspaceTheme.secondary).frame(width: 10)
-                Text((doc.name as NSString).deletingPathExtension).font(.system(size: 12, weight: isShown || isUnseen ? .semibold : .regular))
+                Text(architecture ? doc.name : (doc.name as NSString).deletingPathExtension).font(.system(size: 12, weight: isShown || isUnseen ? .semibold : .regular))
                     .foregroundStyle(isShown ? WorkspaceTheme.accent : WorkspaceTheme.text).lineLimit(1).truncationMode(.middle)
                 if isUnseen {
                     HStack(spacing: 4) {
@@ -262,7 +270,18 @@ struct DesignList: View {
         }
         .buttonStyle(.plain).clickCursor().help(doc.path)
         .accessibilityAddTraits(isShown ? .isSelected : [])
-        if isShown, let shown = store.shown {
+        if isShown, architecture {
+            ForEach((store.pages[doc.path] ?? []).flatMap(\.frames)) { view in
+                let active = current?.frame.id == view.id
+                Button { store.openArchitecture(doc.path); store.architectureViews[doc.path] = view.id } label: {
+                    Text(view.name).font(.system(size: 11, weight: active ? .semibold : .regular)).lineLimit(1)
+                        .foregroundStyle(active ? WorkspaceTheme.accent : WorkspaceTheme.text)
+                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).clickCursor().padding(.leading, 24).help(view.name)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        } else if isShown, let shown = store.shown {
             ForEach(store.pages[doc.path] ?? []) { page in
                 ForEach(DesignScreen.group(page.frames)) { screen in
                     let active = shown.screen.id == screen.id
@@ -284,6 +303,7 @@ struct DesignList: View {
 
     /// Opens the doc's first frame over the map; its other states are one click away below.
     private func open(_ project: String, _ doc: DesignDoc) {
+        if architecture { return store.openArchitecture(doc.path) }
         store.markSeen(doc.path) // even when it is already shown or its frames have not loaded
         if store.shown?.path == doc.path { return }
         guard let screen = (store.pages[doc.path] ?? []).lazy.flatMap({ DesignScreen.group($0.frames) }).first,

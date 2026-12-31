@@ -34,6 +34,7 @@ private enum JumpRow: Identifiable {
 private struct WorkspaceJumpItem: Identifiable {
     enum Destination {
         case view(MapPanelTab), map, tool(ShortcutAction), ticket(String, String), design(String, String)
+        case architectureDoc(String, String)
     }
     var id: String
     var title: String
@@ -119,6 +120,12 @@ struct JumpPaletteView: View {
             items += docs.map {
                 .init(id: "design:" + $0.path, title: $0.name, detail: project, icon: "doc.richtext",
                       destination: .design(project, $0.path))
+            }
+        }
+        for (project, docs) in model.designs.architectureDocs {
+            items += docs.map {
+                .init(id: "architecture:" + $0.path, title: $0.name, detail: project, icon: "flowchart",
+                      destination: .architectureDoc(project, $0.path))
             }
         }
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -381,6 +388,8 @@ struct JumpPaletteView: View {
                 model.agentMap(.ticket(WorkspaceTicketKey(project: project, ticket: id)))
             case let .design(project, path):
                 model.agentMap(.design(project, path))
+            case let .architectureDoc(project, path):
+                model.agentMap(.architectureDoc(project, path))
             }
             return
         case let .hit(hit):

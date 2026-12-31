@@ -35,6 +35,11 @@ final class DesignsStore {
     private(set) var projects: [String] = []
     /// Docs by project; a project without any is left out.
     private(set) var docs: [String: [DesignDoc]] = [:]
+    /// The Architecture tab's topics, kept apart so everything reading `docs` sees only `.fig`s.
+    private(set) var architectureDocs: [String: [DesignDoc]] = [:]
+    /// What the Architecture tab has open, apart from `shown`: the topic, and each topic's view.
+    private(set) var architecturePath: String?
+    var architectureViews: [String: String] = [:]
     /// Pages by doc path, as of `fetchedAt[path]`.
     private(set) var pages: [String: [DesignPage]] = [:]
     private(set) var docErrors: [String: String] = [:]
@@ -154,7 +159,32 @@ final class DesignsStore {
         max(docStamps[path] ?? 0, frameStamps[path + "|" + frame] ?? 0)
     }
 
-    func doc(_ path: String) -> DesignDoc? { docs.values.lazy.flatMap { $0 }.first { $0.path == path } }
+    func doc(_ path: String) -> DesignDoc? {
+        docs.values.lazy.flatMap { $0 }.first { $0.path == path }
+            ?? architectureDocs.values.lazy.flatMap { $0 }.first { $0.path == path }
+    }
+
+    /// The picked topic when `project` (nil: any) holds it, else that scope's newest. Its frame is
+    /// the picked view; a model with errors has none and still gets a chat.
+    func architectureShown(project: String?) -> ShownDesignFrame? {
+        let scoped = architectureDocs.filter { project == nil || $0.key == project }
+            .flatMap { folder, docs in docs.map { (folder, $0) } }
+        guard let (folder, doc) = scoped.first(where: { $0.1.path == architecturePath })
+            ?? scoped.max(by: { $0.1.mtimeMs < $1.1.mtimeMs }) else { return nil }
+        let views = (pages[doc.path] ?? []).flatMap(\.frames)
+        let picked = architectureViews[doc.path] ?? "index"
+        let view = views.first { $0.id == picked } ?? views.first
+            ?? DesignFrame(id: "", name: "Diagram", width: 0, height: 0)
+        return ShownDesignFrame(project: folder, path: doc.path, docName: doc.name, frame: view,
+                                screen: DesignScreen.group([view])[0])
+    }
+
+    /// Views are read only for the open topic: listing them lays out the whole model.
+    func openArchitecture(_ path: String) {
+        architecturePath = path
+        markSeen(path)
+        if pages[path] == nil, let mtime = version(path) { Task { await refetchPages(path, mtime) } }
+    }
     func version(_ path: String) -> Double? { doc(path)?.mtimeMs }
     var unseenCount: Int { seenState.unseenCount(in: docs) }
     func unseen(_ doc: DesignDoc) -> Bool { seenState.isUnseen(doc) }
@@ -205,6 +235,7 @@ final class DesignsStore {
 
     private func refresh(_ projects: [String]) async {
         var listed: [String: [DesignDoc]] = [:]
+        var models: [String: [DesignDoc]] = [:]
         var succeeded: Set<String> = []
         var failed = 0
         var failure: String?
@@ -212,12 +243,15 @@ final class DesignsStore {
             do {
                 let found: [DesignDoc] = try await get(DesignRoutes.docs(base, project: project))
                 succeeded.insert(project)
-                if !found.isEmpty { listed[project] = found }
+                let figs = found.filter { !$0.isArchitecture }, topics = found.filter(\.isArchitecture)
+                if !figs.isEmpty { listed[project] = figs }
+                if !topics.isEmpty { models[project] = topics }
             } catch {
                 if Task.isCancelled { return } // a cancelled poll is not a failure; the next one lists again
                 failed += 1
                 failure = error.localizedDescription
                 listed[project] = docs[project] // keep what it listed last time
+                models[project] = architectureDocs[project]
             }
         }
         guard projects == self.projects else { return }
@@ -226,18 +260,20 @@ final class DesignsStore {
         // files stay unseen until opened.
         var seenChanged = false
         for project in projects where succeeded.contains(project) {
-            if seenState.reconcile(project: project, docs: listed[project] ?? [], shownPath: shown?.path) {
+            if seenState.reconcile(project: project, docs: (listed[project] ?? []) + (models[project] ?? []), shownPath: shown?.path) {
                 seenChanged = true
             }
         }
         if seenChanged { persistSeenState() }
         // Write on change: an unchanged poll must not wake the observers (the map body).
         if docs != listed { docs = listed }
+        if architectureDocs != models { architectureDocs = models }
         let nextError = !projects.isEmpty && failed == projects.count ? failure : nil
         if error != nextError { error = nextError }
         if !loaded { loaded = true }
-        let all = listed.values.flatMap { $0 }
-        let paths = Set(all.map(\.path))
+        let topics = models.values.flatMap { $0 }
+        let all = listed.values.flatMap { $0 } + topics.filter { $0.path == architecturePath }
+        let paths = Set((all + topics).map(\.path))
         // A change no event explained (another editor, a missed event) re-renders the whole doc.
         for doc in all where knownMtime[doc.path] != doc.mtimeMs {
             knownMtime[doc.path] = doc.mtimeMs
@@ -437,6 +473,9 @@ final class DesignsStore {
             recipients[path] = sessionId
             for (project, list) in docs {
                 if let i = list.firstIndex(where: { $0.path == path }) { docs[project]?[i].recipientId = sessionId }
+            }
+            for (project, list) in architectureDocs {
+                if let i = list.firstIndex(where: { $0.path == path }) { architectureDocs[project]?[i].recipientId = sessionId }
             }
             chatErrors[path] = nil
         } catch {
@@ -1076,6 +1115,7 @@ struct DesignFrameViewer: View {
         case .pin(let frame, let x, let y, let width, let height, let nodes, let at):
             canvasAnchor = at
             addPin(DesignRegion(x: x, y: y, width: width, height: height), frame: frame, nodes: nodes)
+        case .view: break // the architecture page's
         case .open(let id, let at):
             canvasAnchor = at
             openThread = nil

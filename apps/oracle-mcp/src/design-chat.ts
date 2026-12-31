@@ -399,6 +399,15 @@ async function pinnedJsx(abs: string, pins: ChatPin[]): Promise<string | null> {
 
 /** What the agent gets for a turn (docs/live-design-editing.md, data flow step 4). */
 export async function turnPrompt(abs: string, e: OwnerEntry): Promise<string> {
+  // An architecture diagram has no pins or design tools; only the message and how to answer it.
+  if (abs.endsWith(".c4"))
+    return [
+      `Architecture chat turn ${e.turn} on ${abs}, from the owner in the juancode Architecture tab.`,
+      "",
+      e.text.trim(),
+      "",
+      `When done, call design_chat_reply once: {path: "${abs}", turn: ${e.turn}, fromSessionId: "${e.to}", text: your answer or what you changed}.`,
+    ].join("\n");
   const lines = [
     `Design chat turn ${e.turn} on ${abs}, from the owner in the juancode Designs panel.`,
     "",

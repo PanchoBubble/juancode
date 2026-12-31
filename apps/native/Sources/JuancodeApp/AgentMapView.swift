@@ -831,7 +831,7 @@ struct AgentMapView: View {
             WorkspaceAssistantDestination(showsInbox: false, close: closePanel)
         case .designs: designsPanel(f)
         case .architecture:
-            ArchitecturePanel(tabs: tabs(.architecture))
+            ArchitecturePanel(tabs: tabs(.architecture), close: closePanel)
         case .tickets:
             if let host = model.coreSelection.remoteHost {
                 // Beads are read from this Mac's disk; on a remote host they would be the wrong Mac's.
@@ -1151,6 +1151,13 @@ struct AgentMapView: View {
         case .architecture:
             model.designs.shown = nil
             toggle(.architecture)
+        case let .architectureDoc(project, path):
+            if let filter = model.agentMapProject, mainCheckoutFolder(filter) != project {
+                model.agentMapProject = project
+            }
+            model.designs.openArchitecture(path)
+            model.designs.shown = nil
+            panel = .architecture
         case .tickets: toggle(.tickets)
         case let .ticket(key): ticketDetail = key
         case let .terminal(sessionId):
@@ -1321,6 +1328,7 @@ struct AgentMapMinimap: View {
 enum AgentMapCommand: Equatable {
     case showActive, find, needsYou, inbox, prs, designs, architecture, tickets, assistant, brief
     case design(String, String)
+    case architectureDoc(String, String)
     case ticket(WorkspaceTicketKey)
     /// A ⌘K palette pick, travelled to on the map (juancode-l4im.63).
     case go(MapFind.Hit)

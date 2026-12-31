@@ -233,6 +233,9 @@ struct DesignChatPanel: View {
 
     private var store: DesignsStore { model.designs }
     private var path: String { shown.path }
+    /// An architecture topic's chat: messages only, no pins or comment threads.
+    private var architecture: Bool { path.hasSuffix(".c4") }
+    private var noun: String { architecture ? "diagram" : "design" }
     private var entries: [DesignChatEntry] { store.chats[path] ?? [] }
     private var draft: DesignDraft { store.drafts[path] ?? DesignDraft() }
     private var refs: [String: DesignPinRef] { DesignChatPins.sent(entries) }
@@ -253,13 +256,15 @@ struct DesignChatPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             if mapStyle, let session = docSession {
                 HStack {
-                    Text("DESIGN CHAT").fontWeight(.semibold)
+                    Text(architecture ? "ARCHITECTURE CHAT" : "DESIGN CHAT").fontWeight(.semibold)
                     Text("with \(session.title)").lineLimit(1)
                 }.font(.system(size: 10.5)).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 10)
             }
             HStack(spacing: 6) {
                 WorkspaceButton(role: showingComments ? .quiet : .selected, action: { showingComments = false }) { Text("Chat") }
-                WorkspaceButton(role: showingComments ? .selected : .quiet, action: { showingComments = true }) { Text("Comments") }
+                if !architecture {
+                    WorkspaceButton(role: showingComments ? .selected : .quiet, action: { showingComments = true }) { Text("Comments") }
+                }
                 if let id = store.selectedComment, let pin = refs[id] {
                     Text("Pin #\(pin.number) \(pin.state)").font(.caption).foregroundStyle(WorkspaceTheme.accent)
                 }
@@ -331,7 +336,8 @@ struct DesignChatPanel: View {
     private var linkSession: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Link a session").font(.system(size: 13, weight: .semibold))
-            Text("Choose who gets your messages and pins. Their replies and edits will appear here.")
+            Text(architecture ? "Choose who gets your messages. Their replies will appear here."
+                              : "Choose who gets your messages and pins. Their replies and edits will appear here.")
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("RUNNING SESSIONS").font(.system(size: 10, weight: .semibold)).kerning(0.6).foregroundStyle(.secondary)
             if candidates.isEmpty {
@@ -354,13 +360,13 @@ struct DesignChatPanel: View {
                 .buttonStyle(.plain).clickCursor()
                 .accessibilityAddTraits(linking == s.id ? .isSelected : [])
             }
-            Menu("New session for this design") {
+            Menu("New session for this \(noun)") {
                 ForEach(ProviderId.allCases, id: \.self) { provider in
                     Button(provider.rawValue) { startSession(provider: provider) }
                 }
             }
                 .buttonStyle(.borderless).font(.system(size: 11.5)).clickCursor()
-                .help("Start a session in this project and link it to this design")
+                .help("Start a session in this project and link it to this \(noun)")
             if let id = linking, let s = candidates.first(where: { $0.id == id }) {
                 Button { Task { await store.link(path, to: s.id) } } label: {
                     Text("Link \(s.title)").lineLimit(1).frame(maxWidth: .infinity)
@@ -401,7 +407,8 @@ struct DesignChatPanel: View {
                     .buttonStyle(.borderless).font(.system(size: 10.5)).foregroundStyle(.secondary)
             }
             if shownEntries.isEmpty {
-                Text("Click the frame to drop a pin, or drag to mark a region. Pins and your message go to \(s.title) as one turn.")
+                Text(architecture ? "Your message goes to \(s.title)."
+                                      : "Click the frame to drop a pin, or drag to mark a region. Pins and your message go to \(s.title) as one turn.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(shownEntries.dropFirst(hidden)) { e in entry(e, s).id(e.id) }
@@ -766,7 +773,7 @@ struct DesignChatPanel: View {
                 .font(.system(size: 10.5, weight: .medium))
                 ForEach(Array(d.pins.enumerated()), id: \.element.key) { i, p in draftPinRow(p, number: i + 1) }
             }
-            TextField(n > 0 ? "Add a message…" : mapStyle ? "Message \(s.title), or click the canvas to drop a pin"
+            TextField(n > 0 ? "Add a message…" : mapStyle && !architecture ? "Message \(s.title), or click the canvas to drop a pin"
                           : "Message \(s.title)…", text: Binding(
                 get: { draft.text }, set: { v in store.editDraft(path) { $0.text = v } }), axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(2...6)
@@ -784,7 +791,7 @@ struct DesignChatPanel: View {
                     }
                 }
                 .disabled(handingOff)
-                .help("Continue this design in a new session, on the provider and model you pick")
+                .help("Continue this \(noun) in a new session, on the provider and model you pick")
                 .popover(isPresented: $pickingHandoff, arrowEdge: .top) {
                     HandoffPicker(current: s.provider, providers: model.pickableProviders,
                                   cancel: { pickingHandoff = false }) { choice in
@@ -799,7 +806,7 @@ struct DesignChatPanel: View {
                 .buttonStyle(WorkspaceButtonStyle(role: .primary))
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(d.isEmpty || target == nil || handingOff)
-                .help("Send the pins and message as one turn (Return)")
+                .help(architecture ? "Send the message (Return)" : "Send the pins and message as one turn (Return)")
             }
         }
         .padding(10)

@@ -12,17 +12,32 @@ interface Opened {
   error?: string;
 }
 
+/** The app's web view host (DesignCanvasHost.swift); absent in a browser. */
+const host = window as unknown as {
+  webkit?: { messageHandlers: { designCanvas?: { postMessage(m: object): void } } };
+  designCanvas?: { show(view: string): void };
+};
+const tell = (m: object) => host.webkit?.messageHandlers.designCanvas?.postMessage(m);
+
 function Diagram({ data }: { data: unknown }) {
   const [model] = useState(() => createLikeC4Model(data));
   const [trail, setTrail] = useState(() => {
     const ids = [...model.views()].map((v) => String(v.id));
-    return [ids.includes("index") ? "index" : ids[0]!];
+    const home = ids.includes("index") ? "index" : ids[0]!;
+    const asked = new URLSearchParams(location.search).get("frame") ?? "";
+    return asked !== home && ids.includes(asked) ? [home, asked] : [home];
   });
   const viewId = trail[trail.length - 1]!;
   const title = (id: string) => model.findView(id)?.title ?? id;
   // Going to a level already on the trail goes back to it.
   const open = (id: string) =>
     setTrail((t) => (t.includes(id) ? t.slice(0, t.indexOf(id) + 1) : [...t, id]));
+  // The app's view list picks a level here, and follows the levels opened here.
+  useEffect(() => {
+    host.designCanvas = { show: (view) => model.findView(view) && open(view) };
+    tell({ ready: true });
+  }, []);
+  useEffect(() => void tell({ view: viewId }), [viewId]);
   return (
     <>
       <nav aria-label="Levels">

@@ -38,8 +38,11 @@ struct DesignCanvasMarks: Equatable {
 enum DesignCanvasEvent: Equatable {
     case open(id: String, at: CGPoint)
     case pin(frame: String, x: Double, y: Double, width: Double, height: Double, nodes: [String], at: CGPoint)
+    /// The architecture page opened this view.
+    case view(String)
 
     init?(_ body: [String: Any]) {
+        if let view = body["view"] as? String { self = .view(view); return }
         guard let at = body["at"] as? [String: Any], let ax = at["x"] as? Double, let ay = at["y"] as? Double
         else { return nil }
         let point = CGPoint(x: ax, y: ay)

@@ -301,7 +301,7 @@ export type DesignDocEntry = { path: string; name: string; mtimeMs: number; cont
  *  (juancode-map-designs-close). */
 const contentHashes = new Map<string, { mtimeMs: number; size: number; hash: string }>();
 
-async function contentHash(
+export async function contentHash(
   path: string,
   st: { mtimeMs: number; size: number },
 ): Promise<string | undefined> {

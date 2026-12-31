@@ -1,32 +1,50 @@
 import JuancodeCore
 import SwiftUI
 
-/// The Architecture tab (juancode-mwep.2): the picked project's `architecture/<topic>/model.c4`,
-/// drawn by `apps/architecture-canvas` in a web view. View only; reopening re-reads the files.
+/// The Architecture tab (juancode-mwep.2, .4): the Designs list of `architecture/<topic>/model.c4`
+/// topics and their views, the picked view drawn by `apps/architecture-canvas` in a web view, and
+/// the Designs chat with the topic's session.
 struct ArchitecturePanel: View {
     let tabs: AgentMapPanelTabs
+    let close: () -> Void
     @Environment(AppModel.self) private var model
+    @State private var threads = DesignThreads()
 
     var body: some View {
-        let project = model.agentMapProject.map(mainCheckoutFolder)
+        let store = model.designs
+        let shown = store.architectureShown(project: model.agentMapProject.map(mainCheckoutFolder))
         VStack(spacing: 0) {
             tabs
-            if let project {
-                ArchitectureDocs(project: project).id(project)
-            } else {
-                ArchitectureNote("Pick a project to see its architecture.")
+            GeometryReader { outer in
+                let chatWidth: CGFloat = 320
+                let minimum = DesignList.width + chatWidth + 320
+                ScrollView(outer.size.width < minimum ? .horizontal : []) {
+                    HStack(spacing: 0) {
+                        DesignList(mapSessions: nil, allProjects: .constant(nil), architecture: true, hide: close)
+                            .frame(width: DesignList.width)
+                        if let shown {
+                            ArchitectureDiagram(shown: shown).id(shown.path)
+                            DesignChatPanel(shown: shown, selected: .constant(nil), mapStyle: true,
+                                            showingComments: .constant(false), threads: threads)
+                                .id(shown.path)
+                                .frame(width: chatWidth)
+                                .overlay(alignment: .leading) { Divider() }
+                        } else {
+                            ArchitectureNote(store.error.map { "Architecture unavailable: \($0)" }
+                                             ?? (store.loaded ? "No architecture diagram to show." : "Loading…"))
+                        }
+                    }
+                    .frame(width: max(minimum, outer.size.width), height: outer.size.height)
+                }
             }
         }.background(WorkspaceTheme.panel)
     }
 }
 
-/// What the sidecar lists for a project (`GET /api/architecture`).
+/// Whether the sidecar has the diagram page (`GET /api/architecture`).
 struct ArchitectureListing: Decodable, Equatable {
-    struct Doc: Decodable, Equatable { var name: String; var path: String }
     struct Page: Decodable, Equatable { var available: Bool; var reason: String? }
     var page: Page
-    var docs: [Doc]
-
     static func url(_ base: URL, project: String) -> URL {
         var c = URLComponents(url: base.appendingPathComponent("api/architecture"), resolvingAgainstBaseURL: false)!
         c.queryItems = [URLQueryItem(name: "project", value: project)]
@@ -44,81 +62,69 @@ private struct ArchitectureNote: View {
     }
 }
 
-private struct ArchitectureDocs: View {
-    let project: String
+private struct ArchitectureDiagram: View {
+    let shown: ShownDesignFrame
+    @Environment(AppModel.self) private var model
     private let base = NativeAssistantClient.ownerLocalURL
-    @State private var listing: ArchitectureListing?
-    @State private var failure: String?
-    @State private var picked = ""
+    @State private var unavailable: String?
     @State private var problem: String?
 
     var body: some View {
+        let store = model.designs
         Group {
-            if let listing {
-                if listing.docs.isEmpty {
-                    ArchitectureNote("This project has no architecture diagrams yet.")
-                } else if !listing.page.available {
-                    ArchitectureNote(listing.page.reason ?? "The diagram page is unavailable.")
-                } else {
-                    diagram(listing.docs)
-                }
+            if let unavailable {
+                ArchitectureNote(unavailable)
             } else {
-                ArchitectureNote(failure.map { "Architecture unavailable: \($0)" } ?? "Loading…")
+                ArchitectureWebView(base: base, doc: shown.path, view: shown.frame.id,
+                                    onView: { store.architectureViews[shown.path] = $0 }) { problem = $0 }
+                    .overlay { if let problem { ArchitectureNote(problem).background(WorkspaceTheme.panel) } }
             }
         }
-        .task { await load() }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Opening it remembers the pick; a change while it is on screen is seen.
+        .task(id: store.version(shown.path)) { store.openArchitecture(shown.path) }
+        .task { await checkPage() }
     }
 
-    private func diagram(_ docs: [ArchitectureListing.Doc]) -> some View {
-        let doc = docs.first { $0.path == picked } ?? docs[0]
-        return VStack(spacing: 0) {
-            if docs.count > 1 {
-                Picker("Diagram", selection: Binding(get: { doc.path }, set: { picked = $0; problem = nil })) {
-                    ForEach(docs, id: \.path) { Text($0.name).tag($0.path) }
-                }.fixedSize().padding(6)
-            }
-            ArchitectureWebView(base: base, doc: doc.path) { problem = $0 }
-                .id(doc.path)
-                .overlay { if let problem { ArchitectureNote(problem).background(WorkspaceTheme.panel) } }
-        }
-    }
-
-    /// Retries while the sidecar is away, as after a restart.
-    private func load() async {
-        while !Task.isCancelled {
-            do {
-                let url = ArchitectureListing.url(base, project: project)
-                let (data, response) = try await URLSession.shared.data(from: url)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                    throw URLError(.badServerResponse)
-                }
-                listing = try JSONDecoder().decode(ArchitectureListing.self, from: data)
-                return
-            } catch {
-                if Task.isCancelled { return }
-                failure = error.localizedDescription
-            }
-            await Nap.duration(.seconds(3))
-        }
+    /// Says why the page cannot be served (it did not build). A sidecar that is away is left to the
+    /// web view, which retries.
+    private func checkPage() async {
+        let url = ArchitectureListing.url(base, project: shown.project)
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let page = try? JSONDecoder().decode(ArchitectureListing.self, from: data).page else { return }
+        unavailable = page.available ? nil : page.reason ?? "The diagram page is unavailable."
     }
 }
 
 private struct ArchitectureWebView: NSViewRepresentable {
     let base: URL
     let doc: String
+    let view: String
+    let onView: (String) -> Void
     let onProblem: (String?) -> Void
 
-    @MainActor final class Coordinator { var host: DesignCanvasHost? }
+    @MainActor final class Coordinator { var host: DesignCanvasHost?; var view = "" }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> DesignCanvasWebView {
-        let host = DesignCanvasHost(page: .architecture(base: base), doc: doc, frame: "")
+        let host = DesignCanvasHost(page: .architecture(base: base), doc: doc, frame: view)
         context.coordinator.host = host
+        context.coordinator.view = view
         return host.web
     }
 
     func updateNSView(_ web: DesignCanvasWebView, context: Context) {
-        context.coordinator.host?.onProblem = onProblem
+        let coordinator = context.coordinator
+        coordinator.host?.onProblem = onProblem
+        coordinator.host?.onEvent = { [weak coordinator] event in
+            guard case .view(let opened) = event else { return }
+            coordinator?.view = opened
+            onView(opened)
+        }
+        if coordinator.view != view {
+            coordinator.view = view
+            coordinator.host?.show(frame: view, component: nil)
+        }
     }
 
     static func dismantleNSView(_ web: DesignCanvasWebView, coordinator: Coordinator) {
