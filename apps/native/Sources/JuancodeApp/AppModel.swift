@@ -5659,7 +5659,7 @@ final class AppModel {
               !responder.isHiddenOrHasHiddenAncestor else { return }
         let host = responder.superview
         guard let id = (host as? GhosttyHostView)?.agentSessionID,
-              window === hostWindow || sessionPopOuts.poppedOut.contains(id) else { return }
+              window === hostWindow || sessionPopOuts.owner(of: id) != .map else { return }
         if window === hostWindow {
             guard showingAgentMap, savedOutputId == nil, workspaceEntry.surface == nil, agentMapTerminalHost == id,
                   agentMapActivePanel == nil || agentMapActivePanel == .prs else { return }

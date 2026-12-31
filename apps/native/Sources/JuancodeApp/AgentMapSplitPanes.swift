@@ -87,7 +87,7 @@ struct AgentMapSplitPanes: View {
             }
             header(session, isFirst: isFirst)
             Group {
-                if model.sessionPopOuts.poppedOut.contains(session.id) {
+                if model.sessionPopOuts.owner(of: session.id) != .map {
                     PoppedOutPlaceholder(sessionId: session.id)
                 } else {
                     AgentMapTerminal(sessionId: session.id, focusToken: isActive ? focusTerminal : 0, deferResize: deferResize || hidden,

@@ -161,7 +161,7 @@ struct AgentMapSessionPanel: View {
     @State private var fontPoints = TerminalFontZoom.points(forLevel: TerminalZoom.shared.level)
 
     private var meta: SessionMeta? { model.sessions.first { $0.id == session.id } }
-    private var poppedOut: Bool { model.sessionPopOuts.poppedOut.contains(session.id) }
+    private var poppedOut: Bool { model.sessionPopOuts.owner(of: session.id) != .map }
 
     var body: some View {
         HStack(spacing: 0) {

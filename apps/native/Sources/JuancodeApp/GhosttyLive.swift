@@ -130,6 +130,38 @@ struct GhosttyLive: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var terminalRequiresClick = false
+}
+
+/// Answer all can appear under a held Return. Reject even AppKit key-loop and
+/// queued focus requests until Ghostty handles a mouse click on this surface.
+final class PooledTerminalView: TerminalView {
+    var clickOnly = false
+    private var clicking = false
+
+    override var acceptsFirstResponder: Bool { !clickOnly || clicking }
+
+    override func becomeFirstResponder() -> Bool {
+        acceptsFirstResponder && super.becomeFirstResponder()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        clicking = true
+        defer { clicking = false }
+        super.mouseDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if clickOnly, window?.firstResponder === self, event.type == .keyDown,
+           [36, 76, 53, 48, 123, 124, 125, 126].contains(event.keyCode) {
+            keyDown(with: event)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 /// Lightweight slot NSView used by `GhosttyPooledRepresentable`. When this slot is the
 /// active owner of a pooled session, it hosts the shared `GhosttyHostView` as its sole
 /// subview; when another surface (workspace pane, map panel, pop-out window) takes
@@ -300,7 +332,7 @@ final class GhosttySurfacePool {
         coordinator.onOpenPath = onOpenPath
         coordinator.lastFocusToken = focusToken
         coordinator.lastResyncToken = resyncToken
-        let tv = TerminalView(frame: CGRect(origin: .zero, size: targetSize))
+        let tv = PooledTerminalView(frame: CGRect(origin: .zero, size: targetSize))
         coordinator.attach(to: tv)
         let host = GhosttyHostView(terminal: tv)
         host.agentSessionID = session.id
@@ -454,6 +486,8 @@ struct GhosttyPooledRepresentable: NSViewRepresentable {
         )
 
         let didTakeOver = entry.ownerSlot !== slot
+        entry.host.focusOnAppear = autoFocusOnAppear && !passive
+        (entry.host.terminal as? PooledTerminalView)?.clickOnly = context.environment.terminalRequiresClick
         if didTakeOver {
             entry.ownerSlot?.detach(entry.host)
             entry.ownerSlot = slot

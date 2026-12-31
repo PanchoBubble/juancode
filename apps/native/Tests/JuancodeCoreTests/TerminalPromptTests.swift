@@ -42,6 +42,7 @@ final class TerminalPromptTests: XCTestCase {
 
     func testReadsClaudePermissionPrompt() {
         let prompt = TerminalPrompt.parse(claudePermission)
+        XCTAssertEqual(prompt?.commandLine, "$ touch /tmp/zz-probe")
         XCTAssertEqual(prompt?.question.text, "Do you want to proceed?")
         XCTAssertEqual(prompt?.question.context, "Bash command\nCreate the empty probe file\ntouch /tmp/zz-probe")
         XCTAssertEqual(prompt?.question.options.map(\.label),
@@ -51,6 +52,7 @@ final class TerminalPromptTests: XCTestCase {
 
     func testReadsClaudeAskUserQuestionWithoutTextFieldRows() {
         let prompt = TerminalPrompt.parse(claudeAsk)
+        XCTAssertNil(prompt?.commandLine)
         XCTAssertEqual(prompt?.question.text, "Which color do you prefer?")
         XCTAssertEqual(prompt?.question.context, "")
         XCTAssertEqual(prompt?.question.options.map(\.label), ["Red (warm)", "Green (cool)"])
@@ -83,6 +85,7 @@ final class TerminalPromptTests: XCTestCase {
         """)
         XCTAssertEqual(prompt?.question.text, "Would you like to run the following command?")
         XCTAssertEqual(prompt?.question.context.hasSuffix("$ touch /tmp/zz"), true)
+        XCTAssertEqual(prompt?.commandLine, "$ touch /tmp/zz")
         XCTAssertEqual(prompt?.keys, ["1", "2"])
     }
 
@@ -112,6 +115,7 @@ final class TerminalPromptTests: XCTestCase {
           ┃   Allow once   Always allow   Reject        ctrl+f fullscreen  ⇆ select  enter confirm
         """)
         XCTAssertEqual(permission?.question.context, "$ touch zz-oc")
+        XCTAssertEqual(permission?.commandLine, "$ touch zz-oc")
         XCTAssertEqual(permission?.question.options.map(\.label), ["Allow once", "Always allow", "Reject"])
         XCTAssertEqual(permission?.keys, [])
     }
@@ -155,6 +159,7 @@ final class TerminalPromptTests: XCTestCase {
 
     func testCountdownDoesNotChangeThePrompt() throws {
         let shown = try XCTUnwrap(TerminalPrompt.parse(countdown("1:55")))
+        XCTAssertEqual(shown.commandLine, "$ rm -rf $TMP/x")
         XCTAssertEqual(shown.question.context,
                        "Bash command\nrm -rf $TMP/x\nDangerous rm operation on possibly-empty variable path: $TMP/x")
         // Narrower terminals wrap the countdown anywhere, even inside its last words.

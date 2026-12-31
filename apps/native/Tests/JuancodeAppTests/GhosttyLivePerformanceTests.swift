@@ -503,6 +503,24 @@ struct GhosttyLivePerformanceTests {
         await show(hosting, panel(meta.id, open: true, app, oracle))
         #expect(findHost(in: hosting) === host && !host.isHidden && !host.layoutFrozen)
 
+        // Answer all takes the same grid at sheet size, then releases it on dismissal.
+        let panelSize = host.frame.size
+        let (sheet, sheetHosting) = window(AnyView(EmptyView()))
+        defer { sheet.close() }
+        await show(hosting, panel(meta.id, open: false, app, oracle))
+        await show(sheetHosting, AnyView(AnswerAllTerminal(id: meta.id)
+            .frame(width: 560, height: 340).environment(app)))
+        #expect(app.sessionPopOuts.owner(of: meta.id) == .answerAll)
+        #expect(findHost(in: sheetHosting) === host)
+        #expect(host.frame.size == CGSize(width: 560, height: 340))
+        #expect(!host.terminal.acceptsFirstResponder)
+        #expect(pool.liveSurfaceCount == 1)
+        await show(sheetHosting, AnyView(EmptyView()))
+        #expect(app.sessionPopOuts.owner(of: meta.id) == .map)
+        await show(hosting, panel(meta.id, open: true, app, oracle))
+        #expect(findHost(in: hosting) === host && host.frame.size == panelSize)
+        #expect(host.terminal.acceptsFirstResponder)
+
         // Popped out, the panel lets go and the other window shows the same surface.
         await show(hosting, panel(meta.id, open: false, app, oracle))
         let session = try #require(core.liveSession(meta.id))

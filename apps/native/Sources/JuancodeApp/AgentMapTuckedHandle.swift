@@ -200,7 +200,7 @@ struct AgentMapTuckedHandle: View {
             Button("Open in Split") { model.openInSplit(s.id) }
         }
         if model.liveSession(s.id) != nil,
-           !model.sessionPopOuts.poppedOut.contains(s.id) {
+           model.sessionPopOuts.owner(of: s.id) == .map {
             Button("Pop Out") {
                 let id = s.id, title = s.title
                 model.sessionPopOuts.popOut(id) { SessionPopOuts.window(for: id, title: title, model: model) }

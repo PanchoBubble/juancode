@@ -4,17 +4,26 @@ import JuancodeClient
 
 // Pop out (juancode-l4im.25): the map session panel moves a session's live terminal into
 // its own window. A session grid has exactly one visible surface at a time: the popped-out
-// window, else the map panel hosting it. Popping out never spawns or reattaches a pty; it only moves which `GhosttyLive` is mounted and visible.
+// window, Answer all sheet, or the map panel. Popping out never spawns or reattaches a pty; it only moves which `GhosttyLive` is mounted and visible.
 
 /// The sessions popped out into their own windows, one window each.
 @MainActor @Observable
 final class SessionPopOuts: NSObject, NSWindowDelegate {
     private(set) var poppedOut: Set<String> = []
+    enum Owner { case map, answerAll, popOut }
+    var answerAllSession: String?
+
+    func owner(of id: String) -> Owner {
+        if poppedOut.contains(id) { return .popOut }
+        return answerAllSession == id ? .answerAll : .map
+    }
+
     @ObservationIgnored private var windows: [String: NSWindow] = [:]
 
     /// Moves the session into its window, made by `make` the first time; a second call
     /// only brings that window forward.
     func popOut(_ sessionId: String, make: () -> NSWindow) {
+        guard owner(of: sessionId) != .answerAll else { return }
         let window = windows[sessionId] ?? make()
         if windows[sessionId] == nil {
             LocalAnalytics.track("sessionAction.popOut", sessionId: sessionId)
@@ -85,12 +94,16 @@ struct PoppedOutPlaceholder: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Text("This terminal is in its own window.").font(.system(size: 12)).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                Button("Show window") { model.sessionPopOuts.show(sessionId) }
-                Button("Bring back") { model.sessionPopOuts.bringBack(sessionId) }
+            if model.sessionPopOuts.owner(of: sessionId) == .answerAll {
+                Text("This terminal is in Answer all.").font(.system(size: 12)).foregroundStyle(.secondary)
+            } else {
+                Text("This terminal is in its own window.").font(.system(size: 12)).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Button("Show window") { model.sessionPopOuts.show(sessionId) }
+                    Button("Bring back") { model.sessionPopOuts.bringBack(sessionId) }
+                }
+                .controlSize(.small)
             }
-            .controlSize(.small)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.opacity(0.25))

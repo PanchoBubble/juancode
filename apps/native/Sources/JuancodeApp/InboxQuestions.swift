@@ -9,7 +9,8 @@ private struct InboxRequest: Identifiable {
     let project: String?
     let title: String
     let at: Int
-    var text: String { question?.asks.joined(separator: "\n\n") ?? "Terminal waiting for a key" }
+    var command: String?
+    var text: String { question?.asks.joined(separator: "\n\n") ?? command ?? "Waiting for a key" }
 
     @MainActor static func rows(_ model: AppModel, project: String?, replies: WorkspaceReplyStore) -> [Self] {
         let needs = WorkspaceNeedsYou(model, project: project, replies: replies)
@@ -22,7 +23,8 @@ private struct InboxRequest: Identifiable {
             let source = model.sessions.first { $0.id == session.id }
             return Self(id: "terminal:" + session.id, question: nil, session: session.id,
                         project: source.map { model.repoRoot(forSession: $0) },
-                        title: session.title, at: Int(source?.updatedAt ?? 0))
+                        title: session.title, at: Int(source?.updatedAt ?? 0),
+                        command: model.terminalPrompts[session.id]?.commandLine)
         }
     }
 }
@@ -72,14 +74,16 @@ struct InboxQuestions: View {
                     }
                     .buttonStyle(.plain)
                     .overlay(alignment: .topTrailing) {
-                        Button {
-                            withAnimation { expanded = showing ? nil : row.id }
-                        } label: {
-                            Image(systemName: showing ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(showing ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
-                                .frame(width: 40, height: 34).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel(showing ? "Collapse" : "Expand")
+                        if row.question != nil {
+                            Button {
+                                withAnimation { expanded = showing ? nil : row.id }
+                            } label: {
+                                Image(systemName: showing ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(showing ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
+                                    .frame(width: 40, height: 34).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityLabel(showing ? "Collapse" : "Expand")
+                        }
                     }
                     if showing {
                         if let q = row.question, !q.submitting, replies.held(row.id) == nil {
@@ -87,7 +91,7 @@ struct InboxQuestions: View {
                                         read: { opened = row })
                                 .padding(.horizontal, 8).padding(.bottom, 12)
                         } else {
-                            Button(row.question == nil ? "View terminal prompt ›" : "Review ›") { opened = row }
+                            Button("Review ›") { opened = row }
                                 .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).padding(.bottom, 12)
                         }
                     }
@@ -120,15 +124,27 @@ private struct RequestLabel: View {
     let receipt: WorkspaceReplyStore.Receipt?
     var compact = false
 
+    private var terminalIcon: some View {
+        let tint = Color(red: 0.47, green: 0.86, blue: 0.91)
+        return Text(">_").font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(tint).frame(width: 24, height: 18)
+            .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(tint))
+            .accessibilityLabel("Live terminal").help("Open live terminal")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(row.title).fontWeight(.semibold).lineLimit(1)
                 Spacer(minLength: 4)
+                if !compact && row.question == nil { terminalIcon }
                 if row.at > 0 { Text(shortAge(row.at)).font(.system(size: 12)).foregroundStyle(WorkspaceTheme.secondary) }
+                if compact && row.question == nil { terminalIcon }
             }.foregroundStyle(compact ? WorkspaceTheme.secondary : WorkspaceTheme.text)
-                .padding(.trailing, compact ? 30 : 0)
-            Text(row.text).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .padding(.trailing, compact && row.question != nil ? 30 : 0)
+            Text(row.text).font(row.command == nil ? .system(size: 13) : .system(size: 11, design: .monospaced))
+                .lineLimit(row.question == nil ? 1 : 2).fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(compact ? WorkspaceTheme.text : WorkspaceTheme.secondary)
             if let receipt, receipt.state == "recorded" {
                 Text("✓ Sent: \(receipt.answer)").lineLimit(1).foregroundStyle(WorkspaceTheme.ready)
@@ -187,7 +203,7 @@ private struct AnswerAll: View {
                 TextField("Search questions", text: $search).textFieldStyle(.plain).padding(.horizontal, 12)
                     .frame(width: 230, height: 28).overlay(RoundedRectangle(cornerRadius: 8).stroke(WorkspaceTheme.border))
                 WorkspaceIconButton(label: "Close", systemImage: "xmark") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(current.question == nil ? nil : .cancelAction)
             }.padding(.horizontal, 20).frame(height: 55)
             Divider()
             HStack(spacing: 0) {
@@ -232,7 +248,7 @@ private struct AnswerAll: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(row.title).fontWeight(.semibold).lineLimit(1)
-                Text([row.project.map(MapProjects.name), row.question == nil ? "Terminal" : "Decision",
+                Text([row.project.map(MapProjects.name), row.question == nil ? "Live terminal" : "Decision",
                       row.at > 0 ? shortAge(row.at) : nil].compactMap { $0 }.joined(separator: "  ·  "))
                     .foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
                 Spacer()
@@ -245,43 +261,53 @@ private struct AnswerAll: View {
                     }.disabled(receipt?.state == "submitting")
                 }
                 if let id = row.session {
-                    let open = {
+                    Button("Open session") {
                         dismiss()
                         openSession(id)
-                    }
-                    if row.question == nil {
-                        Button("Answer in terminal", action: open).buttonStyle(InboxPrimary())
-                    } else {
-                        Button("Open session", action: open)
                     }
                 }
             }.buttonStyle(WorkspaceButtonStyle()).padding(.horizontal, 24).padding(.vertical, 12)
             if let q = row.question {
                 InboxEditor(question: q, replies: replies, draft: $drafts[draft: row.id],
                             active: active, next: next?.title, advance: advance)
-            } else if active, let id = row.session {
-                TerminalPromptPreview(id: id)
-            } else {
-                Text("No longer waiting").padding(24)
+            } else if let id = row.session {
+                AnswerAllTerminal(id: id)
+                Divider()
+                HStack {
+                    Text("Click the terminal to type your answer").foregroundStyle(WorkspaceTheme.secondary)
+                    Spacer()
+                    Button("Next", action: advance).buttonStyle(WorkspaceButtonStyle()).disabled(next == nil)
+                }.padding(.horizontal, 24).frame(height: 64)
             }
         }
     }
 }
 
-private struct TerminalPromptPreview: View {
+struct AnswerAllTerminal: View {
     let id: String
     @Environment(AppModel.self) private var model
-    @State private var screen: String?
 
     var body: some View {
-        ScrollView([.vertical, .horizontal]) {
-            if let screen {
-                Text(verbatim: screen).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-            } else { ProgressView() }
-        }.defaultScrollAnchor(.bottomLeading).padding(24)
-        .task {
-            do { screen = try await model.core.promptScreen(sessionId: id) }
-            catch { screen = "Preview unavailable. Open the terminal to see the prompt." }
+        content.frame(maxWidth: .infinity, maxHeight: .infinity).background(WorkspaceTheme.canvas)
+            .onAppear { model.sessionPopOuts.answerAllSession = id }
+            .onDisappear {
+                if model.sessionPopOuts.answerAllSession == id { model.sessionPopOuts.answerAllSession = nil }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        let _ = model.panePhase(id)
+        if let session = model.liveSession(id), session.isRunning {
+            switch model.sessionPopOuts.owner(of: id) {
+            case .popOut: PoppedOutPlaceholder(sessionId: id)
+            case .answerAll:
+                MapLiveTerminal(session: session, sessionId: id, focusToken: 0, autoFocusOnAppear: false)
+                    .environment(\.terminalRequiresClick, true)
+                    .id(ObjectIdentifier(session))
+            case .map: Color.clear
+            }
+        } else {
+            Text("This session is not running.").foregroundStyle(WorkspaceTheme.secondary)
         }
     }
 }

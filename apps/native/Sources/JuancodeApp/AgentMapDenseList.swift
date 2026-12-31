@@ -974,7 +974,7 @@ struct AgentMapDenseList: View {
         Button("Open Terminal") { openSession(id) }
         if let meta = model.sessions.first(where: { $0.id == id }) {
             if model.liveSession(id) != nil,
-               !model.sessionPopOuts.poppedOut.contains(id) {
+               model.sessionPopOuts.owner(of: id) == .map {
                 Button("Pop Out") {
                     let title = meta.title
                     model.sessionPopOuts.popOut(id) { SessionPopOuts.window(for: id, title: title, model: model) }

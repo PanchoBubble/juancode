@@ -8,6 +8,7 @@ public struct TerminalPrompt: Equatable, Sendable {
     /// The key that picks each option, aligned with `question.options`. Empty when a key
     /// cannot pick one safely (checkboxes, opencode's button row): show it, don't send.
     public var keys: [String]
+    public private(set) var commandLine: String?
 
     public init(question: ProseQuestions.Question, keys: [String]) {
         self.question = question; self.keys = keys
@@ -79,10 +80,22 @@ public struct TerminalPrompt: Equatable, Sendable {
             // The AskUserQuestion header: a tab bar ending in Submit, or "Ask · <header>".
             .filter { !$0.isEmpty && !isRule($0) && !$0.hasPrefix("Ask ·") && !$0.contains(#/Submit\s*→?$/#)
                 && !$0.allSatisfy { $0 == "╌" } }
-        return TerminalPrompt(
+        var prompt = TerminalPrompt(
             question: .init(text: lines[head...ask].joined(separator: " "), context: context.joined(separator: "\n"),
                             options: options, recommended: recommended),
             keys: checkboxes ? [] : picks)
+        // Claude puts the description before a fenced command or after an unfenced one.
+        let body = lines[start..<first]
+        if let bash = body.firstIndex(of: "Bash command") {
+            let fence = body.firstIndex { $0.hasPrefix("╌╌╌") }
+            if let line = body.dropFirst((fence ?? bash) - start + 1).first(where: { !$0.isEmpty }),
+               line != lines[ask], !line.hasPrefix("╌╌╌") {
+                prompt.commandLine = "$ " + line
+            }
+        } else {
+            prompt.commandLine = context.first { $0.hasPrefix("$ ") }
+        }
+        return prompt
     }
 
     /// Claude's auto-block warning ticks every second, which would make each read a new
@@ -104,10 +117,12 @@ public struct TerminalPrompt: Equatable, Sendable {
     private static func openCodePermission(_ lines: [String], buttons: Int) -> TerminalPrompt? {
         guard let head = lines[..<buttons].lastIndex(where: { $0.contains("Permission required") }) else { return nil }
         let context = lines[(head + 1)..<buttons].filter { !$0.isEmpty }.joined(separator: "\n")
-        return TerminalPrompt(
+        var prompt = TerminalPrompt(
             question: .init(text: "Permission required", context: context,
                             options: ["Allow once", "Always allow", "Reject"].map { .init(label: $0, detail: "") }),
             keys: [])
+        prompt.commandLine = lines[(head + 1)..<buttons].first { $0.hasPrefix("$ ") }
+        return prompt
     }
 
     private static func isRule(_ line: String) -> Bool { line.hasPrefix("─────") }
