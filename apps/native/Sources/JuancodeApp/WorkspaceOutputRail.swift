@@ -75,6 +75,7 @@ struct WorkspaceOutputRail: View {
                 Text("Output inbox").font(WorkspaceTheme.Typography.heading).padding(.top, 8)
                 InboxQuestions(project: model.showingAgentMap ? model.agentMapProject : project,
                                replies: replies, openSession: openSession)
+                MyTasksPanel()
                 Divider().padding(.vertical, 9)
                 HStack {
                     Button("Unseen \(read ? results.count - rows.count : rows.count)") { read = false; page = 0 }

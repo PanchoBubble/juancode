@@ -41,7 +41,7 @@ extension AppModel {
 /// The projects sidebar collapsed to a 56pt icon rail (juancode-jx9m.13,
 /// designs/sidebar-collapsed-history-status.fig "Collapsed sidebar / A"): open and
 /// working totals, a tile per open project with the header's two counts below
-/// it, then Assistant and My tasks. Any tile brings the sidebar back.
+/// it, then Assistant. Any tile brings the sidebar back.
 struct CollapsedSidebarRail: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -75,7 +75,7 @@ struct CollapsedSidebarRail: View {
                 }
             }
             Spacer(minLength: 8)
-            bottomTiles
+            assistantTile
         }
         .buttonStyle(.plain)
         .clickCursor()
@@ -123,22 +123,15 @@ struct CollapsedSidebarRail: View {
             .padding(.trailing, 2)
     }
 
-    @ViewBuilder private var bottomTiles: some View {
+    @ViewBuilder private var assistantTile: some View {
         let assistant = oracle.assistant
         let unread = assistant.unreadNotificationCount
         let at = AssistantGroup.briefStatus(assistant.snapshot).at
-        let tasks = assistant.tasks.count
         iconTile("waveform", tint: AssistantGroup.amber, fill: AssistantGroup.amber.opacity(0.14),
                  count: unread, badgeFill: AssistantGroup.amber, badgeInk: AgentMapStyle.badgeInk,
                  help: (["Assistant", "Daily brief"] + [at].compactMap { $0 } + (unread > 0 ? ["\(unread) unread"] : []))
                     .joined(separator: " · ")) {
             oracle.showAssistant()
-        }
-        iconTile("checklist", tint: SidebarStyle.projectName, fill: WorkspaceTheme.raised,
-                 count: tasks, badgeFill: Color.appHairline(0.2), badgeInk: SidebarStyle.projectName,
-                 help: "My tasks · \(tasks)") {
-            UserDefaults.standard.set(false, forKey: "sidebar.myTasks.collapsed")
-            model.projectsSidebarVisible = true
         }
     }
 

@@ -211,7 +211,8 @@ import JuancodeCore
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: WorkspaceOutputRail(openSession: { _ in },
             readStore: OutputInboxStore(defaults: defaults), replyStore: replies)
-            .environment(model).defaultAppStorage(defaults))
+            .environment(model)
+            .environment(OracleModel(app: model)).defaultAppStorage(defaults))
         window.contentView = host
         window.orderBack(nil)
         defer { window.close() }

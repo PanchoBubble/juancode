@@ -1,11 +1,8 @@
 import SwiftUI
 import JuancodeCore
 
-/// The sidebar's My tasks row, under Needs you: the owner's triaged Today items, one
-/// collapsible line (collapsed by default). Expanded (designs/sidebar-tasks-assistant.fig),
-/// tasks sit in Working and To do groups with no buttons at rest, one quiet fact on the
-/// right; hovering a row fills it and swaps the fact for its actions: Do it (hand to the
-/// Assistant chat) and Done for a to-do, Open chat and Done for a working one.
+/// The Output inbox's collapsible section for triaged Today items. Hover a row
+/// to hand it to the Assistant or open its chat, or mark the task done.
 struct MyTasksPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -18,37 +15,31 @@ struct MyTasksPanel: View {
         let tasks = oracle.assistant.tasks
         let working = tasks.filter(Self.isWorking)
         let toDo = tasks.filter { !Self.isWorking($0) }
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
+            Divider().padding(.bottom, 6)
             Button { withAnimation(.snappy(duration: 0.2)) { collapsed.toggle() } } label: {
-                HStack(spacing: 6) {
-                    Text("My tasks").font(.system(size: 12, weight: .semibold))
-                    Text("\(tasks.count)").font(.system(size: 10, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.appHairline(0.12)))
-                    if !working.isEmpty {
-                        Text("\(working.count) working").font(.system(size: 10)).foregroundStyle(SidebarStyle.waiting)
-                    }
+                HStack {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down").font(.caption)
+                    Text("My tasks   \(tasks.count)").font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(tasks.isEmpty ? WorkspaceTheme.secondary : WorkspaceTheme.text)
                     Spacer(minLength: 4)
-                    Image(systemName: collapsed ? "chevron.down" : "chevron.up")
-                        .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
-                        .frame(width: 16, height: 16)
+                    if !working.isEmpty {
+                        Text("\(working.count) working").font(WorkspaceTheme.Typography.label)
+                            .foregroundStyle(WorkspaceTheme.secondary)
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).clickCursor()
-            .accessibilityLabel(collapsed ? "Expand My tasks" : "Collapse My tasks")
+            .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
             if !collapsed {
                 if tasks.isEmpty {
-                    Text("No tasks. Make one from Today's inbox.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("No tasks. Make one from Today's inbox.").foregroundStyle(WorkspaceTheme.secondary)
                 }
                 group("WORKING", working)
                 group("TO DO", toDo)
             }
         }
-        .padding(.horizontal, 6).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.appHairline(0.05)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.appHairline(0.12)))
         .accessibilityElement(children: .contain)
     }
 
@@ -56,7 +47,7 @@ struct MyTasksPanel: View {
     private func group(_ label: String, _ items: [AssistantItem]) -> some View {
         if !items.isEmpty {
             Text(label).font(.system(size: 9, weight: .semibold)).tracking(0.8)
-                .foregroundStyle(SidebarStyle.textFaint)
+                .foregroundStyle(WorkspaceTheme.secondary)
                 .padding(.horizontal, 4).padding(.top, 4)
             ForEach(items) { row($0) }
         }
@@ -75,12 +66,12 @@ struct MyTasksPanel: View {
                         if working {
                             WorkingSpinner(color: SidebarStyle.waiting)
                         } else {
-                            Circle().fill(snoozed ? SidebarStyle.textFaint : SidebarStyle.warn).frame(width: 6, height: 6)
+                            Circle().fill(snoozed ? WorkspaceTheme.secondary : SidebarStyle.warn).frame(width: 6, height: 6)
                         }
                     }
                     .frame(width: SidebarStyle.statusSlot, height: SidebarStyle.statusSlot)
                     Text(title).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
-                        .foregroundStyle(snoozed ? Color.secondary : Color.primary)
+                        .foregroundStyle(snoozed ? WorkspaceTheme.secondary : WorkspaceTheme.text)
                     Spacer(minLength: 4)
                 }
                 .contentShape(Rectangle())
@@ -103,13 +94,13 @@ struct MyTasksPanel: View {
                     if fact.alarm { Image(systemName: "alarm").font(.system(size: 9)) }
                     Text(fact.text).font(.system(size: 11).monospacedDigit())
                 }
-                .foregroundStyle(fact.today ? SidebarStyle.warn : SidebarStyle.textFaint)
+                .foregroundStyle(fact.today ? SidebarStyle.warn : WorkspaceTheme.secondary)
                 .padding(.trailing, 4)
             }
         }
         .padding(.leading, 4).padding(.trailing, 2)
         .frame(height: 24)
-        .background(RoundedRectangle(cornerRadius: 5).fill(hovering ? SidebarStyle.headerOpen : Color.clear))
+        .background(RoundedRectangle(cornerRadius: 5).fill(hovering ? WorkspaceTheme.raised : Color.clear))
         .onHover { hovered = $0 ? item.id : (hovered == item.id ? nil : hovered) }
         .disabled(assistant.pendingItems.contains(item.id))
     }

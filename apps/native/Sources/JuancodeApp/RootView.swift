@@ -2260,8 +2260,6 @@ struct SidebarView: View {
                 .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 4)
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
-            MyTasksPanel()
-                .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
             // Claude plan usage — weekly + 5-hour, as `/usage` shows them.
             ClaudePlanUsageFooter()
             // Removed projects live here, not lost: one menu to bring any of them

@@ -254,8 +254,15 @@ import JuancodeWire
         let outputs = try (1...8).map { try item("capture\($0)", version: now - $0 * 3_600_000) }
         core.attentionListener.withLock { $0 }?(outputs)
         await Nap.ms(50)
+        let oracle = OracleModel(app: app)
+        await oracle.assistant.selectFixture(true)
+        await oracle.assistant.perform(.task(itemId: "fixture-review"))
+        await oracle.assistant.perform(.start(itemId: "fixture-dispatch"))
+        let storage = try defaults()
+        storage.set(false, forKey: "sidebar.myTasks.collapsed")
         let host = NSHostingView(rootView: WorkspaceOutputRail(openSession: { _ in }, readStore: OutputInboxStore(defaults: try defaults()),
-            replyStore: WorkspaceReplyStore(defaults: try defaults())).environment(app).defaultAppStorage(try defaults()))
+            replyStore: WorkspaceReplyStore(defaults: try defaults())).environment(app)
+            .environment(oracle).defaultAppStorage(storage))
         let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 360, height: 1246), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
