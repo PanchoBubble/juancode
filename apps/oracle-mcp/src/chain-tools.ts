@@ -66,7 +66,7 @@ export function registerChainTools(
     {
       title: "List chains",
       description:
-        "List the chains — named groups that tag related sessions, PRs, beads issues and Linear tickets across projects — with a member count per kind. Active ones by default.",
+        "List the chains — named groups that tag related sessions, PRs, beads issues and Linear tickets across projects — with a member count per kind and the id that chain_show and chain_add take as slug. Active ones by default.",
       inputSchema: {
         state: z
           .enum(["active", "inactive", "all"])
@@ -74,7 +74,7 @@ export function registerChainTools(
           .describe("Which chains: active (default), inactive (closed), or all"),
       },
     },
-    answer(async (args) => chainListText(await readBook(deps()), args.state ?? "active")),
+    answer(async (args) => chainListText(await readBook(deps()), args.state ?? "active", true)),
   );
 
   server.registerTool(

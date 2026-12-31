@@ -107,10 +107,10 @@ describe("chain MCP tools", () => {
     const call = await connect(fakeChainDeps({ book: BOOK }));
     const active = await call("chain_list");
     expect(active.text).toBe(
-      "1. auth-rewrite · 3 sessions, 1 PR, 1 beads issue, 1 Linear ticket\n2. billing · empty",
+      "1. auth-rewrite · 3 sessions, 1 PR, 1 beads issue, 1 Linear ticket · auth-rewrite\n2. billing · empty · billing",
     );
     expect((await call("chain_list", { state: "inactive" })).text).toBe(
-      "1. launch (closed) · empty",
+      "1. launch (closed) · empty · launch",
     );
     expect((await call("chain_list", { state: "all" })).text.split("\n")).toHaveLength(3);
   });

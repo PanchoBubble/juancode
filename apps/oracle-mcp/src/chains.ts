@@ -171,8 +171,9 @@ export function filterChains(book: Chain[], filter: ChainFilter): Chain[] {
   return filter === "all" ? book : book.filter((c) => c.state === filter);
 }
 
-/** One line per chain, numbered from 1 so a phone can pick one by number. */
-export function chainListText(book: Chain[], filter: ChainFilter): string {
+/** One line per chain, numbered from 1 so a phone can pick one by number. `ids` adds the
+ *  slug the other chain tools take; names can repeat. */
+export function chainListText(book: Chain[], filter: ChainFilter, ids = false): string {
   const list = filterChains(book, filter);
   if (list.length === 0) {
     return filter === "all" ? "No chains yet." : `No ${filter} chains.`;
@@ -180,7 +181,7 @@ export function chainListText(book: Chain[], filter: ChainFilter): string {
   return list
     .map((c, i) => {
       const closed = c.state === "inactive" ? " (closed)" : "";
-      return `${i + 1}. ${c.name ?? c.slug}${closed} · ${memberSummary(c)}`;
+      return `${i + 1}. ${c.name ?? c.slug}${closed} · ${memberSummary(c)}${ids ? ` · ${c.slug}` : ""}`;
     })
     .join("\n");
 }
