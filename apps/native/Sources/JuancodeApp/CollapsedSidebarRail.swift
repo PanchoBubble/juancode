@@ -53,12 +53,10 @@ extension AppModel {
 /// The projects sidebar collapsed to a 56pt icon rail (juancode-jx9m.13,
 /// designs/sidebar-collapsed-history-status.fig "Collapsed sidebar / A"): open and
 /// working totals, a tile per open project with the header's two counts below
-/// it, then Assistant.
+/// it, the inactive projects faded, then Assistant.
 struct CollapsedSidebarRail: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
-
-    @AppStorage("sidebar.inactiveCollapsed") private var inactiveCollapsed = false
 
     var body: some View {
         let layout = model.collapsedRailLayout()
@@ -81,15 +79,11 @@ struct CollapsedSidebarRail: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 4) {
                     ForEach(layout.tiles, id: \.project) { projectTile($0) }
-                    if layout.idle > 0 {
+                    if !layout.inactive.isEmpty {
                         hairline
-                        Button("+\(layout.idle) inactive") {
-                            inactiveCollapsed = false
-                            model.projectsSidebarVisible = true
+                        ForEach(layout.inactive, id: \.project) { tile in
+                            projectTile(tile).opacity(model.agentMapProject == tile.project ? 1 : 0.45)
                         }
-                        .lineLimit(1).minimumScaleFactor(0.75).frame(width: 52)
-                        .font(.system(size: 10)).foregroundStyle(SidebarStyle.text)
-                        .help("\(layout.idle) inactive project\(layout.idle == 1 ? "" : "s"): expand the sidebar")
                     }
                 }
             }

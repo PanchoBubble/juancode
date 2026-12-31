@@ -56,11 +56,10 @@ struct WorkspaceOutputRail: View {
 
     @AppStorage("workspace.outputs.read") private var read = false
     @AppStorage("workspace.outputs.page") private var page = 0
-    @AppStorage("workspace.outputs.allProjects") private var allProjects = true
+    /// Nil shows every project.
+    @AppStorage("workspace.outputs.project") private var project: String?
     @State private var outputActions: String?
     @State private var ticketDetail: WorkspaceTicketKey?
-
-    private var project: String? { allProjects ? nil : model.agentMapProject }
 
     var body: some View {
         let results = OutputInbox.scoped(model.savedResults, project: project)
@@ -75,7 +74,6 @@ struct WorkspaceOutputRail: View {
                 Text("Output inbox").font(WorkspaceTheme.Typography.heading).padding(.top, 8)
                 InboxQuestions(project: model.showingAgentMap ? model.agentMapProject : project,
                                replies: replies, openSession: openSession)
-                MyTasksPanel()
                 Divider().padding(.vertical, 9)
                 HStack(spacing: 12) {
                     let unseen = read ? results.count - rows.count : rows.count
@@ -107,21 +105,13 @@ struct WorkspaceOutputRail: View {
                 }
                 if let error = reads.error { Text(error).foregroundStyle(WorkspaceTheme.error) }
                 WorkspaceNotesSection(project: project).padding(.top, 24)
+                MyTasksPanel()
             }.padding(16)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Menu {
-                Toggle("Outputs from all projects", isOn: $allProjects)
-            } label: {
-                HStack {
-                    Text(project.map(MapProjects.name) ?? "All projects").lineLimit(1)
-                    Image(systemName: "chevron.right").font(.caption)
-                }
-            }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-            .disabled(model.agentMapProject == nil).help("Filter outputs and notes by project")
-            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-            .background(WorkspaceTheme.panel)
+            MapProjectMenu(selection: $project).help("Filter outputs and notes by project")
+                .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                .background(WorkspaceTheme.panel)
         }
         .font(WorkspaceTheme.Typography.body).foregroundStyle(WorkspaceTheme.text)
         .background(WorkspaceTheme.panel)

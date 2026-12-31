@@ -30,6 +30,8 @@ import JuancodeWire
         #expect(scoped.count == 10)
         #expect(OutputInbox.page(scoped, index: 1).map(\.id) == ["r7", "r6", "r5"])
         #expect(OutputInbox.page(scoped, index: 99).map(\.id) == ["r1"])
+        let worktree = try item("worktree", project: "/project-worktrees/slot-01")
+        #expect(OutputInbox.scoped(AttentionItem.savedResults([worktree]), project: "/project").count == 1)
         let transaction = OutputReadTransaction(items: scoped)
         #expect(transaction.versions.count == 10)
         #expect(!transaction.contains(question))

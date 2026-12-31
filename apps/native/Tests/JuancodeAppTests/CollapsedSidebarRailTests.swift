@@ -24,7 +24,7 @@ import JuancodeCore
         app.hiddenProjects = [rows[2].cwd]
         let tiles = [rows[1].cwd: AgentMapDenseList.ProjectTile(id: rows[1].cwd, needsYou: 1)]
         let rail = app.collapsedRailLayout()
-        #expect(rail.idle == 1)
+        #expect(rail.inactive.map(\.project) == [rows[1].cwd])
         let projects = AgentMapDenseList.openProjects(tiles, rail: rail)
         #expect(projects.map(\.id) == [rows[0].cwd])
         #expect(projects.first?.open == 1)
@@ -48,7 +48,7 @@ import JuancodeCore
         #expect(layout.tiles.map(\.open) == headers.map(\.open))
         #expect(layout.tiles.map(\.working) == headers.map(\.working))
         #expect(layout.tiles.map(\.name) == ["luma-core", "rail-test-juancode"])
-        #expect((layout.open, layout.working, layout.idle) == (4, 2, 1))
+        #expect((layout.open, layout.working, layout.inactive.count) == (4, 2, 1))
 
         guard ProcessInfo.processInfo.environment["JUANCODE_RAIL_SNAPSHOT"] != nil else { return }
         let oracle = OracleModel(app: app)

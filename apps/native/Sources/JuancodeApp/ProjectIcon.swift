@@ -158,11 +158,13 @@ struct ProjectIcon: View {
                     .overlay {
                         if current { RoundedRectangle(cornerRadius: 8).strokeBorder(SidebarStyle.projectName) }
                     }
-                HStack(spacing: 6) {
-                    Text("\(tile.open)").foregroundStyle(WorkspaceTheme.accent)
-                    Text("\(tile.working)").foregroundStyle(SidebarStyle.working)
-                }.font(.system(size: 9, weight: .bold).monospacedDigit())
-            }.frame(width: 56, height: 54).contentShape(Rectangle())
+                if tile.open > 0 {
+                    HStack(spacing: 6) {
+                        Text("\(tile.open)").foregroundStyle(WorkspaceTheme.accent)
+                        Text("\(tile.working)").foregroundStyle(SidebarStyle.working)
+                    }.font(.system(size: 9, weight: .bold).monospacedDigit())
+                }
+            }.frame(width: 56, height: tile.open > 0 ? 54 : 42).contentShape(Rectangle())
         }
         .help("\(tile.name) · \(tile.open) open · \(tile.working) working\nRight-click to choose an icon")
         .accessibilityLabel("\(tile.name), \(tile.open) open, \(tile.working) working")

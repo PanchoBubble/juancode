@@ -2,8 +2,8 @@ import Foundation
 
 /// The collapsed sidebar's icon rail (designs/sidebar-collapsed-history-status.fig,
 /// "Collapsed sidebar / A"): one tile per project with a live session, counted exactly
-/// as the expanded project header counts (`SidebarProjectLayout.counts`), the idle
-/// projects folded to one "+N idle" line.
+/// as the expanded project header counts (`SidebarProjectLayout.counts`), then the
+/// projects with none.
 public enum CollapsedRail {
     public struct Tile: Equatable, Sendable {
         public let project: String
@@ -25,7 +25,8 @@ public enum CollapsedRail {
 
     public struct Layout: Equatable, Sendable {
         public var tiles: [Tile] = []
-        public var idle = 0
+        /// Projects with no live session, in the same order.
+        public var inactive: [Tile] = []
         public var open: Int { tiles.reduce(0) { $0 + $1.open } }
         public var working: Int { tiles.reduce(0) { $0 + $1.working } }
     }
@@ -48,7 +49,7 @@ public enum CollapsedRail {
             byProject[owner, default: (0, 0)].working += moved.working
         }
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        let tiles = byProject.filter { $0.value.open > 0 }
+        let tiles = byProject
             .map { Tile(project: $0.key, open: $0.value.open, working: $0.value.working) }
             .sorted { a, b in
                 switch (rank[a.project], rank[b.project]) {
@@ -58,6 +59,6 @@ public enum CollapsedRail {
                 case (nil, nil): return a.project.localizedCompare(b.project) == .orderedAscending
                 }
             }
-        return Layout(tiles: tiles, idle: byProject.count - tiles.count)
+        return Layout(tiles: tiles.filter { $0.open > 0 }, inactive: tiles.filter { $0.open == 0 })
     }
 }

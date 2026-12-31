@@ -12,7 +12,8 @@ import Testing
         #expect(layout.tiles.map(\.project) == ["/w/luma-core", "/w/juancode"])
         #expect(layout.tiles.map(\.open) == [2, 2])
         #expect(layout.tiles.map(\.working) == [1, 1])
-        #expect((layout.open, layout.working, layout.idle) == (4, 2, 2))
+        #expect((layout.open, layout.working) == (4, 2))
+        #expect(layout.inactive.map(\.project) == ["/w/alpha", "/w/zeta"])
         #expect(layout.tiles.map(\.initials) == ["LC", "JU"])
     }
 }

@@ -40,7 +40,9 @@ private struct AgentMapToolbarContent: View {
                 }
                 .buttonStyle(.plain).fixedSize().clickCursor().help("Clear \(total.rawValue) filter")
             } else {
-                MapProjectMenu()
+                @Bindable var model = model
+                MapProjectMenu(selection: $model.agentMapProject)
+                    .frame(minWidth: 28, maxWidth: 118).help("Filter by project")
             }
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
@@ -114,13 +116,13 @@ private struct AgentMapToolbarContent: View {
     }
 }
 
-private struct MapProjectMenu: View {
+struct MapProjectMenu: View {
+    @Binding var selection: String?
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
         Menu {
-            Picker("Project", selection: $model.agentMapProject) {
+            Picker("Project", selection: $selection) {
                 Text("All projects").tag(String?.none)
                 ForEach(projects, id: \.self) { path in
                     Text(MapProjects.name(path)).tag(Optional(path))
@@ -128,13 +130,12 @@ private struct MapProjectMenu: View {
             }.pickerStyle(.inline)
         } label: {
             HStack {
-                Text(model.agentMapProject.map(MapProjects.name) ?? "All projects")
+                Text(selection.map(MapProjects.name) ?? "All projects")
                     .lineLimit(1).minimumScaleFactor(0.8).font(.system(size: 14, weight: .medium))
                 Image(systemName: "chevron.right").font(.caption)
             }.foregroundStyle(WorkspaceTheme.secondary)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).clickCursor()
-        .frame(minWidth: 28, maxWidth: 118).help("Filter by project")
     }
 
     private var projects: [String] {

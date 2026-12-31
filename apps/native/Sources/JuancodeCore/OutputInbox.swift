@@ -5,7 +5,7 @@ import Foundation
 public enum OutputInbox {
     public static func scoped(_ savedResults: [AttentionItem], project: String?) -> [AttentionItem] {
         guard let project else { return savedResults }
-        return savedResults.filter { $0.result?.session.cwd == project }
+        return savedResults.filter { $0.result.map { mainCheckoutFolder($0.session.cwd) } == project }
     }
 
     public static func page(_ items: [AttentionItem], index: Int, size: Int = 3) -> [AttentionItem] {
