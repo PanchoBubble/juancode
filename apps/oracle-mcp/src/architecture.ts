@@ -199,7 +199,7 @@ export async function inspectArchitecture(path: string) {
   )
     throw new ArchitectureRefused("not an architecture/<topic>/model.c4 path");
   await stat(path);
-  await refuseCode(dir);
+  await scan(dir); // refuses a folder that would run code
   const { LikeC4 } = await import("likec4");
   const likec4 = await LikeC4.fromWorkspace(dir, { printErrors: false, logger: false });
   try {
