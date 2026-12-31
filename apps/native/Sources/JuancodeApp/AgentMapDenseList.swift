@@ -339,11 +339,10 @@ struct AgentMapDenseList: View {
     private func page(_ lanes: Lanes, size: CGSize) -> some View {
         let compact = size.width < Self.wideWidth
         let padding = compact ? 14.0 : 24.0
-        let columns = size.width - 2 * padding >= 560 ? 2 : 1
         let focus = Self.focusedCard(model.agentMapFocusScope, cards: lanes.active + lanes.past.map(\.card), groups: groups)
         // Include reveals beyond the preview without promoting them above newer work.
         let preview = lanes.past.enumerated().compactMap { index, entry in
-            index < 3 * columns || entry.watched || entry.id == focus || isOpen(entry.card) ? entry : nil
+            index < 3 || entry.watched || entry.id == focus || isOpen(entry.card) ? entry : nil
         }
         let shown = lanes.active + preview.map(\.card)
         let width = size.width - 2 * padding
@@ -353,7 +352,7 @@ struct AgentMapDenseList: View {
             disclosure("Past work", count: lanes.past.count, detail: "Browse or add to a session", open: $showingPast)
                 .mapHintTarget("show-past-work", enabled: !showingPast && !lanes.past.isEmpty) { showingPast = true }
                 .padding(.top, 8)
-            if showingPast { pastList(preview, lanes: lanes, columns: columns) }
+            if showingPast { pastList(preview, lanes: lanes, layout: layout) }
             let names = lanes.projects.prefix(3).map { MapProjects.name($0.id) }
             let more = lanes.projects.count - names.count
             disclosure("Projects", count: lanes.projects.count,
@@ -427,10 +426,6 @@ struct AgentMapDenseList: View {
         Text(text).foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 8)
     }
 
-    private static func grid(_ columns: Int) -> [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 8), count: columns)
-    }
-
     private func activeHeader(_ lanes: Lanes, layout: Columns) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
@@ -469,7 +464,7 @@ struct AgentMapDenseList: View {
 
     private var separator: some View { WorkStyle.cardEdge.frame(height: 1) }
 
-    private func pastList(_ entries: [PastWorkEntry], lanes: Lanes, columns: Int) -> some View {
+    private func pastList(_ entries: [PastWorkEntry], lanes: Lanes, layout: Columns) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Spacer()
@@ -479,9 +474,9 @@ struct AgentMapDenseList: View {
                         .mapHintTarget("past-work") { past = PastWorkTarget() }
                 }
             }
-            LazyVGrid(columns: Self.grid(columns), spacing: 8) {
+            VStack(spacing: 0) {
                 ForEach(entries) { entry in
-                    pastRow(entry, moved: lanes.moved.contains(entry.id)).id(entry.id)
+                    pastRow(entry, moved: lanes.moved.contains(entry.id), layout: layout).id(entry.id)
                 }
             }
             if entries.isEmpty { emptyLane("No finished work yet") }
@@ -489,26 +484,52 @@ struct AgentMapDenseList: View {
     }
 
     /// One finished piece of work; a click opens its session again.
-    private func pastRow(_ entry: PastWorkEntry, moved: Bool) -> some View {
-        HStack(spacing: 8) {
+    private func pastRow(_ entry: PastWorkEntry, moved: Bool, layout: Columns) -> some View {
+        let open = isOpen(entry.card)
+        let project = entry.project.map(MapProjects.name) ?? entry.originLabel
+        let addWidth: CGFloat = 52
+        let ageWidth = layout.updated + WorkspaceTheme.Metrics.iconTarget - addWidth
+        return HStack(spacing: 0) {
             Button { openCard(entry.card) } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.card.title).font(.system(size: 12, weight: .semibold))
-                    HStack(spacing: 5) {
-                        if let project = entry.project { ProjectIconArtwork(project: project) }
-                        Text(entry.project.map(MapProjects.name) ?? entry.originLabel).fontWeight(.semibold)
-                            .foregroundStyle(entry.project.map(AgentMapStyle.project) ?? AgentMapStyle.labelDim)
-                        Text("· \(shortAge(entry.createdAt)) · \(entry.outcome.label)").foregroundStyle(AgentMapStyle.labelDim)
+                HStack(spacing: 0) {
+                    PastOutcomeMark(outcome: entry.outcome).frame(width: layout.status)
+                    HStack(spacing: 8) {
+                        if let path = entry.project { ProjectIconArtwork(project: path, size: 24) }
+                        else { Image(systemName: "asterisk").frame(width: 24) }
+                        if layout.wide { Text(project) }
                     }
+                    .font(.system(size: 13, weight: .medium)).padding(.trailing, 12)
+                    .frame(width: layout.project, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(entry.card.title).font(.system(size: 16, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                            CardPaneBadge(card: entry.card, panes: panes)
+                        }
+                        if !layout.wide {
+                            Text(project).font(.system(size: 13, weight: .medium))
+                        }
+                        if layout.stacked { Text(entry.outcome.label) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 8)
+                    if !layout.stacked {
+                        Text(entry.outcome.label).frame(width: layout.children, alignment: .leading)
+                    }
+                    Text(shortAge(entry.createdAt)).font(.system(size: layout.stacked ? 12 : 14))
+                        .foregroundStyle(WorkStyle.muted)
+                        .minimumScaleFactor(0.8).frame(width: ageWidth, alignment: .leading)
                 }
-                .lineLimit(1).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
+                .font(.system(size: 14)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
+                .frame(height: layout.stacked ? 72 : 66).contentShape(Rectangle())
             }
             .buttonStyle(.plain).clickCursor().help("Open its session again")
+            .accessibilityAddTraits(open ? .isSelected : [])
             .mapHintTarget(entry.id) { openCard(entry.card) }
-            CardPaneBadge(card: entry.card, panes: panes)
             AddToWorkButton(title: "+ Add") { past = PastWorkTarget(card: entry.id, composing: true) }
+                .frame(width: addWidth, alignment: .trailing)
         }
-        .padding(.horizontal, 10).frame(height: 42).modifier(WorkCard(selected: isOpen(entry.card)))
+        .background(open ? WorkStyle.openRow : Color.clear)
+        .overlay(alignment: .leading) { if open { WorkspaceTheme.accent.frame(width: 3) } }
+        .overlay(alignment: .bottom) { separator }
         .contextMenu { cardMenu(entry.card, watched: entry.watched, moved: moved) }
         .overlay { SecondaryClick(id: entry.card.terminalSessionId ?? entry.card.sessions.first?.id, split: splitSession) }
     }
