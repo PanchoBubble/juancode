@@ -132,6 +132,54 @@ import JuancodeWire
         #expect(!WorkspaceReplyStore(defaults: preferences).reserve("different-question", answer: "Duplicate"))
     }
 
+    @Test func inboxRoutesOnlyCurrentQuestionsAndHoldsDuplicateReplies() async throws {
+        _ = NSApplication.shared
+        let meta = SessionMeta(id: "inbox-prose", provider: .codex, cwd: "/tmp", title: "Recovery",
+            status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
+            skipPermissions: false, worktreePath: nil, usage: nil)
+        let core = FakeOracleCore([meta], liveIds: [meta.id])
+        let model = AppModel(core: core)
+        model.sessions = [meta]
+        let replies = WorkspaceReplyStore(defaults: try defaults())
+        let old = QuestionItem(sessionId: meta.id, .init(questions: ["First?"], reply: "", at: 1))
+        let latest = AppModel.ProseQuestion(questions: ["Next?"], reply: "Next?", at: 2)
+        model.detectedProseQuestions[meta.id] = latest
+        let current = QuestionItem(sessionId: meta.id, latest)
+        #expect(old.replyID != current.replyID)
+        #expect(await !replies.submit(old, answer: "Wrong draft", saveNote: false, model: model))
+        #expect(replies.receipts.isEmpty)
+        #expect(await replies.submit(current, answer: "Right draft", saveNote: false, model: model))
+        model.detectedProseQuestions[meta.id] = latest
+        #expect(await !replies.submit(current, answer: "Duplicate", saveNote: false, model: model))
+        #expect(core.queued.withLock { $0 } == [meta.id])
+        #expect(core.queueRows.withLock { $0.map(\.text) } == ["Right draft"])
+
+        let terminal = MapSession.offMap(meta, activity: .waitingInput)
+        let needs = WorkspaceNeedsYou(pending: [], requests: [terminal],
+                                      prose: [meta.id: latest], replies: replies)
+        #expect(needs.questions.isEmpty && needs.sessions.map(\.id) == [meta.id])
+    }
+
+    @Test func liveSubmittingHandoffBlocksAStaleCardWithoutAReceipt() async throws {
+        _ = NSApplication.shared
+        let meta = SessionMeta(id: "held-test", provider: .codex, cwd: "/tmp", title: "Recovery",
+            status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
+            skipPermissions: false, worktreePath: nil, usage: nil)
+        let chain = Chain(slug: "held", members: [.init(kind: .session, ref: meta.id, role: "orchestrator")])
+        var question = ChainHandoff(id: "held-question", chainSlug: chain.slug, source: .session(meta.id),
+            target: .human, summary: "Recover?")
+        let stale = QuestionItem(question)
+        question.delivery = .submitting
+        let core = FakeOracleCore([meta], liveIds: [meta.id], chains: [chain], handoffs: [question])
+        let model = AppModel(core: core)
+        model.sessions = [meta]
+        let replies = WorkspaceReplyStore(defaults: try defaults())
+        for _ in 0..<50 where model.assistantQuestions.isEmpty { await Nap.ms(20) }
+        #expect(WorkspaceNeedsYou(model, project: nil, replies: replies).questions.first?.submitting == true)
+        #expect(await !replies.submit(stale, answer: "Retry", saveNote: false, model: model))
+        #expect(replies.receipts.isEmpty)
+    }
+
     @Test func reviewLinksKeepTheirDistinctDestinations() {
         let pr = "https://github.com/example/project/pull/42"
         let links = [pr, pr + "#discussion_r123", pr + "#discussion_r456"]

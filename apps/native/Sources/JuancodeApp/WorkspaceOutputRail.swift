@@ -21,7 +21,7 @@ struct WorkspaceNeedsYou {
 
     @MainActor init(pending: [ChainHandoff], requests: [MapSession], prose: [String: AppModel.ProseQuestion],
                     replies: WorkspaceReplyStore) {
-        var items = pending.filter { replies.receipts[$0.id]?.state != "recorded" }.map(QuestionItem.init)
+        var items = pending.map(QuestionItem.init)
         let asking = Set(pending.compactMap { $0.source.sessionId })
         var terminals: [MapSession] = []
         for session in requests {
@@ -35,7 +35,7 @@ struct WorkspaceNeedsYou {
                 }
             }
         }
-        questions = items
+        questions = items.filter { replies.receipts[$0.replyID]?.state != "recorded" }
         sessions = terminals
     }
 }
@@ -58,8 +58,6 @@ struct WorkspaceOutputRail: View {
     @AppStorage("workspace.outputs.page") private var page = 0
     @AppStorage("workspace.outputs.allProjects") private var allProjects = true
     @State private var outputActions: String?
-    @State private var prompt: MapSession?
-    @State private var replying: QuestionItem?
     @State private var ticketDetail: WorkspaceTicketKey?
 
     private var project: String? { allProjects ? nil : model.agentMapProject }
@@ -72,35 +70,17 @@ struct WorkspaceOutputRail: View {
             return unseen != read
         }
         let currentPage = min(max(0, page), max(0, (rows.count - 1) / 3))
-        let needs = WorkspaceNeedsYou(model, project: model.showingAgentMap ? model.agentMapProject : project, replies: replies)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Output inbox").font(WorkspaceTheme.Typography.heading).padding(.top, 8)
-                Text("Needs you   \(needs.count)").font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(needs.count > 0 ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
-                ForEach(needs.questions) { question in decisionRow(question) }
-                ForEach(needs.sessions) { session in
-                    HStack(spacing: 6) {
-                        Button { prompt = session } label: {
-                            HStack {
-                                ProviderIcon(provider: session.provider)
-                                Text(session.title).fontWeight(.semibold).lineLimit(2)
-                                Spacer()
-                                Image(systemName: "terminal")
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).help("Preview terminal prompt for \(session.title)")
-                        Button("Ignore") { model.ignoreWaitingSession(session.id) }
-                            .buttonStyle(WorkspaceButtonStyle(role: .secondary))
-                            .help("Ignore this waiting prompt without sending input")
-                    }.padding(8).background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 6))
-                }
-                if needs.count == 0 { Text("No pending decisions").foregroundStyle(WorkspaceTheme.secondary) }
+                InboxQuestions(project: model.showingAgentMap ? model.agentMapProject : project,
+                               replies: replies, openSession: openSession)
                 Divider().padding(.vertical, 9)
                 HStack {
                     Button("Unseen \(read ? results.count - rows.count : rows.count)") { read = false; page = 0 }
-                        .buttonStyle(WorkspaceButtonStyle(role: read ? .secondary : .primary))
+                        .buttonStyle(InboxPrimary(selected: !read))
                     Button("Read") { read = true; page = 0 }
-                        .buttonStyle(WorkspaceButtonStyle(role: read ? .primary : .secondary))
+                        .buttonStyle(InboxPrimary(selected: read))
                 }
                 HStack(spacing: 4) {
                     let start = currentPage * 3
@@ -151,19 +131,6 @@ struct WorkspaceOutputRail: View {
         .onChange(of: project) { _, _ in page = 0 }
         .sheet(isPresented: Binding(get: { ticketDetail != nil }, set: { if !$0 { ticketDetail = nil } })) {
             if let ticketDetail { WorkspaceTicketDetail(key: ticketDetail) }
-        }
-        .sheet(item: $prompt) { session in
-            TerminalPromptPreview(session: session, openSession: openSession)
-        }
-        .sheet(item: $replying) { question in
-            switch question.source {
-            case let .handoff(handoff):
-                WorkspaceReplyModal(question: handoff, openSession: openSession, replyStore: replies)
-            case .prose:
-                ProseReplySheet(question: question, openSession: openSession)
-            case .terminal:
-                EmptyView() // never listed here
-            }
         }
     }
 
@@ -236,96 +203,6 @@ struct WorkspaceOutputRail: View {
             action()
         }) {
             Label(title, systemImage: icon).fixedSize()
-        }
-    }
-
-    private func decisionRow(_ q: QuestionItem) -> some View {
-        let source = model.sessions.first { $0.id == q.sessionId }
-        let receipt = replies.receipts[q.id].flatMap { $0.state == "refused" ? nil : $0 }
-        let handoff: ChainHandoff? = if case let .handoff(h) = q.source { h } else { nil }
-        return VStack(alignment: .leading, spacing: 12) {
-            Button { replying = q } label: {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(source?.title ?? q.chainSlug ?? "Question").fontWeight(.semibold).lineLimit(2)
-                        Spacer(minLength: 0)
-                        Text(shortAge(q.askedAt)).font(WorkspaceTheme.Typography.body)
-                            .foregroundStyle(WorkspaceTheme.secondary).fixedSize()
-                    }
-                    Text(q.asks.joined(separator: "\n")).lineLimit(3)
-                        .frame(maxWidth: .infinity, minHeight: 54, alignment: .topLeading)
-                }.multilineTextAlignment(.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).clickCursor().help("Preview question and responses")
-            if let ticket = handoff?.beadsIssue, let source { ticketShortcut(ticket, project: source.cwd) }
-            if receipt != nil || handoff?.delivery == .submitting {
-                Text("Submission unconfirmed. Inspect the session before taking further action.")
-                    .foregroundStyle(WorkspaceTheme.attention)
-            }
-            AgentMapQuestionCard.Actions(open: q.sessionId.map { id in { openSession(id) } },
-                                         ignore: { model.ignoreQuestion(q) }) {
-                Button(receipt == nil && handoff?.delivery != .submitting ? "Reply…" : "Review") { replying = q }
-                    .font(.system(size: 13, weight: .medium)).foregroundStyle(WorkspaceTheme.canvas)
-                    .frame(width: 84, height: 29)
-                    .background(WorkspaceTheme.accent, in: RoundedRectangle(cornerRadius: 7))
-                    .clickCursor()
-            }.font(WorkspaceTheme.Typography.field)
-        }
-        .font(.system(size: 15)).padding(14)
-        .background(WorkspaceTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WorkspaceTheme.accent.opacity(0.3)))
-    }
-
-    private func ticketShortcut(_ ticket: String, project: String) -> some View {
-        let title = model.beads(project)?.issues.first { $0.id == ticket }?.title ?? "Open ticket"
-        return Button {
-            ticketDetail = WorkspaceTicketKey(project: project, ticket: ticket)
-        } label: { Label(title, systemImage: "ticket").lineLimit(2).multilineTextAlignment(.leading) }
-            .task(id: project) { if FileManager.default.fileExists(atPath: project) { model.loadBeads(project) } }
-            .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).help("\(ticket) · \(project)")
-    }
-}
-
-/// Key-driven pickers cannot safely accept a queued text answer.
-private struct TerminalPromptPreview: View {
-    let session: MapSession
-    let openSession: (String) -> Void
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var screen: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(session.title).font(.headline)
-            ScrollView([.vertical, .horizontal]) {
-                if let screen {
-                    Text(verbatim: screen).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                } else {
-                    ProgressView()
-                }
-            }
-            .defaultScrollAnchor(.bottomLeading)
-            HStack {
-                Text("This prompt needs keyboard input.").foregroundStyle(.secondary)
-                Spacer()
-                Button("Ignore") {
-                    model.ignoreWaitingSession(session.id)
-                    dismiss()
-                }
-                .help("Ignore this waiting prompt without sending input")
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Answer in terminal") {
-                    dismiss()
-                    openSession(session.id)
-                }.buttonStyle(WorkspaceButtonStyle(role: .primary))
-            }
-        }
-        .padding(18).frame(width: 680, height: min(520, (NSScreen.main?.visibleFrame.height ?? 760) - 120))
-        .task {
-            do { screen = try await model.core.promptScreen(sessionId: session.id) }
-            catch { screen = "Preview unavailable. Open the terminal to see the prompt." }
-        }
-        .onChange(of: model.isWaitingForNeedsYou(session.id)) { _, waiting in
-            if !waiting { dismiss() }
         }
     }
 }

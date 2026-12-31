@@ -62,20 +62,11 @@ import JuancodeCore
         #expect(app.agentMapInboxOpen == true)
         try capture(host, "compact-keyboard-inbox")
         // Type into the Inbox's real reply sheet, then cross every layout boundary.
-        func click(x: CGFloat, fromTop: CGFloat) async throws {
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: host.bounds.height - fromTop),
-                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-                window.sendEvent(event)
-                await Nap.ms(30)
-            }
-            await Nap.ms(350)
-        }
         await Nap.ms(200)
-        try await click(x: 250, fromTop: 220)
+        try await click(window, x: 250, fromTop: 135)
         for _ in 0..<20 where window.attachedSheet == nil { await Nap.ms(50) }
         let sheet = try #require(window.attachedSheet)
+        if let content = sheet.contentView { try capture(content, "answer-all") }
         let editor = try #require(sheet.firstResponder as? NSTextView)
         editor.insertText("Keep my draft", replacementRange: NSRange(location: NSNotFound, length: 0))
         for width in [860, 1280, 1728, 2576, 860, 540] {
@@ -185,13 +176,75 @@ import JuancodeCore
                 #expect(window.firstResponder === terminal.terminal)
             }
         }
-        try await click(x: 52, fromTop: 24)
+        try await click(window, x: 52, fromTop: 24)
         #expect(app.agentMapLastSession == nil)
         try capture(host, "active-860")
         app.agentMap(.inbox)
         await Nap.ms(350)
         try capture(host, "active-inbox-860")
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
+    }
+
+    @Test func expandedCardAndSheetKeepTheSelectedReplyWhenAnotherRowLeaves() async throws {
+        _ = NSApplication.shared
+        let meta = SessionMeta(id: "card-test", provider: .codex, cwd: "/tmp", title: "Feedback orchestrator",
+            status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
+            skipPermissions: false, worktreePath: nil, usage: nil)
+        let chain = Chain(slug: "cards", members: [.init(kind: .session, ref: meta.id, role: "orchestrator")])
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        let first = ChainHandoff(id: "first", chainSlug: chain.slug, source: .session(meta.id),
+            target: .human, summary: "Restore sessions?", createdAt: now - 240_000)
+        let second = ChainHandoff(id: "second", chainSlug: chain.slug, source: .session(meta.id),
+            target: .human, summary: """
+            Which new look should the Needs you card get?
+            1. One expanded decision — Keep the other cards compact. (recommended)
+            2. Answer in place — Show options on every card.
+            Blocked: Building the new Needs you card
+            """, createdAt: now - 120_000)
+        let core = FakeOracleCore([meta], liveIds: [meta.id], chains: [chain], handoffs: [first, second])
+        let model = AppModel(core: core)
+        model.sessions = [meta]
+        let defaults = try #require(UserDefaults(suiteName: "card-test-" + UUID().uuidString))
+        let replies = WorkspaceReplyStore(defaults: defaults)
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 276, height: 700),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: WorkspaceOutputRail(openSession: { _ in },
+            readStore: OutputInboxStore(defaults: defaults), replyStore: replies)
+            .environment(model).defaultAppStorage(defaults))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(250)
+        try await click(window, x: 240, fromTop: 180) // Expand the second card.
+        #expect(window.attachedSheet == nil)
+        try capture(host, "expanded-question")
+        try await click(window, x: 90, fromTop: 295) // Pick its non-recommended option.
+        try await click(window, x: 90, fromTop: 190)
+        let sheet = try #require(window.attachedSheet)
+        #expect(replies.reserve(first.id, answer: "Restore"))
+        replies.finish(first.id, recorded: true)
+        await Nap.ms(150)
+        if let content = sheet.contentView { try capture(content, "answer-all-options") }
+        let shortcut = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: .command, timestamp: 0, windowNumber: sheet.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        #expect(sheet.performKeyEquivalent(with: shortcut))
+        for _ in 0..<50 where replies.receipts[second.id] == nil { await Nap.ms(20) }
+        #expect(replies.receipts[second.id]?.answer == second.questionOptions.last)
+        #expect(replies.receipts[first.id]?.answer == "Restore")
+        sheet.cancelOperation(nil)
+    }
+
+    private func click(_ window: NSWindow, x: CGFloat, fromTop: CGFloat) async throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: window.contentLayoutRect.height - fromTop),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+            window.sendEvent(event)
+            await Nap.ms(30)
+        }
+        await Nap.ms(350)
     }
 
     private func terminal(in view: NSView) -> GhosttyHostView? {

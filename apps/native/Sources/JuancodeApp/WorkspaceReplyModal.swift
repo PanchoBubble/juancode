@@ -37,7 +37,7 @@ struct WorkspaceReplyModal: View {
     }
     /// The receipt that blocks another send; a refused one only restores its draft.
     private var held: WorkspaceReplyStore.Receipt? {
-        replies.receipts[question.id].flatMap { $0.state == "refused" ? nil : $0 }
+        replies.held(question.id)
     }
     private var canSend: Bool {
         !sending && !unavailable && (!isWorkspace || details != nil)
@@ -170,23 +170,13 @@ struct WorkspaceReplyModal: View {
     }
 
     private func send() {
-        guard canSend, let project, replies.reserve(question.id, answer: answer) else { return }
+        guard canSend else { return }
         sending = true
-        Task {
-            do {
-                if isWorkspace {
-                    try await WorkspaceDecisionClient().reply(id: question.id, project: project,
-                        answer: model.replyText(answer, to: question.source.sessionId, saveNote: saveNote))
-                } else {
-                    try await model.answerQuestion(question, answer, saveNote: saveNote)
-                }
-                replies.finish(question.id, recorded: true)
+        Task { [answer, saveNote] in
+            if await replies.submit(QuestionItem(question), answer: answer, saveNote: saveNote, model: model) {
                 dismiss()
-            } catch {
-                let refused = (error as? WorkspaceDecisionClient.Failure)?.retryable == true
-                    || error is AppModel.ReplyBlocked
-                replies.finish(question.id, recorded: false, refused: refused, error: error.localizedDescription)
-                self.error = error.localizedDescription
+            } else {
+                error = replies.receipts[question.id]?.error
             }
             sending = false
         }

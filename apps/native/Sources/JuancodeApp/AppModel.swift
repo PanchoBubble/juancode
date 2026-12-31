@@ -5938,13 +5938,18 @@ final class AppModel {
 
     /// Answer a prose question by sending the reply into the asking session. Throws, with
     /// the question left open, when the reply could not reach the session now.
-    func answerProseQuestion(_ sessionId: String, _ answer: String, saveNote: Bool = false) async throws {
+    func answerProseQuestion(_ sessionId: String, _ answer: String, saveNote: Bool = false, askedAt: Int? = nil) async throws {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if let reason = await replyBlocker(sessionId) { throw ReplyBlocked(message: reason) }
+        if let askedAt, proseQuestions[sessionId]?.at != askedAt {
+            throw ReplyBlocked(message: "This question is no longer waiting.")
+        }
         _ = try await core.queueMessageConfirmed(sessionId, text: replyText(text, to: sessionId, saveNote: saveNote))
         liveSession(sessionId)?.kickQueue()
-        detectedProseQuestions[sessionId] = nil
+        if askedAt == nil || detectedProseQuestions[sessionId]?.at == askedAt {
+            detectedProseQuestions[sessionId] = nil
+        }
     }
 
     /// What a reply to `asker` sends. Applied only at the moment of sending, so drafts and
