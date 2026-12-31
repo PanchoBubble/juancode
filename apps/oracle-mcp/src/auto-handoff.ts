@@ -1,6 +1,8 @@
 // Context rotation is owned by the sidecar, so the agent need not spend a tool
 // turn watching its own usage or block waiting for its own handoff note.
-import { resolve } from "node:path";
+import { appendFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import {
   onSessionEvent,
   onSessionUsage,
@@ -20,18 +22,52 @@ export function autoHandoffFraction(env: NodeJS.ProcessEnv = process.env): numbe
   return Number.isFinite(percent) && percent >= 0 && percent < 100 ? percent / 100 : 0.8;
 }
 
+/** How a worker session over the line gets its context back. Assistant chats always
+ *  compact. `handoff` is the rollback. */
+export type RotationMode = "compact" | "handoff";
+export function rotationMode(env: NodeJS.ProcessEnv = process.env): RotationMode {
+  return env.JUANCODE_CONTEXT_ROTATION?.trim() === "handoff" ? "handoff" : "compact";
+}
+
+/** Only Claude's `/compact` takes instructions. The closing line survives in the summary,
+ *  so the agent knows where to find what the summary dropped. One line, so it submits. */
+export function compactCommand(provider: string, sessionId: string): string {
+  if (provider !== "claude") return "/compact";
+  return (
+    "/compact Keep decisions with their reasons and the approaches already ruled out. " +
+    'End the summary with this line: "If a reason or detail is missing here, look it up before ' +
+    "reversing a decision or retrying an approach: oracle_session_search (hits from this " +
+    `session, ${sessionId}, first; other sessions' hits help too), then oracle_session_excerpt ` +
+    'on the one that matters."'
+  );
+}
+
+/** One line of `~/.juancode/data/context-rotations.jsonl`, read by
+ *  scripts/context-rotation.mjs. overtaken: the CLI compacted itself before our turn came. */
+export interface RotationRecord {
+  mode: RotationMode;
+  event: "sent" | "done" | "failed" | "overtaken";
+  sessionId: string;
+  provider: string;
+  before: number;
+  after?: number;
+  successorId?: string;
+}
+
 export interface AutoHandoffDeps {
+  mode: RotationMode;
+  log: (record: RotationRecord) => void;
   activity: HandoffDeps["activity"];
   source: HandoffDeps["source"];
-  handoff: (id: string) => Promise<unknown>;
+  handoff: (id: string) => Promise<{ successorId: string }>;
   report: (message: string) => void;
-  /** Assistant chats run in the Oracle control dir; they compact in place instead. */
+  /** Assistant chats run in the Oracle control dir; they compact whatever the mode. */
   assistantDir: () => string;
   subscribe: HandoffDeps["subscribe"];
   queue: HandoffDeps["queue"];
 }
 
-/** Where an Assistant chat's in-place compaction stands (juancode-ioxf). `percent` is
+/** Where a session's in-place compaction stands (juancode-ioxf). `percent` is
  * the context % that triggered it, for "Context compacted · was N%". The app reads
  * these from `GET /api/compaction` for the chat pane and the sidebar chat rows.
  * queued: over the line mid-turn, `/compact` waits for the turn to end.
@@ -48,7 +84,7 @@ export interface Compaction {
 /** One attempt per source per sidecar lifetime, even on refusal: an unsuccessful
  * request can still be queued, so retrying could inject duplicate instructions.
  * Idle and waiting-input sessions are never started just because they are large.
- * Assistant chats keep their id, so a compacted one re-arms once it is back under,
+ * A compacted session keeps its id, so it re-arms once it is back under,
  * and one whose compact did not take gets one more try after the next turn.
  */
 export class AutoHandoff {
@@ -56,6 +92,8 @@ export class AutoHandoff {
   private compactions = new Map<string, Compaction>();
   private retried = new Set<string>();
   private stopWatch = new Map<string, () => void>();
+  /** The compact under way per session, for its log lines. */
+  private open = new Map<string, Pick<RotationRecord, "sessionId" | "provider" | "before">>();
 
   constructor(
     private readonly fraction: number,
@@ -77,6 +115,12 @@ export class AutoHandoff {
     const compaction = this.compactions.get(sessionId);
     if (contextTokens / contextWindow < this.fraction) {
       if (compaction) {
+        this.logCompact(
+          sessionId,
+          compaction.state === "queued" ? "overtaken" : "done",
+          contextTokens,
+        );
+        this.open.delete(sessionId);
         this.clearCompaction(sessionId);
         this.attempted.delete(sessionId);
       }
@@ -86,6 +130,7 @@ export class AutoHandoff {
     // A real turn after the compact and still over the line: it did not take.
     if (compaction?.state === "done") {
       this.setCompaction(sessionId, "failed", percent);
+      this.logCompact(sessionId, "failed", contextTokens);
       if (!this.retried.has(sessionId)) {
         this.retried.add(sessionId);
         this.attempted.delete(sessionId);
@@ -100,13 +145,19 @@ export class AutoHandoff {
       const source = await this.deps.source(sessionId);
       if (!source || source.status !== "running" || (source.kind && source.kind !== "agent"))
         return;
+      const { provider } = source;
+      const assistant = resolve(source.cwd) === resolve(this.deps.assistantDir());
+      // shortcut: Codex workers keep handing off until recall indexes their history (juancode-57iy).
       if (
-        resolve(source.cwd) === resolve(this.deps.assistantDir()) &&
-        COMPACT_PROVIDERS.includes(source.provider)
+        assistant
+          ? COMPACT_PROVIDERS.includes(provider)
+          : this.deps.mode === "compact" && provider === "claude"
       ) {
+        this.open.set(sessionId, { sessionId, provider, before: contextTokens });
         this.setCompaction(sessionId, "queued", percent);
-        await this.whenIdle(sessionId);
-        await this.deps.queue(sessionId, "/compact");
+        if (!(await this.whenIdle(sessionId))) return;
+        await this.deps.queue(sessionId, compactCommand(provider, sessionId));
+        this.logCompact(sessionId, "sent");
         this.setCompaction(
           sessionId,
           "running",
@@ -116,19 +167,34 @@ export class AutoHandoff {
         this.deps.report(`Automatic context compaction queued for ${sessionId}`);
         return;
       }
-      if (!["claude", "codex"].includes(source.provider)) return;
+      if (!["claude", "codex"].includes(provider)) return;
       this.deps.report(`Automatic context handoff requested for ${sessionId}`);
-      await this.deps.handoff(sessionId);
+      const record = { mode: "handoff", sessionId, provider, before: contextTokens } as const;
+      const { successorId } = await this.deps.handoff(sessionId).catch((error: unknown) => {
+        this.deps.log({ ...record, event: "failed" });
+        throw error;
+      });
+      this.deps.log({ ...record, event: "done", successorId });
       this.deps.report(`Automatic context handoff finished for ${sessionId}`);
     } catch (error) {
       const c = this.compactions.get(sessionId);
-      if (c) this.setCompaction(sessionId, "failed", c.percent);
-      this.deps.report(`Automatic context handoff stopped for ${sessionId}: ${String(error)}`);
+      if (c) {
+        this.setCompaction(sessionId, "failed", c.percent);
+        this.logCompact(sessionId, "failed");
+      }
+      this.deps.report(
+        `Automatic context ${c ? "compaction" : "handoff"} stopped for ${sessionId}: ${String(error)}`,
+      );
     }
   }
 
   compactionStates(): Record<string, Compaction> {
     return Object.fromEntries(this.compactions);
+  }
+
+  private logCompact(sessionId: string, event: RotationRecord["event"], after?: number): void {
+    const open = this.open.get(sessionId);
+    if (open) this.deps.log({ mode: "compact", event, ...open, ...(after ? { after } : {}) });
   }
 
   private setCompaction(sessionId: string, state: CompactionState, percent: number): void {
@@ -162,18 +228,20 @@ export class AutoHandoff {
 
   /** The turn has to end first, and not on a question: typed into a prompt or menu,
    * the command would answer it. The queue alone only waits out a busy turn.
+   * False when the CLI compacted itself first, which leaves nothing to do.
    * shortcut: a session that exits before it idles keeps this listener; harmless. */
-  private whenIdle(sessionId: string): Promise<void> {
+  private whenIdle(sessionId: string): Promise<boolean> {
     return new Promise((done) => {
+      const finish = (idle: boolean) => {
+        off();
+        this.stopWatch.delete(sessionId);
+        done(idle);
+      };
       const off = this.deps.subscribe((ev) => {
-        if (ev.sessionId !== sessionId || ev.state !== "idle") return;
-        off();
-        done();
+        if (ev.sessionId === sessionId && ev.state === "idle") finish(true);
       });
-      if (this.deps.activity(sessionId) === "idle") {
-        off();
-        done();
-      }
+      this.stopWatch.set(sessionId, () => finish(false));
+      if (this.deps.activity(sessionId) === "idle") finish(true);
     });
   }
 }
@@ -187,7 +255,7 @@ export function autoHandoffPercent(): number | null {
   return runningPercent;
 }
 
-/** Every Assistant chat's compaction, by session id; empty when auto-compaction is off. */
+/** Every session's compaction, by session id; empty when auto-compaction is off. */
 export function compactionStates(): Record<string, Compaction> {
   return running?.compactionStates() ?? {};
 }
@@ -195,7 +263,13 @@ export function compactionStates(): Record<string, Compaction> {
 export function startAutoHandoff(): void {
   const fraction = autoHandoffFraction();
   if (fraction === 0) return;
+  const logFile = join(homedir(), ".juancode", "data", "context-rotations.jsonl");
   const controller = new AutoHandoff(fraction, {
+    mode: rotationMode(),
+    log: (record) => {
+      const line = JSON.stringify({ at: new Date().toISOString(), ...record }) + "\n";
+      appendFile(logFile, line).catch((e: unknown) => console.warn("context rotation log:", e));
+    },
     activity: sessionActivity,
     source: defaultHandoffDeps().source,
     handoff: (id) => handOffSession(id),

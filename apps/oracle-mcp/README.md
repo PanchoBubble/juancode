@@ -238,6 +238,7 @@ Environment variables (all optional):
 | `JUANCODE_CONTEXT_ALERT_PERCENT` | _(unset)_               | Context-pressure line (percent of the model's window) that pings observing Telegram chats. Unset/`0` ⇒ no context pings. See "Cost + context alerts".                          |
 | `JUANCODE_SESSION_SPEND_CAP_USD` | _(unset)_               | Estimated spend on one session that pings observing chats, in USD. Unset/`0` ⇒ no spend alerts.                                                                                |
 | `JUANCODE_HANDOFF_ALERT_TOKENS`  | _(unset)_               | Context size in tokens past which observing chats are told a handoff would be cheaper (e.g. `250000`). Unset/`0` ⇒ no handoff pings. See "Session handoff".                    |
+| `JUANCODE_CONTEXT_ROTATION`      | `compact`               | How a Claude session over the auto-rotation line gets its context back: `compact` in place, or `handoff` to a fresh session (the rollback). See "Session handoff".             |
 
 ### Cost + context alerts (juancode-lncw)
 
@@ -279,16 +280,26 @@ the old session if it has none), and puts the old session to sleep — dormant a
 resumable. Nothing is written to the repo or the worktree.
 
 Automatic rotation runs while the sidecar is up for busy Claude and Codex sessions
-at 80% of their reported context window. Set `JUANCODE_AUTO_HANDOFF_PERCENT` to a
+at 80% of their reported context window. Claude sessions **compact in place**: once the
+busy turn ends idle, `/compact` is queued into the same session, so its id, pane, queue,
+subscriptions and chain role stay. The command asks the summary to keep decisions with
+their reasons and to end by pointing at `oracle_session_search`, so what it dropped can be
+looked up. If the CLI compacts itself before the turn ends, nothing is queued. Codex
+sessions hand off until recall indexes their history. `JUANCODE_CONTEXT_ROTATION=handoff`
+rolls Claude back to handing off.
+
+Each rotation is a line in `~/.juancode/data/context-rotations.jsonl`;
+`node scripts/context-rotation.mjs [--days 30]` compares handoffs and compactions over the
+20 model calls after each switch.
+Set `JUANCODE_AUTO_HANDOFF_PERCENT` to a
 percentage below 100 to change the threshold, or `0` to disable it. Missing usage
 or window information does not trigger rotation. Idle sessions and sessions waiting
 for input are left alone. The successor keeps the provider and model and can itself
 rotate on a later threshold crossing. The sidecar logs each attempt and its outcome.
-Assistant chats (sessions in the Oracle control dir) are not rotated: once the busy
-turn ends idle, `/compact` is queued into the same session (Claude, Codex and
-opencode all take it), so the chat keeps its id and pane. A compacted chat can
-compact again after its context has dropped back under the threshold.
-There is at most one automatic attempt per source session per sidecar lifetime;
+Assistant chats (sessions in the Oracle control dir) always compact, on Claude, Codex and
+opencode, whatever the flag. A compacted session can compact again after its context has
+dropped back under the threshold.
+There is at most one automatic handoff attempt per source session per sidecar lifetime;
 a refusal is not retried automatically because its note request may still be queued.
 This leaves room for a note but cannot guarantee beating CLI compaction during a
 large turn. A fresh session reduces context size; actual token savings depend on

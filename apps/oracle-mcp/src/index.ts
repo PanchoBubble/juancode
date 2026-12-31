@@ -1094,7 +1094,7 @@ app.post("/api/sessions/:id/handoff/ready", async (req: Request, res: Response) 
   }
 });
 
-// Assistant chats' in-place compaction (queued/running/done/failed), by session id.
+// Sessions' in-place compaction (queued/running/done/failed), by session id.
 // The app polls it for the chat pane and the sidebar chat rows (juancode-ioxf).
 app.get("/api/compaction", (_req: Request, res: Response) => {
   res.json(compactionStates());

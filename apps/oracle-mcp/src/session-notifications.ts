@@ -6,7 +6,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { oracleDir, sessionsSnapshot } from "./oracle.ts";
-import { fetchMessages, type SessionMessage } from "./session-reads.ts";
+import { fetchMessages, isCompactLine, type SessionMessage } from "./session-reads.ts";
 import {
   deliverSessionNotification,
   withdrawSessionNotifications,
@@ -27,7 +27,8 @@ export interface NotificationFilter {
 }
 
 /** Match only the latest response, never a phrase from an earlier turn. */
-export function latestAssistantResponse(messages: SessionMessage[]): string {
+export function latestAssistantResponse(all: SessionMessage[]): string {
+  const messages = all.filter((m) => !isCompactLine(m));
   const current = messages.slice(messages.findLastIndex((m) => m.role === "user") + 1);
   const latest = current.findLast((m) => m.role === "assistant");
   if (!latest) return "";
@@ -88,6 +89,8 @@ export interface SessionLiveness {
 }
 interface NotificationDeps {
   output: (id: string) => Promise<string>;
+  /** Whether the session's last turn was a `/compact`, which has no result of its own. */
+  compacted?: (id: string) => Promise<boolean>;
   deliver: (subscriber: string, text: string) => Promise<void>;
   /** Every known session; null when the core cannot say, which escalates nothing. */
   sessions?: () => Promise<Map<string, SessionLiveness> | null>;
@@ -362,6 +365,14 @@ export class SessionNotifications {
       return Number(removed);
     });
   }
+  private lastOutput(subscriptionId: string): string | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT body FROM notifications WHERE subscription_id = ? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(subscriptionId);
+    return row && (JSON.parse(String(row.body)) as SessionNotification).output;
+  }
   private advance(row: SessionSubscription, event: NotificationEvent, finished: boolean): void {
     // Dispatch alerts follow the child until it finishes; explicit session
     // watches stay until the session exits. Retiring stops later turns and exit
@@ -459,6 +470,16 @@ export class SessionNotifications {
           this.advance(row, event, finished);
           continue;
         }
+        const text = event.error ?? extractResultBlock(output!) ?? output!.slice(-6000);
+        // Told already: a compact settles on the same reply as the turn before it.
+        if (
+          event.state === "idle" &&
+          this.lastOutput(row.id) === text &&
+          (await this.deps.compacted?.(event.sessionId).catch(() => false))
+        ) {
+          this.advance(row, event, finished);
+          continue;
+        }
         const notification: SessionNotification = {
           id: randomUUID(),
           subscriptionId: row.id,
@@ -467,7 +488,7 @@ export class SessionNotifications {
           ...(event.dispatchId ? { dispatchId: event.dispatchId } : {}),
           state: event.state,
           at: Date.now(),
-          output: event.error ?? extractResultBlock(output!) ?? output!.slice(-6000),
+          output: text,
           ...(outputError ? { outputError } : {}),
           delivered: false,
         };
@@ -751,6 +772,7 @@ export function sessionNotifications(): SessionNotifications {
   if (existing) return existing;
   const instance = new SessionNotifications(join(oracleDir(), "session-notifications.sqlite"), {
     output: async (id) => latestAssistantResponse((await fetchMessages(id, 12)).messages),
+    compacted: async (id) => (await fetchMessages(id, 3)).messages.slice(-1).some(isCompactLine),
     deliver: deliverSessionNotification,
     withdraw: withdrawSessionNotifications,
     sessions: async () => sessionLiveness(await sessionsSnapshot()),

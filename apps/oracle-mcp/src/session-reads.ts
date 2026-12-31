@@ -78,6 +78,14 @@ export interface SessionMessage {
   text: string;
 }
 
+const COMPACT_LINE =
+  /^\s*(This session is being continued from a previous conversation|<command-name>\/compact<|<local-command-stdout>\S*Compacted\b)/;
+
+/** A line `/compact` writes as the user: the summary, the command or its output. */
+export function isCompactLine(m: SessionMessage): boolean {
+  return m.role === "user" && COMPACT_LINE.test(m.text);
+}
+
 export interface SessionMessages {
   sessionId: string;
   messages: SessionMessage[];
@@ -277,7 +285,10 @@ export function fetchWorktrees(id: string): Promise<SessionWorktree[]> {
 
 /** One file out of the session's worktree. A path that leaves the tree is refused by
  *  the core, and arrives here as an ordinary not-found. */
-export function fetchWorktreeFile(id: string, path: string): Promise<{ path: string; content: string }> {
+export function fetchWorktreeFile(
+  id: string,
+  path: string,
+): Promise<{ path: string; content: string }> {
   return read<{ path: string; content: string }>(id, "file", new URLSearchParams({ path }));
 }
 

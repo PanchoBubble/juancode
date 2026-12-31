@@ -41,7 +41,12 @@ import {
 } from "./native-events.ts";
 import { queueMessages, sessionsSnapshot } from "./oracle.ts";
 import { sessionNotifications } from "./session-notifications.ts";
-import { fetchMessages, fetchTranscript, type SessionMessage } from "./session-reads.ts";
+import {
+  fetchMessages,
+  fetchTranscript,
+  isCompactLine,
+  type SessionMessage,
+} from "./session-reads.ts";
 import { resolveSessionRef, parseSessionList } from "./telegram-format.ts";
 
 export const HANDOFF_BEGIN = "<<<HANDOFF>>>";
@@ -108,7 +113,9 @@ export function extractHandoffNote(text: string): string | null {
  *  reply is told once. Handoff turns are skipped, not only their reply: the request goes
  *  out on the idle edge, so it can already be in the transcript when the finish before it
  *  is announced. Null when there is nothing but a handoff. */
-export function ownerReply(messages: SessionMessage[]): { text: string; key: string } | null {
+export function ownerReply(all: SessionMessage[]): { text: string; key: string } | null {
+  // A compact is not work: the reply before it keeps its key, so it is not told again.
+  const messages = all.filter((m) => !isCompactLine(m));
   let handoff = false;
   const work = messages.filter((m) => {
     if (m.role === "user") handoff = m.text.trimStart().startsWith(HANDOFF_REQUEST_LEAD);
@@ -321,9 +328,7 @@ async function completeHandoff(
   // A model or preset of one CLI means nothing to another.
   const same = provider === source.provider;
   const transcriptModel = same ? await deps.model(source.id).catch(() => undefined) : undefined;
-  const carried = transcriptModel
-    ? withLongContext(transcriptModel, source)
-    : source.pinnedModel;
+  const carried = transcriptModel ? withLongContext(transcriptModel, source) : source.pinnedModel;
   const model = choice?.model ?? (same ? carried : undefined);
   const reply = await deps.create({
     type: "create",

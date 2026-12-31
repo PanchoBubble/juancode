@@ -8,6 +8,7 @@ import {
   SessionNotifications,
   type NotificationEvent,
 } from "./session-notifications.ts";
+import { isCompactLine } from "./session-reads.ts";
 
 const stores: SessionNotifications[] = [];
 const dirs: string[] = [];
@@ -30,6 +31,39 @@ const event = (state: NotificationEvent["state"], notify = true): NotificationEv
 });
 
 describe("durable session notifications", () => {
+  it("tells a result once when the session then compacts, and still tells the next one", async () => {
+    let seq = 0;
+    const said = (role: "user" | "assistant", text: string) => ({ seq: seq++, role, text });
+    const messages = [said("user", "Do it"), said("assistant", "Done it")];
+    const deliver = vi.fn(async (_id: string, _text: string) => {});
+    const store = new SessionNotifications(":memory:", {
+      output: async () => latestAssistantResponse(messages),
+      compacted: async () => isCompactLine(messages.at(-1)!),
+      deliver,
+    });
+    stores.push(store);
+    await store.subscribe({ subscriber: "parent", targetType: "session", targetId: "child" });
+    const turn = async () => {
+      await store.publish(event("busy"));
+      await store.publish(event("idle"));
+    };
+    await turn();
+    messages.push(
+      said("user", "This session is being continued from a previous conversation that ran out"),
+      said("user", "<command-name>/compact</command-name>"),
+      said(
+        "user",
+        "<local-command-stdout>\u001b[2mCompacted (ctrl+o)\u001b[22m</local-command-stdout>",
+      ),
+    );
+    await turn();
+    expect(deliver).toHaveBeenCalledTimes(1);
+    // The same words from a real turn are a new result.
+    messages.push(said("user", "Again"), said("assistant", "Done it"));
+    await turn();
+    expect(deliver).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps an empty idle dispatch subscribed until a later result", async () => {
     const { store, output, deliver } = make();
     output.mockResolvedValueOnce("");

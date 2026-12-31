@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { AutoHandoff, autoHandoffFraction } from "./auto-handoff.ts";
+import {
+  AutoHandoff,
+  autoHandoffFraction,
+  compactCommand,
+  rotationMode,
+  type RotationMode,
+  type RotationRecord,
+} from "./auto-handoff.ts";
 import type { SessionActivityEvent } from "./native-events.ts";
 import type { HandoffSource } from "./session-handoff.ts";
 
@@ -9,7 +16,7 @@ const sample = {
   contextTokens: 160_000,
   contextWindow: 200_000,
 };
-function fixture(provider = "claude", cwd = "/repo") {
+function fixture(provider = "claude", cwd = "/repo", mode: RotationMode = "handoff") {
   const listeners: ((ev: SessionActivityEvent) => void)[] = [];
   const source: HandoffSource = {
     id: "old",
@@ -20,9 +27,11 @@ function fixture(provider = "claude", cwd = "/repo") {
     status: "running",
   };
   const deps = {
+    mode,
+    log: vi.fn((_record: RotationRecord) => undefined),
     activity: vi.fn<() => "busy" | "idle" | "waiting_input">(() => "busy"),
     source: vi.fn(async () => source),
-    handoff: vi.fn(async (_id: string) => undefined),
+    handoff: vi.fn(async (_id: string) => ({ successorId: "new" })),
     report: vi.fn(),
     assistantDir: () => "/home/.juancode/oracle",
     subscribe: (l: (ev: SessionActivityEvent) => void) => {
@@ -62,7 +71,7 @@ describe("automatic context handoff", () => {
       expect(deps.queue).not.toHaveBeenCalled();
       emit("idle");
       await pending;
-      expect(deps.queue).toHaveBeenCalledExactlyOnceWith("old", "/compact");
+      expect(deps.queue).toHaveBeenCalledExactlyOnceWith("old", compactCommand(provider, "old"));
       expect(deps.handoff).not.toHaveBeenCalled();
 
       // Over again without dropping under: no second attempt. Under, then over: one more.
@@ -115,6 +124,47 @@ describe("automatic context handoff", () => {
     emit("idle");
     await pending;
     expect(controller.compactionStates().old?.state).toBe("failed");
+  });
+
+  it("by default compacts a Claude worker in place and logs what it recovered", async () => {
+    const { deps, emit, listeners, controller } = fixture("claude", "/repo", rotationMode({}));
+    const pending = controller.sample(sample);
+    await vi.waitFor(() => expect(listeners).toHaveLength(1));
+    emit("idle");
+    await pending;
+    expect(deps.handoff).not.toHaveBeenCalled();
+    const command = deps.queue.mock.calls[0]![1];
+    expect(command).toMatch(/^\/compact .*oracle_session_search \(hits from this session, old,/);
+    expect(command).not.toContain("\n");
+    await controller.sample({ ...sample, contextTokens: 30_000 });
+    expect(deps.log.mock.calls.map(([r]) => [r.event, r.before, r.after])).toEqual([
+      ["sent", 160_000, undefined],
+      ["done", 160_000, 30_000],
+    ]);
+  });
+
+  it("does not compact again when the CLI compacted itself before the turn ended", async () => {
+    const { deps, emit, listeners, controller } = fixture("claude", "/repo", "compact");
+    const pending = controller.sample(sample);
+    await vi.waitFor(() => expect(listeners).toHaveLength(1));
+    await controller.sample({ ...sample, contextTokens: 30_000 });
+    await pending;
+    emit("idle");
+    expect(deps.queue).not.toHaveBeenCalled();
+    expect(deps.log).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ event: "overtaken", after: 30_000 }),
+    );
+  });
+
+  it("keeps handing off Codex workers, and every worker once rolled back", async () => {
+    const codex = fixture("codex", "/repo", "compact");
+    await codex.controller.sample(sample);
+    expect(codex.deps.handoff).toHaveBeenCalledOnce();
+    const mode = rotationMode({ JUANCODE_CONTEXT_ROTATION: "handoff" });
+    const claude = fixture("claude", "/repo", mode);
+    await claude.controller.sample(sample);
+    expect(claude.deps.handoff).toHaveBeenCalledOnce();
+    expect(claude.deps.queue).not.toHaveBeenCalled();
   });
 
   it("does not rotate idle or waiting sessions, but can rotate when work resumes", async () => {
