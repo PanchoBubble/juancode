@@ -44,7 +44,7 @@ struct WorkspaceAssistantDestination: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     var body: some View {
-        WorkspaceAssistantChrome(openSession: model.revealSession, showsInbox: showsInbox) {
+        WorkspaceAssistantChrome(openSession: model.openOnAgentMap, showsInbox: showsInbox) {
             BriefChatView(assistant: oracle.assistant, close: close)
         }
     }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import JuancodeApp
@@ -34,6 +35,7 @@ import JuancodeWire
     }
 
     @Test func oracleSessionsOpenTheirTerminalOnTheMapWithoutSpawning() {
+        _ = NSApplication.shared
         func meta(_ id: String, cwd: String, status: SessionStatus = .running) -> SessionMeta {
             SessionMeta(id: id, provider: .codex, cwd: cwd, title: id, status: status, exitCode: nil,
                         createdAt: 1, updatedAt: 1, cliSessionId: nil, skipPermissions: false,
@@ -45,6 +47,8 @@ import JuancodeWire
         let model = AppModel(core: core)
         var opened: [String] = []
         model.openAssistantChat = { opened.append($0) }
+        model.openOnAgentMap("chat")
+        #expect(model.agentMapFocusRequest == "chat")
         // juancode-znj8.1: an Oracle session opens its terminal on the map like any session.
         #expect(model.openMapSession("chat", savedOutput: false))
         #expect(model.openMapSession("worker"))

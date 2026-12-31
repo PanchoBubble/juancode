@@ -68,7 +68,13 @@ struct InboxQuestions: View {
             ForEach(rows) { row in
                 let showing = expanded == row.id
                 VStack(spacing: 8) {
-                    Button { opened = row } label: {
+                    Button {
+                        if row.question == nil, let id = row.session {
+                            openSession(id)
+                        } else {
+                            opened = row
+                        }
+                    } label: {
                         RequestLabel(row: row, receipt: replies.held(row.id), compact: true)
                             .padding(.horizontal, 12).padding(.vertical, 10).contentShape(Rectangle())
                     }
@@ -130,7 +136,6 @@ private struct RequestLabel: View {
             .foregroundStyle(tint).frame(width: 24, height: 18)
             .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(tint))
-            .accessibilityLabel("Live terminal").help("Open live terminal")
     }
 
     var body: some View {
@@ -138,9 +143,11 @@ private struct RequestLabel: View {
             HStack {
                 Text(row.title).fontWeight(.semibold).lineLimit(1)
                 Spacer(minLength: 4)
-                if !compact && row.question == nil { terminalIcon }
+                if !compact && row.question == nil { terminalIcon.accessibilityLabel("Live terminal") }
                 if row.at > 0 { Text(shortAge(row.at)).font(.system(size: 12)).foregroundStyle(WorkspaceTheme.secondary) }
-                if compact && row.question == nil { terminalIcon }
+                if compact && row.question == nil {
+                    terminalIcon.accessibilityLabel("Open session terminal").help("Open session terminal")
+                }
             }.foregroundStyle(compact ? WorkspaceTheme.secondary : WorkspaceTheme.text)
                 .padding(.trailing, compact && row.question != nil ? 30 : 0)
             Text(row.text).font(row.command == nil ? .system(size: 13) : .system(size: 11, design: .monospaced))
