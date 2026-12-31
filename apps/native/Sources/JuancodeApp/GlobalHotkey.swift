@@ -1,4 +1,4 @@
-// The one system-wide shortcut: opens the Assistant from any app.
+// The system-wide shortcuts (`ShortcutAction.global`), live in any app.
 //
 // Carbon's RegisterEventHotKey needs no Accessibility permission, unlike a global
 // event monitor or event tap. macOS's own shortcuts (Spotlight on ⌘Space) are only
@@ -14,9 +14,9 @@ protocol HotKeyRegistrar: AnyObject {
     func keyCode(for key: String) -> Int?
     /// The enabled macOS shortcut on these keys, by name.
     func systemShortcut(keyCode: Int, modifiers: Int) -> String?
-    /// Replaces whatever this registrar held. False when macOS refuses.
-    func register(keyCode: Int, modifiers: Int, onPress: @escaping () -> Void) -> Bool
-    func unregister()
+    /// Holds one more hot key under `id`. False when macOS refuses.
+    func register(id: UInt32, keyCode: Int, modifiers: Int, onPress: @escaping () -> Void) -> Bool
+    func unregisterAll()
 }
 
 @MainActor
@@ -27,11 +27,11 @@ final class GlobalHotkey {
         case usedBySystem(String)
     }
 
-    private(set) var status = Status.off
+    private var statuses: [ShortcutAction: Status] = [:]
     @ObservationIgnored private let registrar: any HotKeyRegistrar
     @ObservationIgnored private let center: NotificationCenter
     @ObservationIgnored private var shortcuts: Shortcuts?
-    @ObservationIgnored private var onPress: () -> Void = {}
+    @ObservationIgnored private var onPress: (ShortcutAction) -> Void = { _ in }
 
     init(registrar: any HotKeyRegistrar = CarbonHotKeyRegistrar(), center: NotificationCenter = .default) {
         self.registrar = registrar
@@ -39,7 +39,7 @@ final class GlobalHotkey {
     }
 
     /// Call once or many times; only the first one counts.
-    func start(_ shortcuts: Shortcuts, onPress: @escaping () -> Void) {
+    func start(_ shortcuts: Shortcuts, onPress: @escaping (ShortcutAction) -> Void) {
         guard self.shortcuts == nil else { return }
         self.shortcuts = shortcuts
         self.onPress = onPress
@@ -51,19 +51,28 @@ final class GlobalHotkey {
         refresh()
     }
 
+    func status(_ action: ShortcutAction) -> Status { statuses[action] ?? .off }
+
     private func refresh() {
         guard let shortcuts else { return }
-        registrar.unregister()
-        let binding = shortcuts.binding(for: .globalAssistant)
-        // Shadowed: the user gave these keys to another command, so leave them to it.
-        guard binding.isBound, !shortcuts.isShadowed(.globalAssistant),
-              let code = registrar.keyCode(for: binding.key) else { status = .off; return }
-        if let owner = registrar.systemShortcut(keyCode: code, modifiers: binding.carbonModifiers) {
-            status = .usedBySystem(owner)
-        } else {
-            let ok = registrar.register(keyCode: code, modifiers: binding.carbonModifiers, onPress: onPress)
-            status = ok ? .active : .refused
+        registrar.unregisterAll()
+        for (index, action) in ShortcutAction.global.enumerated() {
+            statuses[action] = register(action, id: UInt32(index + 1), shortcuts)
         }
+    }
+
+    private func register(_ action: ShortcutAction, id: UInt32, _ shortcuts: Shortcuts) -> Status {
+        let binding = shortcuts.binding(for: action)
+        // Shadowed: the user gave these keys to another command, so leave them to it.
+        guard binding.isBound, !shortcuts.isShadowed(action),
+              let code = registrar.keyCode(for: binding.key) else { return .off }
+        if let owner = registrar.systemShortcut(keyCode: code, modifiers: binding.carbonModifiers) {
+            return .usedBySystem(owner)
+        }
+        let ok = registrar.register(id: id, keyCode: code, modifiers: binding.carbonModifiers) { [onPress] in
+            onPress(action)
+        }
+        return ok ? .active : .refused
     }
 
     static func openKeyboardSettings() {
@@ -104,9 +113,8 @@ func systemShortcutName(keyCode: Int, modifiers: Int, entries: [[String: Any]], 
 
 @MainActor
 final class CarbonHotKeyRegistrar: HotKeyRegistrar {
-    private var hotKey: EventHotKeyRef?
+    private var hotKeys: [UInt32: (ref: EventHotKeyRef, onPress: () -> Void)] = [:]
     private var handlerInstalled = false
-    private var onPress: () -> Void = {}
 
     func keyCode(for key: String) -> Int? {
         switch key {
@@ -138,27 +146,34 @@ final class CarbonHotKeyRegistrar: HotKeyRegistrar {
                                   spotlight: overrides?["64"] as? [String: Any])
     }
 
-    func register(keyCode: Int, modifiers: Int, onPress: @escaping () -> Void) -> Bool {
-        unregister()
-        self.onPress = onPress
+    func register(id: UInt32, keyCode: Int, modifiers: Int, onPress: @escaping () -> Void) -> Bool {
         if !handlerInstalled {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
             // The registrar lives as long as the app, so the unretained pointer stays valid.
-            handlerInstalled = InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
-                guard let context else { return OSStatus(eventNotHandledErr) }
+            handlerInstalled = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+                var pressed = EventHotKeyID()
+                guard let context, GetEventParameter(
+                    event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                    MemoryLayout<EventHotKeyID>.size, nil, &pressed) == noErr
+                else { return OSStatus(eventNotHandledErr) }
+                let id = pressed.id
                 MainActor.assumeIsolated {
-                    Unmanaged<CarbonHotKeyRegistrar>.fromOpaque(context).takeUnretainedValue().onPress()
+                    Unmanaged<CarbonHotKeyRegistrar>.fromOpaque(context).takeUnretainedValue().hotKeys[id]?.onPress()
                 }
                 return noErr
             }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil) == noErr
         }
         guard handlerInstalled else { return false }
-        let id = EventHotKeyID(signature: 0x4A43_4F44 /* JCOD */, id: 1)
-        return RegisterEventHotKey(UInt32(keyCode), UInt32(modifiers), id, GetApplicationEventTarget(), 0, &hotKey) == noErr
+        let hotKeyID = EventHotKeyID(signature: 0x4A43_4F44 /* JCOD */, id: id)
+        var ref: EventHotKeyRef?
+        guard RegisterEventHotKey(UInt32(keyCode), UInt32(modifiers), hotKeyID, GetApplicationEventTarget(), 0, &ref) == noErr,
+              let ref else { return false }
+        hotKeys[id] = (ref, onPress)
+        return true
     }
 
-    func unregister() {
-        if let hotKey { UnregisterEventHotKey(hotKey) }
-        hotKey = nil
+    func unregisterAll() {
+        for hotKey in hotKeys.values { UnregisterEventHotKey(hotKey.ref) }
+        hotKeys = [:]
     }
 }

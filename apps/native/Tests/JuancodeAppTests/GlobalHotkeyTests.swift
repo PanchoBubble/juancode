@@ -7,18 +7,19 @@ import XCTest
 private final class FakeRegistrar: HotKeyRegistrar {
     var owner: String?
     var refuses = false
-    var held: (code: Int, modifiers: Int)?
-    var press: () -> Void = {}
+    var hotKeys: [UInt32: (code: Int, modifiers: Int, press: () -> Void)] = [:]
+    /// The assistant's and Finder's hot keys.
+    var held: (code: Int, modifiers: Int, press: () -> Void)? { hotKeys[1] }
+    var desktop: (code: Int, modifiers: Int, press: () -> Void)? { hotKeys[2] }
 
     func keyCode(for key: String) -> Int? { key == "space" ? kVK_Space : 0 }
     func systemShortcut(keyCode: Int, modifiers: Int) -> String? { owner }
-    func register(keyCode: Int, modifiers: Int, onPress: @escaping () -> Void) -> Bool {
+    func register(id: UInt32, keyCode: Int, modifiers: Int, onPress: @escaping () -> Void) -> Bool {
         guard !refuses else { return false }
-        held = (keyCode, modifiers)
-        press = onPress
+        hotKeys[id] = (keyCode, modifiers, onPress)
         return true
     }
-    func unregister() { held = nil }
+    func unregisterAll() { hotKeys = [:] }
 }
 
 @MainActor
@@ -37,18 +38,20 @@ final class GlobalHotkeyTests: XCTestCase {
         let registrar = FakeRegistrar(), center = NotificationCenter()
         registrar.owner = "Spotlight"
         let hotkey = GlobalHotkey(registrar: registrar, center: center)
-        var presses = 0
-        hotkey.start(Shortcuts(defaults: defaults)) { presses += 1 }
-        XCTAssertEqual(hotkey.status, .usedBySystem("Spotlight"))
+        var pressed: [ShortcutAction] = []
+        hotkey.start(Shortcuts(defaults: defaults)) { pressed.append($0) }
+        XCTAssertEqual(hotkey.status(.globalAssistant), .usedBySystem("Spotlight"))
         XCTAssertNil(registrar.held)
 
         registrar.owner = nil
         center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
-        XCTAssertEqual(hotkey.status, .active)
+        XCTAssertEqual(hotkey.status(.globalAssistant), .active)
         XCTAssertEqual(registrar.held?.code, kVK_Space)
         XCTAssertEqual(registrar.held?.modifiers, cmdKey)
-        registrar.press()
-        XCTAssertEqual(presses, 1)
+        registrar.held?.press()
+        registrar.desktop?.press()
+        XCTAssertEqual(pressed, [.globalAssistant, .openDesktop])
+        XCTAssertEqual(registrar.desktop?.modifiers, cmdKey | shiftKey)
 
         registrar.owner = "Spotlight"
         center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
@@ -59,7 +62,7 @@ final class GlobalHotkeyTests: XCTestCase {
         let registrar = FakeRegistrar()
         let shortcuts = Shortcuts(defaults: defaults)
         let hotkey = GlobalHotkey(registrar: registrar, center: NotificationCenter())
-        hotkey.start(shortcuts) {}
+        hotkey.start(shortcuts) { _ in }
 
         shortcuts.setBinding(KeyBinding(key: "space", shift: true, option: true), for: .globalAssistant)
         XCTAssertEqual(registrar.held?.modifiers, shiftKey | optionKey)
@@ -68,19 +71,20 @@ final class GlobalHotkeyTests: XCTestCase {
 
         shortcuts.setBinding(KeyBinding(key: "", command: true), for: .globalAssistant)
         XCTAssertNil(registrar.held)
-        XCTAssertEqual(hotkey.status, .off)
+        XCTAssertNotNil(registrar.desktop)
+        XCTAssertEqual(hotkey.status(.globalAssistant), .off)
         XCTAssertFalse(Shortcuts(defaults: defaults).binding(for: .globalAssistant).isBound)
 
         registrar.refuses = true
         shortcuts.reset(.globalAssistant)
-        XCTAssertEqual(hotkey.status, .refused)
+        XCTAssertEqual(hotkey.status(.globalAssistant), .refused)
     }
 
     func testAChordTheUserGaveAnotherCommandIsNotTakenGlobally() {
         let registrar = FakeRegistrar()
         let shortcuts = Shortcuts(defaults: defaults)
         shortcuts.setBinding(KeyBinding(key: "space", command: true), for: .jumpPalette)
-        GlobalHotkey(registrar: registrar, center: NotificationCenter()).start(shortcuts) {}
+        GlobalHotkey(registrar: registrar, center: NotificationCenter()).start(shortcuts) { _ in }
         XCTAssertNil(registrar.held)
     }
 

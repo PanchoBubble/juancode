@@ -102,12 +102,12 @@ private struct ShortcutRow: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(action.title)
-                if action == .globalAssistant { globalStatus }
+                if ShortcutAction.global.contains(action) { globalStatus }
                 if let conflictText {
                     Label(conflictText, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
-                } else if !binding.isBound, action != .globalAssistant {
+                } else if !binding.isBound, !ShortcutAction.global.contains(action) {
                     Text("No modifier — not active")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -145,7 +145,7 @@ private struct ShortcutRow: View {
     }
 
     @ViewBuilder private var globalStatus: some View {
-        switch hotkey.status {
+        switch hotkey.status(action) {
         case .active:
             caption("Works in any app while juancode is running")
         case .off:

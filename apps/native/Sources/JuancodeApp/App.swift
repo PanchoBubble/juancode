@@ -391,7 +391,7 @@ struct JuancodeApp: App {
                 .environment(oracle)
                 .environment(shortcuts)
                 .onAppear {
-                    hotkey.start(shortcuts) { performShortcut(.globalAssistant, model: model, oracle: oracle) }
+                    hotkey.start(shortcuts) { performShortcut($0, model: model, oracle: oracle) }
                 }
                 .opensLinksExternally()
                 .overlay(alignment: .topTrailing) { PerfOverlay().environment(model) }

@@ -17,8 +17,10 @@ import JuancodeDesktop
 /// One rebindable app command. The raw value is the stable persistence key, so
 /// don't rename cases without a migration.
 enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
-    /// System-wide, registered by `GlobalHotkey`; the rest only work with juancode in front.
+    /// The `global` actions are system-wide, registered by `GlobalHotkey`; the rest only work
+    /// with juancode in front.
     case globalAssistant
+    case openDesktop
     case newSessionSameProject
     case newSessionSplit
     case newSessionSheet
@@ -59,10 +61,13 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    static let global: [ShortcutAction] = [.globalAssistant, .openDesktop]
+
     /// Matches the existing menu titles in App.swift.
     var title: String {
         switch self {
         case .globalAssistant: return "Open Assistant from Any App"
+        case .openDesktop: return "Open Desktop in Finder"
         case .newSessionSplit: return "New Session in Split"
         case .newSessionSameProject: return "New Session with This Agent"
         case .newSessionSheet: return "New Session…"
@@ -107,6 +112,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     var defaultBinding: KeyBinding {
         switch self {
         case .globalAssistant: return KeyBinding(key: "space", command: true)
+        // System-wide: takes find-in-files from editors while juancode runs (juancode-q5kn.3).
+        case .openDesktop: return KeyBinding(key: "f", command: true, shift: true)
         case .newSessionSplit: return KeyBinding(key: "s", command: true)
         case .newSessionSameProject: return KeyBinding(key: "n", command: true)
         case .quickWorkspaceInput: return KeyBinding(key: "return", command: true, shift: true)
@@ -426,6 +433,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     LocalAnalytics.track("shortcut.\(action.rawValue)", kind: "shortcut", source: "shortcut")
     switch action {
     case .globalAssistant, .oracle: openFromGlobalShortcut(model: model, oracle: oracle)
+    case .openDesktop: NSWorkspace.shared.open(.desktopDirectory)
     // On the map, see `mapNewSession`; ⌘⇧N always opens the composer (juancode-tsoj.6).
     case .newSessionSameProject:
         guard model.showingAgentMap else { model.cloneSelectedSession(); break }
