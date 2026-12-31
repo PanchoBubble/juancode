@@ -287,8 +287,8 @@ The `apps/web` panels are now ported to SwiftUI, keyed per work dir off `AppMode
 ## Oracle — global orchestrator (`juancode-wjg`)
 
 A persistent global helper, independent of the focused session/workdir. Its chats
-live in the sidebar's Assistant group and open in the main pane (⌃Space opens the
-last one). Two surfaces:
+live in the sidebar's Assistant group. In juancode, ⌃Space and ⌘Space toggle the
+docked Assistant panel; from another app ⌘Space toggles the floating window. Two surfaces:
 
 - **Issues** — a global bd tracker living in its own control dir
   (`~/.juancode/oracle`, a git repo with a `.beads` tracker, prefix `oracle-`). It's
