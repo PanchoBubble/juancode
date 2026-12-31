@@ -32,9 +32,21 @@ private func floatingAssistant(model: AppModel, oracle: OracleModel) -> Assistan
     return panel
 }
 
+/// In juancode the shortcuts toggle the docked panel. The floating window is for other apps,
+/// and the shortcut still closes it when it has the keyboard (popped out).
 @MainActor
-func openFromGlobalShortcut(model: AppModel, oracle: OracleModel) {
-    floatingAssistant(model: model, oracle: oracle).toggle()
+func openFromGlobalShortcut(model: AppModel, oracle: OracleModel, appActive: Bool = NSApp.isActive) {
+    guard appActive, !(NSApp.keyWindow is AssistantWindow) else {
+        floatingAssistant(model: model, oracle: oracle).toggle()
+        return
+    }
+    if model.showingAgentMap, !model.chainCoversMap, !model.showingDiffReview, model.agentMapActivePanel == .assistant {
+        model.agentMap(.assistant) // already on screen: closes it
+    } else {
+        ShowJuancode(model: model)() // the main window may be closed or minimized
+        oracle.showAssistant()
+        oracle.conversation.draft.focus()
+    }
 }
 
 @MainActor

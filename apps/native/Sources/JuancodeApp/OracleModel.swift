@@ -366,10 +366,10 @@ final class OracleModel {
         Task { await conversation.send(text) }
     }
 
-    /// Open the Assistant panel on `section`: beside the map when it is showing, else over the pane.
+    /// Open the Assistant panel on `section`, docked beside the map, uncovering the map if needed.
     func showAssistant(_ section: AssistantModel.BriefSection = .chat) {
         assistant.briefSection = section
-        if app.showingAgentMap { app.agentMap(section == .brief ? .brief : .showAssistant) } else { app.showingBrief = true }
+        app.agentMap(section == .brief ? .brief : .showAssistant)
     }
 
     /// The grid the agent CLI boots into: the one the retired dock last measured

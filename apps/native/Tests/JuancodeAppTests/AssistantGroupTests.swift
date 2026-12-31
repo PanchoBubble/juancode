@@ -185,6 +185,26 @@ import JuancodeWire
         #expect(oracle.oracleSessionId == created.first?.id)
     }
 
+    /// juancode-krvn.24: docked when juancode is frontmost, the floating window otherwise.
+    @MainActor @Test func assistantShortcutDocksInJuancodeAndFloatsOverOtherApps() {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([], liveIds: []))
+        let oracle = OracleModel(app: app)
+        func shown() -> Bool { NSApp.windows.contains { $0 is AssistantWindow && $0.isVisible } }
+
+        app.showingGitHub = true
+        openFromGlobalShortcut(model: app, oracle: oracle, appActive: true)
+        #expect(app.showingAgentMap && app.agentMapCommand == .showAssistant && !shown())
+        app.agentMapActivePanel = .assistant // what the mounted map reports
+        openFromGlobalShortcut(model: app, oracle: oracle, appActive: true)
+        #expect(app.agentMapCommand == .assistant && !shown())
+
+        openFromGlobalShortcut(model: app, oracle: oracle, appActive: false)
+        #expect(shown())
+        openFromGlobalShortcut(model: app, oracle: oracle, appActive: false)
+        #expect(!shown())
+    }
+
     @MainActor @Test func assistantShortcutTogglesTheWindowAndSelectsNoSession() throws {
         _ = NSApplication.shared
         let chat = oracleMeta("o-toggle", cwd: OraclePaths.controlDir, createdAt: 100)

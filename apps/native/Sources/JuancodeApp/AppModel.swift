@@ -1318,7 +1318,8 @@ final class AppModel {
                               design: designs.shown)
     }
 
-    func openBrief() { showingBrief = true }
+    /// The brief lives in the docked Assistant panel, never a full page over the window.
+    func openBrief() { agentMap(.brief) }
 
     /// Uncovers Agents at work: closes GitHub, Beads, the brief, a review and the chain view.
     func openAgentMap() {
