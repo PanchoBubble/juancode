@@ -498,6 +498,7 @@ struct JuancodeApp: App {
                     Button("PRs") { performShortcut(.pullRequests, model: model, oracle: oracle) }
                         .appShortcut(.pullRequests, shortcuts)
                     Button("Designs") { model.agentMap(.designs) }.keyboardShortcut("d", modifiers: .command)
+                    Button("Architecture") { model.agentMap(.architecture) }
                     Button("Tickets") { model.agentMap(.tickets) }.keyboardShortcut("t", modifiers: [.command, .shift])
                     Button("Assistant") { model.agentMap(.assistant) }.keyboardShortcut("j", modifiers: .command)
                 }

@@ -31,7 +31,7 @@ private struct AgentMapToolbarContent: View {
         HStack(spacing: 8) {
             Text("Agents at work").font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(AgentMapStyle.label).lineLimit(1).minimumScaleFactor(0.65)
-            if let total = model.agentMapTotal {
+            if let total = model.agentMapTotal, model.agentMapActivePanel != .architecture {
                 Button { model.agentMapTotal = nil } label: {
                     HStack(spacing: 4) {
                         Text(total.rawValue)
@@ -84,6 +84,7 @@ private struct AgentMapToolbarContent: View {
                     Button("Search (\(search.display))") { model.showingJumpPalette = true }
                     Button("Pull requests (⌘P)") { model.agentMap(.prs) }
                     Button("Designs (⌘D)") { model.agentMap(.designs) }
+                    Button("Architecture") { model.agentMap(.architecture) }
                     Button("Tickets (⌘⇧T)") { model.agentMap(.tickets) }
                 } label: {
                     Image(systemName: "ellipsis").modifier(MapToolbarChip(on: false, tint: .white))
@@ -96,13 +97,14 @@ private struct AgentMapToolbarContent: View {
             action("Designs", icon: "square.grid.2x2", count: unseen, key: "⌘D", command: .designs,
                    on: model.agentMapActivePanel == .designs || unseen > 0)
             if !compact {
+                action("Architecture", icon: "flowchart", command: .architecture, on: model.agentMapActivePanel == .architecture)
                 action("Tickets", icon: "ticket", key: "⌘⇧T", command: .tickets, on: model.agentMapActivePanel == .tickets)
             }
         }
         .font(.system(size: 13, weight: .medium)).foregroundStyle(AgentMapStyle.label)
     }
 
-    private func action(_ title: String, icon: String, count: Int? = nil, key: String, command: AgentMapCommand,
+    private func action(_ title: String, icon: String, count: Int? = nil, key: String? = nil, command: AgentMapCommand,
                         on: Bool, tint: Color = .white) -> some View {
         Button { model.agentMap(command) } label: {
             HStack(spacing: 5) {
@@ -110,7 +112,7 @@ private struct AgentMapToolbarContent: View {
                 if let count, count > 0 || command == .prs { Text("\(count)").monospacedDigit() }
             }.modifier(MapToolbarChip(on: on, tint: tint))
         }
-        .buttonStyle(.plain).fixedSize().clickCursor().help("\(title) (\(key))")
+        .buttonStyle(.plain).fixedSize().clickCursor().help(key.map { "\(title) (\($0))" } ?? title)
         .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
         .accessibilityAddTraits(on ? .isSelected : [])
     }

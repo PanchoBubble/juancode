@@ -180,10 +180,7 @@ final class AppModel {
 
     private var mapPanelCovered: Bool {
         guard showingAgentMap, savedOutputId == nil, !chainCoversMap else { return true }
-        return switch agentMapActivePanel {
-        case .assistant, .tickets, .designs: true
-        case .prs, nil: false
-        }
+        return agentMapActivePanel?.replacesCanvas == true
     }
 
     /// The session Agents at work's panel draws, covered or not: a predecessor opens as its successor.

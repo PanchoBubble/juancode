@@ -46,6 +46,18 @@ import JuancodeWire
         app.agentMapCommand = .designs
         await Nap.ms(350)
         #expect(app.designs.shown == frame)
+        app.agentMap(.architecture)
+        await Nap.ms(350)
+        #expect(app.agentMapActivePanel == .architecture && app.designs.shown == nil)
+        app.agentMap(.architecture)
+        await Nap.ms(350)
+        #expect(app.agentMapActivePanel == nil)
+
+        app.agentMap(.architecture)
+        await Nap.ms(350)
+        app.agentMap(.designs)
+        await Nap.ms(350)
+        #expect(app.agentMapActivePanel == .designs && app.designs.shown == frame)
         app.designs.shown = nil
         await Nap.ms(400)
         #expect(app.designs.shown == nil && app.agentMapActivePanel == nil)

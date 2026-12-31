@@ -100,6 +100,7 @@ struct JumpPaletteView: View {
     private var workspaceResults: [WorkspaceJumpItem] {
         var items: [WorkspaceJumpItem] = [
             .init(id: "view:designs", title: "Designs", detail: "Browse design files", icon: "square.grid.2x2", destination: .view(.designs)),
+            .init(id: "view:architecture", title: "Architecture", detail: "Project diagrams", icon: "flowchart", destination: .view(.architecture)),
             .init(id: "view:tickets", title: "Tickets", detail: "Browse by epic", icon: "ticket", destination: .view(.tickets)),
             .init(id: "view:map", title: "Map", detail: "Agents at work", icon: "point.3.connected.trianglepath.dotted", destination: .map),
             .init(id: "view:prs", title: "PRs", detail: "Pull requests", icon: "arrow.triangle.branch", destination: .view(.prs)),
@@ -369,6 +370,7 @@ struct JumpPaletteView: View {
             case let .view(tab):
                 switch tab {
                 case .designs: model.agentMap(.designs)
+                case .architecture: model.agentMap(.architecture)
                 case .tickets: model.agentMap(.tickets)
                 case .prs: model.agentMap(.prs)
                 case .assistant: model.agentMap(.brief)

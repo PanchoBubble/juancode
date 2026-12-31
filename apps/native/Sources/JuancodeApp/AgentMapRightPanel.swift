@@ -7,7 +7,14 @@ import SwiftUI
 // has no frame and follows the PRs panel.
 
 enum MapPanelTab: CaseIterable, Hashable {
-    case prs, designs, assistant, tickets
+    case prs, designs, architecture, assistant, tickets
+
+    var replacesCanvas: Bool {
+        switch self {
+        case .assistant, .tickets, .designs, .architecture: true
+        case .prs: false
+        }
+    }
 }
 
 /// Feature heading and close action. Navigation belongs to the shared workspace toolbar.
@@ -37,6 +44,7 @@ struct AgentMapPanelTabs: View {
         switch t {
         case .prs: "PRs \(prs)"
         case .designs: unseenDesigns > 0 ? "Designs \(unseenDesigns)" : "Designs"
+        case .architecture: "Architecture"
         case .assistant: "Assistant"
         case .tickets: "Tickets"
         }

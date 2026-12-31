@@ -289,12 +289,12 @@ struct AgentMapView: View {
             let singleColumn = toolRoom < AgentMapPanelWidth.singleColumnBelow
             let toolWidth: Double = switch tab {
             case .assistant: min(assistantWidth ?? (AgentMapPanelWidth.peekWidth + (showChats ? AssistantLayout.sidebarWidth : 0)), toolRoom)
-            case .tickets, .designs: toolRoom
+            case .tickets, .designs, .architecture: toolRoom
             case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: toolRoom, besideSession: !compact && pebble != nil)
             case nil: 0
             }
             let tw = railWidth + (compact ? 0 : toolWidth)
-            let replacesCanvas = tab == .tickets || tab == .designs || tab == .assistant
+            let replacesCanvas = tab?.replacesCanvas == true
             let coveringTerminal = drawerOpen || (compact && tab != nil) || replacesCanvas
             // Tools that replace the canvas retain the existing terminal underneath.
             let terminalInset = replacesCanvas ? railWidth : tw
@@ -695,6 +695,7 @@ struct AgentMapView: View {
 
         case prs(watchers: [PrWatcher], selectedChain: String?, scope: MapPrScope?, selectedPr: String?)
         case assistantBrief
+        case architecture
         case designs(onMap: [String: DesignSession], all: Bool?, pin: String?)
         case tickets(selected: String?, scope: MapTicketScope?, picked: String?, projectFilter: String?, sessions: [TicketSession])
 
@@ -714,6 +715,7 @@ struct AgentMapView: View {
                 let selectedChain = selected.flatMap { nav.chains[$0]?.first }
                 return .prs(watchers: watchers, selectedChain: selectedChain, scope: prScope, selectedPr: selectedPr)
             case .assistant: return .assistantBrief
+            case .architecture: return .architecture
             case .designs:
                 var onMap: [String: DesignSession] = [:]
                 for s in map.sessions {
@@ -828,6 +830,13 @@ struct AgentMapView: View {
         case .assistant:
             WorkspaceAssistantDestination(showsInbox: false, close: closePanel)
         case .designs: designsPanel(f)
+        case .architecture:
+            VStack(spacing: 0) {
+                tabs(.architecture)
+                Text("This project has no architecture diagrams yet.")
+                    .foregroundStyle(WorkspaceTheme.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.background(WorkspaceTheme.panel)
         case .tickets:
             if let host = model.coreSelection.remoteHost {
                 // Beads are read from this Mac's disk; on a remote host they would be the wrong Mac's.
@@ -979,7 +988,7 @@ struct AgentMapView: View {
         guard f.shownById[id] != nil else { return }
         model.beginNavigationChange()
         defer { model.endNavigationChange() }
-        if panel == .designs { panel = nil }
+        if panel == .designs || panel == .architecture { panel = nil }
         if panel == .assistant { panel = nil } // the session replaces the Assistant (juancode-m3mt.8)
         if panelWidth == .focus { panelWidth = .work }
         selected = id
@@ -1028,8 +1037,8 @@ struct AgentMapView: View {
         model.beginNavigationChange()
         defer { model.endNavigationChange() }
         if selected != nil, selected != id { tuckSelected() }
-        // The Assistant and Designs take the session panel's place; make room for it.
-        if panel == .assistant || panel == .designs || (panel == nil && model.designs.shown != nil) { closePanel() }
+        // The Assistant, Designs and Architecture take the session panel's place; make room for it.
+        if panel == .assistant || panel == .designs || panel == .architecture || (panel == nil && model.designs.shown != nil) { closePanel() }
         model.noteLivePaneVisible(id)
         selected = id
         panelWidth = remembered.width
@@ -1144,6 +1153,9 @@ struct AgentMapView: View {
             if panel == .assistant { closePanel() } else { showAssistant() }
         case .brief, .showAssistant: showAssistant()
         case let .compose(addTask): compose(addTask: addTask)
+        case .architecture:
+            model.designs.shown = nil
+            toggle(.architecture)
         case .tickets: toggle(.tickets)
         case let .ticket(key): ticketDetail = key
         case let .terminal(sessionId):
@@ -1312,7 +1324,7 @@ struct AgentMapMinimap: View {
 
 /// What the View menu and routed shortcuts ask of the map's top bar (juancode-l4im.26).
 enum AgentMapCommand: Equatable {
-    case showActive, find, needsYou, inbox, prs, designs, tickets, assistant, brief
+    case showActive, find, needsYou, inbox, prs, designs, architecture, tickets, assistant, brief
     case design(String, String)
     case ticket(WorkspaceTicketKey)
     /// A ⌘K palette pick, travelled to on the map (juancode-l4im.63).
