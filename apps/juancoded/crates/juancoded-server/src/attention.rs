@@ -102,11 +102,15 @@ fn keep_tail(text: &mut String, max: usize) {
     *text = format!("{MARK}{}", &text[start..]);
 }
 
-/// Unread results keep a bounded tail of their transcript; read ones a short preview,
-/// and only the newest READ_RESULTS_KEPT of them survive. Idempotent.
+/// A session's newest unread result keeps a bounded tail of its transcript, its older ones
+/// only their own reply: every turn saves a result, and 68 MB of overlapping tails broke the
+/// client's socket. Read ones keep a short preview, and only the newest READ_RESULTS_KEPT
+/// of them survive. Idempotent.
 fn bound(items: &mut Vec<AttentionItem>) {
     let mut read: Vec<(i64, String)> = Vec::new();
-    for item in items.iter_mut() {
+    let mut newest_seen: HashSet<String> = HashSet::new();
+    // Items are appended as they open, so the reverse is newest first.
+    for item in items.iter_mut().rev() {
         let Some(result) = &mut item.result else {
             continue;
         };
@@ -117,6 +121,15 @@ fn bound(items: &mut Vec<AttentionItem>) {
             continue;
         }
         keep_tail(&mut result.output, UNREAD_OUTPUT_BYTES);
+        if !newest_seen.insert(item.session_id.clone()) && result.messages.len() > 1 {
+            // Never emptied: `heal` would refill it with the session's latest reply.
+            let reply = result
+                .messages
+                .iter()
+                .rposition(|m| m["role"] == "assistant")
+                .unwrap_or(result.messages.len() - 1);
+            result.messages = vec![result.messages.swap_remove(reply)];
+        }
         let mut total = 0;
         let mut kept = 0;
         for message in result.messages.iter_mut().rev() {
@@ -837,6 +850,24 @@ mod tests {
             assert!(result.messages.is_empty() && result.output.ends_with("RESULT"));
         }
         assert!(serde_json::to_string(&items).unwrap().len() < 1024 * 1024);
+
+        // Many unread turns of one session: only the newest keeps its transcript.
+        let mut items: Vec<_> = (0..50).map(|n| item(n, false)).collect();
+        bound(&mut items);
+        let bounded = items.clone();
+        bound(&mut items);
+        assert_eq!(items, bounded, "a second pass must not change anything");
+        let (newest, older) = items.split_last().unwrap();
+        assert!(newest.result.as_ref().unwrap().messages.len() > 1);
+        for item in older {
+            let result = item.result.as_ref().unwrap();
+            assert_eq!(result.messages.len(), 1);
+            assert!(result.messages[0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("99é"));
+            assert!(result.output.ends_with("RESULT"));
+        }
     }
     #[tokio::test]
     async fn background_task_drains_on_events_and_sleeps_when_idle() {
